@@ -25,7 +25,7 @@ jobs:
       - name: Package (zip, so browsers don't block the download)
         shell: pwsh
         run: |
-          Compress-Archive -Path target/release/TouchCursorMCP.exe -DestinationPath TouchCursorMCP.zip
+          Compress-Archive -Path target/release/TouchCursorMCP.exe, target/release/mcp-call.exe -DestinationPath TouchCursorMCP.zip
 
       - name: Create or update release
         shell: pwsh

@@ -3,7 +3,7 @@
 //! 署名対象は "UNIX時刻 \n メソッド \n パス \n 本文のSHA-256(hex)"。
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use sha2::{Digest, Sha256};
 
 pub fn sha256_hex(data: &[u8]) -> String {
@@ -82,4 +82,24 @@ mod tests {
         // 違う本文は拒否
         assert!(!verify(&keys, &key_b64, &sig_b64, ts, "POST", "/mcp", b"{}", ts));
     }
+
+    #[test]
+    fn sign_helper_roundtrip() {
+        let seed = [3u8; 32];
+        let body = b"{\"x\":2}";
+        let ts = 1_700_000_100i64;
+        let (pub_b64, sig_b64) = sign(&seed, ts, "POST", "/mcp", body);
+        let keys = parse_keys(&pub_b64);
+        assert!(verify(&keys, &pub_b64, &sig_b64, ts, "POST", "/mcp", body, ts + 5));
+    }
+}
+
+/// 秘密の seed から署名を作る (mcp-call クライアント用)。
+/// 戻り値は (公開鍵の base64, 署名の base64)
+pub fn sign(seed: &[u8; 32], timestamp: i64, method: &str, path: &str, body: &[u8]) -> (String, String) {
+    let signing = SigningKey::from_bytes(seed);
+    let pub_b64 = STANDARD.encode(signing.verifying_key().to_bytes());
+    let payload = format!("{}\n{}\n{}\n{}", timestamp, method, path, sha256_hex(body));
+    let sig = signing.sign(payload.as_bytes());
+    (pub_b64, STANDARD.encode(sig.to_bytes()))
 }

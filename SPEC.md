@@ -46,6 +46,14 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   全画面 screenshot と範囲外の click は拒否する
 - 共有中であることは MCP中フラグ経由で TouchCursor が表示する
 
+## 呼び出しクライアント (mcp-call.exe, v0.1.1)
+同じ zip に入っている小さなクライアント。ブリッジと同じフォルダに置く。
+- `mcp-call gen-key` … 鍵を新しく作り (mcp-call.key)、公開鍵を表示する。
+  公開鍵を TouchCursorMCP.ini の authorized_keys に貼ってから使う
+- `mcp-call health` / `mcp-call list_windows` / `mcp-call screenshot`
+  など。screenshot 系の結果は画像ファイル (shot-*.jpg) にも保存する
+- 署名はブリッジと同じ Ed25519 方式。鍵ファイルは 32 バイトの seed
+
 ## 転送画像
 - 全体像は縮小＋JPEG（品質 80）が既定。読むための切り抜きは
   原寸寄り＋PNG も選べる（ツールの format 引数）

@@ -1,6 +1,6 @@
 [package]
 name = "touchcursor-mcp"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "MCP-style bridge that lets myu see and operate this PC (screenshots, window capture, input injection) over an authenticated local HTTP endpoint."
 license = "MIT"
@@ -14,7 +14,12 @@ serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 base64 = "0.22"
+getrandom = "0.3"
 sha2 = "0.10"
 
 [profile.release]
 opt-level = 3
+
+[[bin]]
+name = "mcp-call"
+path = "src/bin/mcp-call.rs"
