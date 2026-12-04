@@ -650,6 +650,15 @@ mod gui {
 
     unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
         match msg {
+            0x0006 => {
+                // WM_ACTIVATE: 他のアプリを開いて戻ってきたときに一覧を最新にする
+                let active = (w & 0xFFFF) != 0;
+                let window_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_WINDOW), BM_GETCHECK as u32, 0, 0) == 1;
+                if active && window_mode && !shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
+                    refresh_window_list(hwnd);
+                }
+                0
+            }
             WM_COMMAND => {
                 let id = (w & 0xFFFF) as i32;
                 match id {

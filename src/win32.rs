@@ -79,7 +79,14 @@ extern "system" {
     fn GetWindowTextW(hwnd: Hwnd, text: *mut u16, max: i32) -> i32;
     fn GetWindowTextLengthW(hwnd: Hwnd) -> i32;
     fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
+    fn GetWindowLongW(hwnd: Hwnd, index: i32) -> i32;
+    fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
     fn SendInput(count: u32, inputs: *const Input, size: i32) -> u32;
+}
+
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmGetWindowAttribute(hwnd: Hwnd, attr: u32, value: *mut c_void, size: u32) -> i32;
 }
 
 // ---------- 入力注入 ----------
@@ -305,7 +312,25 @@ static mut WINDOWS: Vec<WindowInfo> = Vec::new();
 
 extern "system" fn enum_cb(hwnd: Hwnd, _param: isize) -> i32 {
     unsafe {
-        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        // クロークされている窓は見えていない幽霊 (UWP 系が二重に出る
+        // 原因) なので除外する。最小化されている窓は一覧に出す
+        let mut cloaked: u32 = 0;
+        if DwmGetWindowAttribute(hwnd, 14, &mut cloaked as *mut u32 as *mut c_void, 4) == 0
+            && cloaked != 0
+        {
+            return 1;
+        }
+        // ツールウィンドウは対象外
+        if GetWindowLongW(hwnd, -20) & 0x0000_0080 != 0 {
+            return 1;
+        }
+        // 自分 (ブリッジ) の窓は対象外
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == GetCurrentProcessId() {
             return 1;
         }
         let len = GetWindowTextLengthW(hwnd);
