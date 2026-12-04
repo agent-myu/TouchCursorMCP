@@ -17,7 +17,6 @@ use win32::Rect;
 struct Config {
     bind: String,
     port: u16,
-    scope: String, // "screen" | "window"
     keys: Vec<ed25519_dalek::VerifyingKey>,
 }
 
@@ -33,8 +32,6 @@ const DEFAULT_INI: &str = "\
 # bind: 127.0.0.1 (local only). Set to this machine's Tailscale address for tailnet use.
 bind=127.0.0.1
 port=8377
-# scope: screen = whole display, window = only the window captured by screenshot_window
-scope=screen
 # authorized_keys: comma-separated Ed25519 public keys (base64, 32 bytes each)
 authorized_keys=
 ";
@@ -49,7 +46,6 @@ fn load_config() -> Config {
     let mut cfg = Config {
         bind: "127.0.0.1".into(),
         port: 8377,
-        scope: "screen".into(),
         keys: Vec::new(),
     };
     for line in text.lines() {
@@ -63,7 +59,6 @@ fn load_config() -> Config {
         match k.trim() {
             "bind" => cfg.bind = v.trim().to_string(),
             "port" => cfg.port = v.trim().parse().unwrap_or(8377),
-            "scope" => cfg.scope = v.trim().to_string(),
             "authorized_keys" => cfg.keys = auth::parse_keys(v),
             _ => {}
         }
@@ -501,7 +496,7 @@ fn main() {
     if cfg.keys.is_empty() {
         println!("[TouchCursorMCP] WARNING: no authorized keys - all /mcp calls will be refused. Add a key to TouchCursorMCP.ini.");
     }
-    let initial_scope = cfg.scope.clone();
+    let initial_scope = "screen".to_string(); // 初期値。範囲は窓で選ぶ
     let shared = Arc::new(Shared {
         cfg,
         sharing: std::sync::atomic::AtomicBool::new(false),
@@ -756,19 +751,14 @@ mod gui {
             }
             child(hwnd, "STATIC", "共有する範囲", 0, 16, 12, 200, 20, 0);
             let r_screen = child(hwnd, "BUTTON", "画面全体", 0x00000009 | 0x00020000, 16, 36, 110, 22, ID_RADIO_SCREEN);
-            let r_window = child(hwnd, "BUTTON", "ウィンドウのみ", 0x00000009, 140, 36, 130, 22, ID_RADIO_WINDOW);
+            let _r_window = child(hwnd, "BUTTON", "ウィンドウのみ", 0x00000009, 140, 36, 130, 22, ID_RADIO_WINDOW);
             let list = child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 66, 368, 150, ID_LIST);
             child(hwnd, "BUTTON", "共有を開始", 0, 16, 228, 130, 30, ID_START);
             let stop = child(hwnd, "BUTTON", "共有を止める", 0, 158, 228, 130, 30, ID_STOP);
             child(hwnd, "STATIC", "待機中", 0, 16, 270, 368, 20, ID_STATUS);
-            // ini の scope を初期選択にする
-            if shared.cfg.scope == "window" {
-                SendMessageW(r_window, BM_SETCHECK as u32, 1, 0);
-                refresh_window_list(hwnd);
-            } else {
-                SendMessageW(r_screen, BM_SETCHECK as u32, 1, 0);
-                EnableWindow(list, 0);
-            }
+            // 初期選択は画面全体 (範囲はこの窓で毎回選ぶ)
+            SendMessageW(r_screen, BM_SETCHECK as u32, 1, 0);
+            EnableWindow(list, 0);
             EnableWindow(stop, 0);
             ShowWindow(hwnd, 5);
             UpdateWindow(hwnd);
