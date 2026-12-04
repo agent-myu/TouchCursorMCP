@@ -73,41 +73,6 @@ fn load_config() -> Config {
 
 // ---------- MCP中フラグ (TouchCursor 連携) ----------
 
-fn flag_heartbeat_loop(shared: Arc<Shared>) {
-    let Ok(local) = std::env::var("LOCALAPPDATA") else {
-        return;
-    };
-    let dir = std::path::PathBuf::from(local).join("TouchCursor");
-    if !dir.exists() {
-        return; // TouchCursor が無ければ連携しない
-    }
-    let flag = dir.join("mcp-active");
-    let pid = std::process::id();
-    let mut created = false;
-    loop {
-        let sharing = shared.sharing.load(std::sync::atomic::Ordering::SeqCst);
-        if sharing {
-            // フラグが手元操作で消されていたら、取り消されたものとして終わる
-            if created && !flag.exists() {
-                println!("[TouchCursorMCP] MCP flag removed locally - exiting.");
-                std::process::exit(0);
-            }
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let scope = shared.scope.lock().unwrap().clone();
-            if std::fs::write(&flag, format!("pid={}\nstarted={}\nscope={}\n", pid, now, scope)).is_ok() {
-                created = true;
-            }
-        } else if created {
-            let _ = std::fs::remove_file(&flag);
-            created = false;
-        }
-        std::thread::sleep(std::time::Duration::from_secs(1));
-    }
-}
-
 // ---------- 画像エンコード ----------
 
 fn encode_capture(rgb: Vec<u8>, w: i32, h: i32, max_width: Option<i32>, format: &str) -> Result<(Vec<u8>, String, i32, i32), String> {
@@ -501,6 +466,24 @@ fn run_server(shared: Arc<Shared>) {
 
 fn main() {
     let cfg = load_config();
+    // 前提: TouchCursor から起動されること。単独では意味がないので、
+    // 親が TouchCursor.exe でなければ起動しない
+    match win32::parent_process() {
+        Some((parent_pid, name)) if name.eq_ignore_ascii_case("TouchCursor.exe") => {
+            std::thread::spawn(move || {
+                win32::wait_parent_exit(parent_pid);
+                println!("[TouchCursorMCP] TouchCursor exited - exiting.");
+                std::process::exit(0);
+            });
+        }
+        _ => {
+            win32::message_box(
+                "TouchCursorMCP は TouchCursor から起動してください。\n(TouchCursor のパッドの MCP ボタン、またはトレイの「MCPを開始」)",
+                "TouchCursorMCP",
+            );
+            return;
+        }
+    }
     println!(
         "[TouchCursorMCP] v{} ({} authorized key(s))",
         env!("CARGO_PKG_VERSION"),
@@ -517,10 +500,6 @@ fn main() {
         shared_hwnd: Mutex::new(None),
         picker_windows: Mutex::new(Vec::new()),
     });
-    {
-        let s = Arc::clone(&shared);
-        std::thread::spawn(move || flag_heartbeat_loop(s));
-    }
     {
         let s = Arc::clone(&shared);
         std::thread::spawn(move || run_server(s));

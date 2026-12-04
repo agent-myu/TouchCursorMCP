@@ -425,3 +425,102 @@ pub fn capture_rect(rect: Rect) -> Result<(Vec<u8>, i32, i32), String> {
         Ok((rgb, w, h))
     }
 }
+
+// ---------- プロセス (親の確認と監視) ----------
+
+#[repr(C)]
+struct ProcessEntry32W {
+    size: u32,
+    cnt_usage: u32,
+    process_id: u32,
+    default_heap_id: usize,
+    module_id: u32,
+    cnt_threads: u32,
+    parent_process_id: u32,
+    pri_class_base: i32,
+    flags: u32,
+    exe_file: [u16; 260],
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> isize;
+    fn Process32FirstW(snap: isize, entry: *mut ProcessEntry32W) -> i32;
+    fn Process32NextW(snap: isize, entry: *mut ProcessEntry32W) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+    fn WaitForSingleObject(handle: isize, ms: u32) -> u32;
+    fn GetCurrentProcessId() -> u32;
+    fn CloseHandle(handle: isize) -> i32;
+    fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, typ: u32) -> i32;
+}
+
+fn wide_z(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub fn message_box(text: &str, caption: &str) {
+    unsafe {
+        MessageBoxW(0, wide_z(text).as_ptr(), wide_z(caption).as_ptr(), 0x40);
+    }
+}
+
+fn snapshot_processes() -> Vec<(u32, u32, String)> {
+    // (pid, parent_pid, exe名)
+    let mut out = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(0x00000002, 0); // TH32CS_SNAPPROCESS
+        if snap == -1 {
+            return out;
+        }
+        let mut entry = ProcessEntry32W {
+            size: std::mem::size_of::<ProcessEntry32W>() as u32,
+            cnt_usage: 0,
+            process_id: 0,
+            default_heap_id: 0,
+            module_id: 0,
+            cnt_threads: 0,
+            parent_process_id: 0,
+            pri_class_base: 0,
+            flags: 0,
+            exe_file: [0; 260],
+        };
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                let end = entry.exe_file.iter().position(|&c| c == 0).unwrap_or(260);
+                out.push((
+                    entry.process_id,
+                    entry.parent_process_id,
+                    String::from_utf16_lossy(&entry.exe_file[..end]),
+                ));
+                entry.size = std::mem::size_of::<ProcessEntry32W>() as u32;
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+    }
+    out
+}
+
+/// 親プロセスの (pid, exe名)
+pub fn parent_process() -> Option<(u32, String)> {
+    let me = unsafe { GetCurrentProcessId() };
+    let procs = snapshot_processes();
+    let parent_pid = procs.iter().find(|(pid, _, _)| *pid == me)?.1;
+    procs
+        .iter()
+        .find(|(pid, _, _)| *pid == parent_pid)
+        .map(|(pid, _, name)| (*pid, name.clone()))
+}
+
+/// 親プロセスが終わるまで待つ (親の終了 = 自分も終わる前提)
+pub fn wait_parent_exit(parent_pid: u32) {
+    unsafe {
+        let handle = OpenProcess(0x00100000, 0, parent_pid); // SYNCHRONIZE
+        if handle != 0 {
+            WaitForSingleObject(handle, 0xFFFF_FFFF);
+            CloseHandle(handle);
+        }
+    }
+}

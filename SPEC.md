@@ -15,13 +15,13 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   ツールはすべて拒否される。窓の「共有を止める」か窓を閉じると終わる
 - 範囲の初期値は ini の scope（窓で選んだ値がそのセッションで勝つ）
 
-## 連携（MCP中フラグ）
-- 共有中、このアプリは TouchCursor の配置先
-  (%LocalAppData%\TouchCursor\mcp-active) にセッション情報を書き、
-  1秒ごとに更新する（ハートビート）
-- TouchCursor はこのファイルが新鮮な間を「MCP中」とし、パッドの注入を
-  止め、トレイに状態を出す。トレイから強制終了（ファイル削除）もできる
-- このアプリが落ちれば更新が止まり、TouchCursor は自動で通常に戻る
+## TouchCursor との関係
+- 前提：TouchCursor から起動されること。親プロセスが TouchCursor.exe
+  でなければ、案内を出して起動しない（単独では意味がないため）
+- 親 (TouchCursor) が終わればブリッジも終わる。逆にブリッジが
+  終われば、TC は子プロセスの終了を見て通常に戻る。連携にファイルは
+  使わない（旧版の mcp-active ハートビートは廃止）
+- MCP中 の表示と「MCPを終了」（= ブリッジの kill）は TC 側が持つ
 
 ## 命令口
 - HTTP で JSON-RPC 2.0 (MCP の streamable HTTP の最小サブセット)
