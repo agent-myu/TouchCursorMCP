@@ -73,7 +73,7 @@ fn load_config() -> Config {
 
 // ---------- MCP中フラグ (TouchCursor 連携) ----------
 
-fn flag_heartbeat(scope: String) {
+fn flag_heartbeat_loop(shared: Arc<Shared>) {
     let Ok(local) = std::env::var("LOCALAPPDATA") else {
         return;
     };
@@ -85,17 +85,24 @@ fn flag_heartbeat(scope: String) {
     let pid = std::process::id();
     let mut created = false;
     loop {
-        // フラグが手元操作で消されていたら、取り消されたものとして終わる
-        if created && !flag.exists() {
-            println!("[TouchCursorMCP] MCP flag removed locally - exiting.");
-            std::process::exit(0);
-        }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        if std::fs::write(&flag, format!("pid={}\nstarted={}\nscope={}\n", pid, now, scope)).is_ok() {
-            created = true;
+        let sharing = shared.sharing.load(std::sync::atomic::Ordering::SeqCst);
+        if sharing {
+            // フラグが手元操作で消されていたら、取り消されたものとして終わる
+            if created && !flag.exists() {
+                println!("[TouchCursorMCP] MCP flag removed locally - exiting.");
+                std::process::exit(0);
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let scope = shared.scope.lock().unwrap().clone();
+            if std::fs::write(&flag, format!("pid={}\nstarted={}\nscope={}\n", pid, now, scope)).is_ok() {
+                created = true;
+            }
+        } else if created {
+            let _ = std::fs::remove_file(&flag);
+            created = false;
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
@@ -132,7 +139,21 @@ fn encode_capture(rgb: Vec<u8>, w: i32, h: i32, max_width: Option<i32>, format: 
 
 struct Shared {
     cfg: Config,
-    last_window: Mutex<Option<Rect>>,
+    /// 共有中かどうか (ピッカー窓の開始/停止で切り替える)
+    sharing: std::sync::atomic::AtomicBool,
+    /// 共有範囲 ("screen" | "window")。ピッカー窓で持ち主が選ぶ
+    scope: Mutex<String>,
+    /// scope=window のときに共有する窓
+    shared_hwnd: Mutex<Option<i64>>,
+    /// ピッカー窓のリストと hwnd の対応表
+    picker_windows: Mutex<Vec<i64>>,
+}
+
+impl Shared {
+    fn shared_rect(&self) -> Option<Rect> {
+        let hwnd = *self.shared_hwnd.lock().unwrap();
+        hwnd.and_then(win32::window_rect)
+    }
 }
 
 fn tool_error(msg: String) -> serde_json::Value {
@@ -160,12 +181,11 @@ fn tool_image(bytes: Vec<u8>, mime: &str, meta: serde_json::Value) -> serde_json
 }
 
 fn check_point_scope(shared: &Shared, x: i32, y: i32) -> Result<(), String> {
-    if shared.cfg.scope == "window" {
-        let guard = shared.last_window.lock().unwrap();
-        match *guard {
+    if *shared.scope.lock().unwrap() == "window" {
+        match shared.shared_rect() {
             Some(r) if r.contains(x, y) => Ok(()),
             Some(_) => Err("scope=window: point is outside the shared window".into()),
-            None => Err("scope=window: no window shared yet (call screenshot_window first)".into()),
+            None => Err("scope=window: the shared window is gone".into()),
         }
     } else {
         Ok(())
@@ -173,14 +193,23 @@ fn check_point_scope(shared: &Shared, x: i32, y: i32) -> Result<(), String> {
 }
 
 fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_json::Value {
+    if !shared.sharing.load(std::sync::atomic::Ordering::SeqCst) {
+        return tool_error("not sharing: start sharing from the TouchCursorMCP window first".into());
+    }
+    let scope = shared.scope.lock().unwrap().clone();
     let get_i = |key: &str| args.get(key).and_then(|v| v.as_i64()).map(|v| v as i32);
     match name {
         "screenshot" => {
-            if shared.cfg.scope == "window" {
-                return tool_error("scope=window: full screenshots are disabled".into());
-            }
-            let (sw, sh) = win32::screen_size();
-            match win32::capture_rect(Rect { left: 0, top: 0, right: sw, bottom: sh }) {
+            let target_rect = if scope == "window" {
+                match shared.shared_rect() {
+                    Some(r) => r,
+                    None => return tool_error("scope=window: the shared window is gone".into()),
+                }
+            } else {
+                let (sw, sh) = win32::screen_size();
+                Rect { left: 0, top: 0, right: sw, bottom: sh }
+            };
+            match win32::capture_rect(target_rect) {
                 Ok((rgb, w, h)) => {
                     let format = args.get("format").and_then(|v| v.as_str()).unwrap_or("jpeg");
                     match encode_capture(rgb, w, h, get_i("max_width").or(Some(1280)), format) {
@@ -220,8 +249,10 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
             let Some(target) = target else {
                 return tool_error("window not found".into());
             };
+            if scope == "window" && Some(target.hwnd) != *shared.shared_hwnd.lock().unwrap() {
+                return tool_error("scope=window: only the shared window can be captured".into());
+            }
             let rect = target.rect;
-            *shared.last_window.lock().unwrap() = Some(rect);
             match win32::capture_rect(rect) {
                 Ok((rgb, w, h)) => {
                     let format = args.get("format").and_then(|v| v.as_str()).unwrap_or("jpeg");
@@ -453,26 +484,10 @@ fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream) {
     }
 }
 
-fn main() {
-    let cfg = load_config();
-    let scope = cfg.scope.clone();
-    let addr = format!("{}:{}", cfg.bind, cfg.port);
-    println!(
-        "[TouchCursorMCP] v{} listening on {} (scope={}, {} authorized key(s))",
-        env!("CARGO_PKG_VERSION"),
-        addr,
-        scope,
-        cfg.keys.len()
-    );
-    if cfg.keys.is_empty() {
-        println!("[TouchCursorMCP] WARNING: no authorized keys - all /mcp calls will be refused. Add a key to TouchCursorMCP.ini.");
-    }
-    std::thread::spawn(move || flag_heartbeat(scope));
-    let shared = Arc::new(Shared {
-        cfg,
-        last_window: Mutex::new(None),
-    });
+fn run_server(shared: Arc<Shared>) {
+    let addr = format!("{}:{}", shared.cfg.bind, shared.cfg.port);
     let listener = TcpListener::bind(&addr).expect("bind failed");
+    println!("[TouchCursorMCP] listening on {}", addr);
     for stream in listener.incoming() {
         match stream {
             Ok(s) => {
@@ -480,6 +495,304 @@ fn main() {
                 std::thread::spawn(move || handle_conn(shared, s));
             }
             Err(_) => continue,
+        }
+    }
+}
+
+fn main() {
+    let cfg = load_config();
+    println!(
+        "[TouchCursorMCP] v{} ({} authorized key(s))",
+        env!("CARGO_PKG_VERSION"),
+        cfg.keys.len()
+    );
+    if cfg.keys.is_empty() {
+        println!("[TouchCursorMCP] WARNING: no authorized keys - all /mcp calls will be refused. Add a key to TouchCursorMCP.ini.");
+    }
+    let initial_scope = cfg.scope.clone();
+    let shared = Arc::new(Shared {
+        cfg,
+        sharing: std::sync::atomic::AtomicBool::new(false),
+        scope: Mutex::new(initial_scope),
+        shared_hwnd: Mutex::new(None),
+        picker_windows: Mutex::new(Vec::new()),
+    });
+    {
+        let s = Arc::clone(&shared);
+        std::thread::spawn(move || flag_heartbeat_loop(s));
+    }
+    {
+        let s = Arc::clone(&shared);
+        std::thread::spawn(move || run_server(s));
+    }
+    gui::run(Arc::clone(&shared));
+}
+
+// ---------- 共有ピッカー窓 ----------
+
+mod gui {
+    use super::{win32, Shared};
+    use std::ffi::c_void;
+    use std::sync::{Arc, Mutex};
+
+    type Hwnd = isize;
+    const WM_DESTROY: u32 = 0x0002;
+    const WM_CLOSE: u32 = 0x0010;
+    const WM_COMMAND: u32 = 0x0111;
+    const WM_SETFONT: u32 = 0x0030;
+    const LB_ADDSTRING: usize = 0x0180;
+    const LB_GETCURSEL: usize = 0x0188;
+    const LB_RESETCONTENT: usize = 0x0184;
+    const BM_GETCHECK: usize = 0x00F0;
+    const BM_SETCHECK: usize = 0x00F1;
+
+    const ID_RADIO_SCREEN: i32 = 201;
+    const ID_RADIO_WINDOW: i32 = 202;
+    const ID_LIST: i32 = 203;
+    const ID_START: i32 = 204;
+    const ID_STOP: i32 = 205;
+    const ID_STATUS: i32 = 206;
+
+    #[repr(C)]
+    struct WndClassW {
+        style: u32,
+        wnd_proc: usize,
+        cls_extra: i32,
+        wnd_extra: i32,
+        instance: isize,
+        icon: isize,
+        cursor: isize,
+        background: isize,
+        menu_name: *const u16,
+        class_name: *const u16,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Msg {
+        hwnd: Hwnd,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        time: u32,
+        pt_x: i32,
+        pt_y: i32,
+    }
+
+    #[link(name = "user32")]
+    #[link(name = "gdi32")]
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn RegisterClassW(cls: *const WndClassW) -> u16;
+        fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: Hwnd, menu: isize, inst: isize, param: *mut c_void) -> Hwnd;
+        fn DefWindowProcW(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize;
+        fn GetMessageW(msg: *mut Msg, hwnd: Hwnd, min: u32, max: u32) -> i32;
+        fn TranslateMessage(msg: *const Msg) -> i32;
+        fn DispatchMessageW(msg: *const Msg) -> isize;
+        fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
+        fn UpdateWindow(hwnd: Hwnd) -> i32;
+        fn SendMessageW(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize;
+        fn SetWindowTextW(hwnd: Hwnd, text: *const u16) -> i32;
+        fn GetDlgItem(hwnd: Hwnd, id: i32) -> Hwnd;
+        fn EnableWindow(hwnd: Hwnd, enable: i32) -> i32;
+        fn PostQuitMessage(code: i32);
+        fn DestroyWindow(hwnd: Hwnd) -> i32;
+        fn GetDpiForSystem() -> u32;
+        fn GetModuleHandleW(name: *const u16) -> isize;
+        fn CreateFontW(h: i32, w: i32, esc: i32, ori: i32, weight: i32, italic: u32, underline: u32, strike: u32, charset: u32, out: u32, clip: u32, quality: u32, pitch: u32, face: *const u16) -> isize;
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    static SHARED: Mutex<Option<Arc<Shared>>> = Mutex::new(None);
+    static FONT: Mutex<isize> = Mutex::new(0);
+
+    fn shared() -> Arc<Shared> {
+        SHARED.lock().unwrap().as_ref().unwrap().clone()
+    }
+
+    fn scale() -> f32 {
+        unsafe { GetDpiForSystem() as f32 / 96.0 }
+    }
+
+    fn px(v: i32) -> i32 {
+        (v as f32 * scale()).round() as i32
+    }
+
+    unsafe fn child(parent: Hwnd, class: &str, text: &str, style: u32, x: i32, y: i32, w: i32, h: i32, id: i32) -> Hwnd {
+        let hwnd = CreateWindowExW(
+            0,
+            wide(class).as_ptr(),
+            wide(text).as_ptr(),
+            0x40000000 | 0x10000000 | style, // WS_CHILD | WS_VISIBLE
+            px(x),
+            px(y),
+            px(w),
+            px(h),
+            parent,
+            id as isize,
+            GetModuleHandleW(std::ptr::null()),
+            std::ptr::null_mut(),
+        );
+        if hwnd != 0 {
+            SendMessageW(hwnd, WM_SETFONT, *FONT.lock().unwrap() as usize, 1);
+        }
+        hwnd
+    }
+
+    unsafe fn set_status(hwnd: Hwnd, text: &str) {
+        SetWindowTextW(GetDlgItem(hwnd, ID_STATUS), wide(text).as_ptr());
+    }
+
+    unsafe fn refresh_window_list(hwnd: Hwnd) {
+        let list = GetDlgItem(hwnd, ID_LIST);
+        SendMessageW(list, LB_RESETCONTENT as u32, 0, 0);
+        let wins = win32::list_windows();
+        let mut hwnds = Vec::new();
+        for w in &wins {
+            SendMessageW(list, LB_ADDSTRING as u32, 0, wide(&w.title).as_ptr() as isize);
+            hwnds.push(w.hwnd);
+        }
+        *shared().picker_windows.lock().unwrap() = hwnds;
+    }
+
+    unsafe fn set_sharing_ui(hwnd: Hwnd, on: bool) {
+        for id in [ID_RADIO_SCREEN, ID_RADIO_WINDOW, ID_LIST, ID_START] {
+            EnableWindow(GetDlgItem(hwnd, id), if on { 0 } else { 1 });
+        }
+        EnableWindow(GetDlgItem(hwnd, ID_STOP), if on { 1 } else { 0 });
+    }
+
+    unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
+        match msg {
+            WM_COMMAND => {
+                let id = (w & 0xFFFF) as i32;
+                match id {
+                    ID_RADIO_WINDOW | ID_RADIO_SCREEN => {
+                        let window_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_WINDOW), BM_GETCHECK as u32, 0, 0) == 1;
+                        EnableWindow(GetDlgItem(hwnd, ID_LIST), if window_mode { 1 } else { 0 });
+                        if window_mode {
+                            refresh_window_list(hwnd);
+                        }
+                    }
+                    ID_START => {
+                        let s = shared();
+                        let window_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_WINDOW), BM_GETCHECK as u32, 0, 0) == 1;
+                        if window_mode {
+                            let sel = SendMessageW(GetDlgItem(hwnd, ID_LIST), LB_GETCURSEL as u32, 0, 0);
+                            let picked = if sel >= 0 {
+                                s.picker_windows.lock().unwrap().get(sel as usize).copied()
+                            } else {
+                                None
+                            };
+                            match picked {
+                                Some(h) => {
+                                    *s.shared_hwnd.lock().unwrap() = Some(h);
+                                    *s.scope.lock().unwrap() = "window".to_string();
+                                }
+                                None => {
+                                    set_status(hwnd, "共有する窓を選んでください");
+                                    return 0;
+                                }
+                            }
+                        } else {
+                            *s.scope.lock().unwrap() = "screen".to_string();
+                            *s.shared_hwnd.lock().unwrap() = None;
+                        }
+                        s.sharing.store(true, std::sync::atomic::Ordering::SeqCst);
+                        set_sharing_ui(hwnd, true);
+                        let label = if window_mode { "共有中： ウィンドウのみ" } else { "共有中： 画面全体" };
+                        set_status(hwnd, label);
+                    }
+                    ID_STOP => {
+                        let s = shared();
+                        s.sharing.store(false, std::sync::atomic::Ordering::SeqCst);
+                        set_sharing_ui(hwnd, false);
+                        set_status(hwnd, "停止しました");
+                    }
+                    _ => {}
+                }
+                0
+            }
+            WM_CLOSE => {
+                DestroyWindow(hwnd);
+                0
+            }
+            WM_DESTROY => {
+                shared().sharing.store(false, std::sync::atomic::Ordering::SeqCst);
+                PostQuitMessage(0);
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, w, l),
+        }
+    }
+
+    pub fn run(shared: Arc<Shared>) {
+        *SHARED.lock().unwrap() = Some(Arc::clone(&shared));
+        unsafe {
+            let font = CreateFontW(-px(13), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 3, 0, wide("Yu Gothic UI").as_ptr());
+            *FONT.lock().unwrap() = font;
+            let class_name = wide("TouchCursorMCPicker");
+            let cls = WndClassW {
+                style: 0,
+                wnd_proc: wnd_proc as usize,
+                cls_extra: 0,
+                wnd_extra: 0,
+                instance: GetModuleHandleW(std::ptr::null()),
+                icon: 0,
+                cursor: 0,
+                background: 16, // COLOR_BTNFACE + 1
+                menu_name: std::ptr::null(),
+                class_name: class_name.as_ptr(),
+            };
+            RegisterClassW(&cls);
+            let hwnd = CreateWindowExW(
+                0,
+                class_name.as_ptr(),
+                wide("TouchCursorMCP - 共有の設定").as_ptr(),
+                0x00C80000, // WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU
+                120,
+                120,
+                px(400),
+                px(330),
+                0,
+                0,
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null_mut(),
+            );
+            if hwnd == 0 {
+                eprintln!("[TouchCursorMCP] failed to create picker window");
+                return;
+            }
+            child(hwnd, "STATIC", "共有する範囲", 0, 16, 12, 200, 20, 0);
+            let r_screen = child(hwnd, "BUTTON", "画面全体", 0x00000009 | 0x00020000, 16, 36, 110, 22, ID_RADIO_SCREEN);
+            let r_window = child(hwnd, "BUTTON", "ウィンドウのみ", 0x00000009, 140, 36, 130, 22, ID_RADIO_WINDOW);
+            let list = child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 66, 368, 150, ID_LIST);
+            child(hwnd, "BUTTON", "共有を開始", 0, 16, 228, 130, 30, ID_START);
+            let stop = child(hwnd, "BUTTON", "共有を止める", 0, 158, 228, 130, 30, ID_STOP);
+            child(hwnd, "STATIC", "待機中", 0, 16, 270, 368, 20, ID_STATUS);
+            // ini の scope を初期選択にする
+            if shared.cfg.scope == "window" {
+                SendMessageW(r_window, BM_SETCHECK as u32, 1, 0);
+                refresh_window_list(hwnd);
+            } else {
+                SendMessageW(r_screen, BM_SETCHECK as u32, 1, 0);
+                EnableWindow(list, 0);
+            }
+            EnableWindow(stop, 0);
+            ShowWindow(hwnd, 5);
+            UpdateWindow(hwnd);
+            let mut msg = Msg::default();
+            loop {
+                let r = GetMessageW(&mut msg, 0, 0, 0);
+                if r <= 0 {
+                    break;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
         }
     }
 }

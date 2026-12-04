@@ -9,8 +9,14 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
 - 判断：myu 側
 - TouchCursor 本体：タッチパッド専用のまま。ネットの口は持たない
 
+## 起動と共有の開始
+- 起動すると「共有の設定」窓が出る。持ち主が範囲（画面全体／
+  ウィンドウのみ＋窓の選択）を選んで「共有を開始」を押すまで、
+  ツールはすべて拒否される。窓の「共有を止める」か窓を閉じると終わる
+- 範囲の初期値は ini の scope（窓で選んだ値がそのセッションで勝つ）
+
 ## 連携（MCP中フラグ）
-- 起動中、このアプリは TouchCursor の配置先
+- 共有中、このアプリは TouchCursor の配置先
   (%LocalAppData%\TouchCursor\mcp-active) にセッション情報を書き、
   1秒ごとに更新する（ハートビート）
 - TouchCursor はこのファイルが新鮮な間を「MCP中」とし、パッドの注入を
@@ -44,10 +50,10 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
 - type_text … Unicode 文字列の入力
 - key … "ctrl+l" "enter" "alt+tab" のようなキー指定
 
-## 公開範囲（scope、ini）
-- screen（既定）… 画面全体を見せる/触れる
-- window … screenshot_window と、その窓の矩形の中の操作だけ。
-  全画面 screenshot と範囲外の click は拒否する
+## 公開範囲（scope）
+- screen … 画面全体を見せる/触れる
+- window … 共有に選んだ窓だけ。screenshot はその窓を撮り、
+  screenshot_window もその窓以外は拒否、範囲外の click も拒否する
 - 共有中であることは MCP中フラグ経由で TouchCursor が表示する
 
 ## 呼び出しクライアント (mcp-call.exe, v0.1.1)

@@ -333,6 +333,21 @@ extern "system" fn enum_cb(hwnd: Hwnd, _param: isize) -> i32 {
     }
 }
 
+/// hwnd の現在の矩形 (窓が無くなっていたら None)
+pub fn window_rect(hwnd: i64) -> Option<Rect> {
+    unsafe {
+        let h = hwnd as Hwnd;
+        let mut rect = Rect::default();
+        if GetWindowRect(h, &mut rect) == 0 {
+            return None;
+        }
+        if rect.width() <= 0 || rect.height() <= 0 {
+            return None;
+        }
+        Some(rect)
+    }
+}
+
 pub fn list_windows() -> Vec<WindowInfo> {
     // 複数スレッドから呼ばれるため、列挙中はロックする
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
