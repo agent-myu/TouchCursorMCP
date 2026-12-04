@@ -1,0 +1,51 @@
+# TouchCursorMCP 仕様 (v0.1.0 初版)
+
+TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を画面を見ながら
+操作するための橋。設計の経緯は TouchCursor ゴール側の
+「TouchCursor-MCP構想.md」が正。
+
+## 役割分担
+- このアプリ：目（キャプチャ）と手（入力注入）と口（HTTP の命令受け付け）
+- 判断：myu 側
+- TouchCursor 本体：タッチパッド専用のまま。ネットの口は持たない
+
+## 連携（MCP中フラグ）
+- 起動中、このアプリは TouchCursor の配置先
+  (%LocalAppData%\TouchCursor\mcp-active) にセッション情報を書き、
+  1秒ごとに更新する（ハートビート）
+- TouchCursor はこのファイルが新鮮な間を「MCP中」とし、パッドの注入を
+  止め、トレイに状態を出す。トレイから強制終了（ファイル削除）もできる
+- このアプリが落ちれば更新が止まり、TouchCursor は自動で通常に戻る
+
+## 命令口
+- HTTP で JSON-RPC 2.0 (MCP の streamable HTTP の最小サブセット)
+  - POST /mcp … initialize / ping / tools/list / tools/call
+  - GET /health … 認証なしの生存確認のみ
+- 待ち受けは ini の bind / port（既定 127.0.0.1:8377）。
+  Tailscale 経由で使うときは bind を tailnet のアドレスにする
+
+## 認証（SSH の公開鍵方式と同じ発想）
+- ini の authorized_keys に許可する Ed25519 公開鍵（base64）を列挙
+- リクエストは X-Key-Id（公開鍵そのもの）と X-Signature ヘッダで署名：
+  署名対象は「UNIX時刻 \n メソッド \n パス \n 本文のSHA-256」。
+  時刻が ±120 秒を外れたら拒否（リプレイ対策）
+- 鍵の登録はこの PC 上で ini を編集して行う（リモート登録なし）
+
+## ツール
+- screenshot … 全画面。max_width で縮小、形式は jpeg/png
+- list_windows … 見えているトップレベルウィンドウの題名と矩形
+- screenshot_window … hwnd か題名の一部で指定した窓の切り抜き
+  （画面 DC からの矩形キャプチャ。隠れている部分はそのまま映る）
+- click / mouse_move / scroll … スクリーン座標で注入
+- type_text … Unicode 文字列の入力
+- key … "ctrl+l" "enter" "alt+tab" のようなキー指定
+
+## 公開範囲（scope、ini）
+- screen（既定）… 画面全体を見せる/触れる
+- window … screenshot_window と、その窓の矩形の中の操作だけ。
+  全画面 screenshot と範囲外の click は拒否する
+- 共有中であることは MCP中フラグ経由で TouchCursor が表示する
+
+## 転送画像
+- 全体像は縮小＋JPEG（品質 80）が既定。読むための切り抜きは
+  原寸寄り＋PNG も選べる（ツールの format 引数）

@@ -1,0 +1,408 @@
+//! Win32 の薄いラッパ: 画面キャプチャ、ウィンドウ列挙、入力注入。
+
+#![allow(non_snake_case, dead_code)]
+
+use std::ffi::c_void;
+
+pub type Hwnd = isize;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl Rect {
+    pub fn width(&self) -> i32 {
+        self.right - self.left
+    }
+    pub fn height(&self) -> i32 {
+        self.bottom - self.top
+    }
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.left && x < self.right && y >= self.top && y < self.bottom
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+#[repr(C)]
+struct BitmapInfoHeader {
+    size: u32,
+    width: i32,
+    height: i32,
+    planes: u16,
+    bit_count: u16,
+    compression: u32,
+    size_image: u32,
+    x_pels_per_meter: i32,
+    y_pels_per_meter: i32,
+    clr_used: u32,
+    clr_important: u32,
+}
+
+#[repr(C)]
+struct BitmapInfo {
+    header: BitmapInfoHeader,
+    colors: [u32; 1],
+}
+
+const SRCCOPY: u32 = 0x00CC_0020;
+const CAPTUREBLT: u32 = 0x4000_0000;
+
+extern "system" {
+    fn GetDC(hwnd: Hwnd) -> isize;
+    fn ReleaseDC(hwnd: Hwnd, hdc: isize) -> i32;
+    fn CreateCompatibleDC(hdc: isize) -> isize;
+    fn CreateCompatibleBitmap(hdc: isize, w: i32, h: i32) -> isize;
+    fn SelectObject(hdc: isize, obj: isize) -> isize;
+    fn DeleteObject(obj: isize) -> i32;
+    fn DeleteDC(hdc: isize) -> i32;
+    fn BitBlt(dst: isize, x: i32, y: i32, w: i32, h: i32, src: isize, sx: i32, sy: i32, rop: u32) -> i32;
+    fn GetDIBits(hdc: isize, bmp: isize, start: u32, lines: u32, bits: *mut c_void, info: *mut BitmapInfo, usage: u32) -> i32;
+    fn GetSystemMetrics(index: i32) -> i32;
+    fn EnumWindows(proc_: isize, param: isize) -> i32;
+    fn IsWindowVisible(hwnd: Hwnd) -> i32;
+    fn IsIconic(hwnd: Hwnd) -> i32;
+    fn GetWindowTextW(hwnd: Hwnd, text: *mut u16, max: i32) -> i32;
+    fn GetWindowTextLengthW(hwnd: Hwnd) -> i32;
+    fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
+    fn SendInput(count: u32, inputs: *const Input, size: i32) -> u32;
+}
+
+// ---------- 入力注入 ----------
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MouseInput {
+    dx: i32,
+    dy: i32,
+    mouse_data: u32,
+    flags: u32,
+    time: u32,
+    extra_info: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct KeybdInput {
+    vk: u16,
+    scan: u16,
+    flags: u32,
+    time: u32,
+    extra_info: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+union InputUnion {
+    mi: MouseInput,
+    ki: KeybdInput,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Input {
+    kind: u32,
+    u: InputUnion,
+}
+
+const INPUT_MOUSE: u32 = 0;
+const INPUT_KEYBOARD: u32 = 1;
+const MOUSEEVENTF_MOVE: u32 = 0x0001;
+const MOUSEEVENTF_LEFTDOWN: u32 = 0x0002;
+const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
+const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
+const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
+const MOUSEEVENTF_MIDDLEDOWN: u32 = 0x0020;
+const MOUSEEVENTF_MIDDLEUP: u32 = 0x0040;
+const MOUSEEVENTF_WHEEL: u32 = 0x0800;
+const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
+const KEYEVENTF_KEYUP: u32 = 0x0002;
+const KEYEVENTF_UNICODE: u32 = 0x0004;
+const WHEEL_DELTA: i32 = 120;
+
+fn send(inputs: &[Input]) {
+    unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<Input>() as i32,
+        );
+    }
+}
+
+fn mouse(flags: u32, x: i32, y: i32, data: u32) -> Input {
+    let (sw, sh) = screen_size();
+    let ax = if sw > 1 { (x * 65535 + sw / 2) / (sw - 1) } else { 0 };
+    let ay = if sh > 1 { (y * 65535 + sh / 2) / (sh - 1) } else { 0 };
+    Input {
+        kind: INPUT_MOUSE,
+        u: InputUnion {
+            mi: MouseInput {
+                dx: ax,
+                dy: ay,
+                mouse_data: data,
+                flags: flags | MOUSEEVENTF_ABSOLUTE,
+                time: 0,
+                extra_info: 0,
+            },
+        },
+    }
+}
+
+pub fn screen_size() -> (i32, i32) {
+    unsafe { (GetSystemMetrics(0), GetSystemMetrics(1)) }
+}
+
+pub fn mouse_move(x: i32, y: i32) {
+    send(&[mouse(MOUSEEVENTF_MOVE, x, y, 0)]);
+}
+
+pub fn click(x: i32, y: i32, button: &str, double: bool) {
+    let (down, up) = match button {
+        "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+        _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+    };
+    let once = [
+        mouse(MOUSEEVENTF_MOVE, x, y, 0),
+        mouse(down, x, y, 0),
+        mouse(up, x, y, 0),
+    ];
+    send(&once);
+    if double {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        send(&once);
+    }
+}
+
+pub fn scroll(x: i32, y: i32, notches: i32) {
+    send(&[
+        mouse(MOUSEEVENTF_MOVE, x, y, 0),
+        mouse(MOUSEEVENTF_WHEEL, x, y, (notches * WHEEL_DELTA) as u32),
+    ]);
+}
+
+fn key_event(vk: u16, scan: u16, up: bool, unicode: bool) -> Input {
+    let mut flags = 0u32;
+    if up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    if unicode {
+        flags |= KEYEVENTF_UNICODE;
+    }
+    Input {
+        kind: INPUT_KEYBOARD,
+        u: InputUnion {
+            ki: KeybdInput {
+                vk,
+                scan,
+                flags,
+                time: 0,
+                extra_info: 0,
+            },
+        },
+    }
+}
+
+/// Unicode 文字列をそのまま入力する
+pub fn type_text(text: &str) {
+    let mut inputs = Vec::new();
+    for unit in text.encode_utf16() {
+        inputs.push(key_event(0, unit, false, true));
+        inputs.push(key_event(0, unit, true, true));
+    }
+    if !inputs.is_empty() {
+        send(&inputs);
+    }
+}
+
+/// "ctrl+l" "enter" "alt+tab" のような指定を押す
+pub fn key_combo(spec: &str) -> Result<(), String> {
+    let parts: Vec<&str> = spec.split('+').map(|p| p.trim()).collect();
+    let (mods, main) = parts.split_at(parts.len().saturating_sub(1));
+    let mut vks: Vec<u16> = Vec::new();
+    for m in mods {
+        vks.push(vk_of(m).ok_or_else(|| format!("unknown key: {}", m))?);
+    }
+    let main_vk = vk_of(main[0]).ok_or_else(|| format!("unknown key: {}", main[0]))?;
+    let mut inputs: Vec<Input> = vks.iter().map(|&vk| key_event(vk, 0, false, false)).collect();
+    inputs.push(key_event(main_vk, 0, false, false));
+    inputs.push(key_event(main_vk, 0, true, false));
+    for &vk in vks.iter().rev() {
+        inputs.push(key_event(vk, 0, true, false));
+    }
+    send(&inputs);
+    Ok(())
+}
+
+fn vk_of(name: &str) -> Option<u16> {
+    let n = name.to_ascii_lowercase();
+    let vk = match n.as_str() {
+        "ctrl" | "control" => 0x11,
+        "alt" => 0x12,
+        "shift" => 0x10,
+        "win" | "meta" | "cmd" => 0x5B,
+        "enter" | "return" => 0x0D,
+        "tab" => 0x09,
+        "esc" | "escape" => 0x1B,
+        "space" => 0x20,
+        "backspace" | "back" => 0x08,
+        "delete" | "del" => 0x2E,
+        "insert" => 0x2D,
+        "home" => 0x24,
+        "end" => 0x23,
+        "pageup" => 0x21,
+        "pagedown" => 0x22,
+        "up" => 0x26,
+        "down" => 0x28,
+        "left" => 0x25,
+        "right" => 0x27,
+        _ => {
+            if n.len() == 1 {
+                let c = n.as_bytes()[0];
+                if c.is_ascii_alphanumeric() {
+                    return Some(c.to_ascii_uppercase() as u16);
+                }
+                return None;
+            }
+            if let Some(rest) = n.strip_prefix('f') {
+                if let Ok(num) = rest.parse::<u16>() {
+                    if (1..=12).contains(&num) {
+                        return Some(0x70 + num - 1);
+                    }
+                }
+            }
+            return None;
+        }
+    };
+    Some(vk)
+}
+
+// ---------- ウィンドウ列挙 ----------
+
+#[derive(Debug, Clone)]
+pub struct WindowInfo {
+    pub hwnd: i64,
+    pub title: String,
+    pub rect: Rect,
+}
+
+static mut WINDOWS: Vec<WindowInfo> = Vec::new();
+
+extern "system" fn enum_cb(hwnd: Hwnd, _param: isize) -> i32 {
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+            return 1;
+        }
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return 1;
+        }
+        let mut buf = vec![0u16; len as usize + 1];
+        let got = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if got <= 0 {
+            return 1;
+        }
+        let mut rect = Rect::default();
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return 1;
+        }
+        if rect.width() < 8 || rect.height() < 8 {
+            return 1;
+        }
+        WINDOWS.push(WindowInfo {
+            hwnd: hwnd as i64,
+            title: String::from_utf16_lossy(&buf[..got as usize]),
+            rect,
+        });
+        1
+    }
+}
+
+pub fn list_windows() -> Vec<WindowInfo> {
+    // 複数スレッドから呼ばれるため、列挙中はロックする
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap();
+    unsafe {
+        WINDOWS = Vec::new();
+        EnumWindows(enum_cb as usize as isize, 0);
+        WINDOWS.clone()
+    }
+}
+
+// ---------- キャプチャ ----------
+
+/// 指定した矩形（スクリーン座標）を RGB ピクセルとして取る
+pub fn capture_rect(rect: Rect) -> Result<(Vec<u8>, i32, i32), String> {
+    let (w, h) = (rect.width(), rect.height());
+    if w <= 0 || h <= 0 {
+        return Err("empty rect".into());
+    }
+    unsafe {
+        let screen = GetDC(0);
+        if screen == 0 {
+            return Err("GetDC failed".into());
+        }
+        let mem = CreateCompatibleDC(screen);
+        let bmp = CreateCompatibleBitmap(screen, w, h);
+        let old = SelectObject(mem, bmp);
+        let ok = BitBlt(mem, 0, 0, w, h, screen, rect.left, rect.top, SRCCOPY | CAPTUREBLT);
+        if ok == 0 {
+            SelectObject(mem, old);
+            DeleteObject(bmp);
+            DeleteDC(mem);
+            ReleaseDC(0, screen);
+            return Err("BitBlt failed".into());
+        }
+        let mut info = BitmapInfo {
+            header: BitmapInfoHeader {
+                size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                width: w,
+                height: -h, // 上から下へ
+                planes: 1,
+                bit_count: 32,
+                compression: 0,
+                size_image: 0,
+                x_pels_per_meter: 0,
+                y_pels_per_meter: 0,
+                clr_used: 0,
+                clr_important: 0,
+            },
+            colors: [0],
+        };
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        let lines = GetDIBits(
+            mem,
+            bmp,
+            0,
+            h as u32,
+            bgra.as_mut_ptr() as *mut c_void,
+            &mut info,
+            0,
+        );
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        ReleaseDC(0, screen);
+        if lines == 0 {
+            return Err("GetDIBits failed".into());
+        }
+        let mut rgb = vec![0u8; (w * h * 3) as usize];
+        for i in 0..(w * h) as usize {
+            rgb[i * 3] = bgra[i * 4 + 2];
+            rgb[i * 3 + 1] = bgra[i * 4 + 1];
+            rgb[i * 3 + 2] = bgra[i * 4];
+        }
+        Ok((rgb, w, h))
+    }
+}

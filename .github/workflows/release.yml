@@ -1,0 +1,43 @@
+name: release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Test (pure logic)
+        run: cargo test --lib
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Package (zip, so browsers don't block the download)
+        shell: pwsh
+        run: |
+          Compress-Archive -Path target/release/TouchCursorMCP.exe -DestinationPath TouchCursorMCP.zip
+
+      - name: Create or update release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+          } else {
+            $tag = "v0.1.0"
+          }
+          gh release create $tag TouchCursorMCP.zip --title "TouchCursorMCP $tag" --notes "TouchCursorMCP release ($tag). Download TouchCursorMCP.zip and extract it." 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release upload $tag TouchCursorMCP.zip --clobber
+          }
