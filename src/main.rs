@@ -465,7 +465,16 @@ fn run_server(shared: Arc<Shared>) {
 }
 
 fn main() {
+    // 初回 (ini が無い) は設定を用意してメモ帳で開き、そこで終わる。
+    // 鍵を貼って保存してから、もう一度 TC から起動するのが初回の手順
+    let ini_path = exe_dir().join("TouchCursorMCP.ini");
+    let ini_existed = ini_path.exists();
     let cfg = load_config();
+    if !ini_existed {
+        let _ = std::process::Command::new("notepad.exe").arg(&ini_path).spawn();
+        println!("[TouchCursorMCP] first run: opened the ini in Notepad - paste an authorized public key, save, and start again from TouchCursor.");
+        return;
+    }
     // 前提: TouchCursor から起動されること。単独では意味がないので、
     // 親が TouchCursor.exe でなければ起動しない
     match win32::parent_process() {
