@@ -58,6 +58,10 @@ struct BitmapInfo {
 const SRCCOPY: u32 = 0x00CC_0020;
 const CAPTUREBLT: u32 = 0x4000_0000;
 
+// MSVC では user32/gdi32 は自動リンクされないため明示する
+// (GNU ターゲットでは既定でリンクされるので、ローカルの check では出ない)
+#[link(name = "user32")]
+#[link(name = "gdi32")]
 extern "system" {
     fn GetDC(hwnd: Hwnd) -> isize;
     fn ReleaseDC(hwnd: Hwnd, hdc: isize) -> i32;
