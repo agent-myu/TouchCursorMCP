@@ -13,8 +13,12 @@ See [SPEC.md](SPEC.md) for the design.
 
 ## Quick start
 
-1. Run `TouchCursorMCP.exe` once — it writes a default `TouchCursorMCP.ini`
-   next to itself and prints its own state to the console.
-2. Add the operator's Ed25519 public key (base64) to `authorized_keys` in the ini.
-3. Run it again. It listens on `127.0.0.1:8377` by default
-   (set `bind` to the machine's Tailscale address to use it over a tailnet).
+1. Run `TouchCursorMCP.exe` from TouchCursor. It writes a default
+   `TouchCursorMCP.ini` next to itself on first run and keeps running
+   (the ini is the bridge's own record; you normally never edit it).
+2. Register the operator's key by pairing: run `mcp-call pair` on the
+   client side, compare the 6-digit code with the one shown on the PC,
+   and click 許可 (approve). The bridge stores the key for you.
+3. It listens on `0.0.0.0:8377` by default (set `bind` in the ini to
+   `127.0.0.1` for local only, or to the machine's Tailscale address to
+   restrict it to a tailnet).

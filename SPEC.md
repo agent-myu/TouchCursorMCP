@@ -1,4 +1,4 @@
-# TouchCursorMCP 仕様 (v0.1.0 初版)
+# TouchCursorMCP 仕様 (v0.2.0)
 
 TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を画面を見ながら
 操作するための橋。設計の経緯は TouchCursor ゴール側の
@@ -16,10 +16,11 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
 - 範囲は共有の設定ウィンドウで毎回選ぶ（初期選択は画面全体。ini に scope は無い）
 
 ## 起動の流れ
-- 初回（TouchCursorMCP.ini が無い）は、既定の ini を作ってメモ帳で
-  開き、そのまま終了する。持ち主が authorized_keys に公開鍵を貼って
-  保存し、もう一度 TC から起動するのが初回の手順
-- ini がある通常起動では、共有の設定ウィンドウが開く
+- ini (TouchCursorMCP.ini) はブリッジ自身の記録で、無ければ既定を
+  書いてそのまま起動する（初回でもメモ帳は開かず、終了もしない）。
+  持ち主が ini を手で編集することは通常ない
+- 鍵の登録はペアリングで行う（下記）。authorized_keys は承認時に
+  ブリッジが ini へ書き戻す
 
 ## TouchCursor との関係
 - 前提：TouchCursor から起動されること。親プロセスが TouchCursor.exe
@@ -31,10 +32,12 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
 
 ## 命令口
 - HTTP で JSON-RPC 2.0 (MCP の streamable HTTP の最小サブセット)
-  - POST /mcp … initialize / ping / tools/list / tools/call
+  - POST /mcp … initialize / ping / tools/list / tools/call（署名必須）
+  - POST /mcp … pair_request / pair_status（ペアリング用、認証なし）
   - GET /health … 認証なしの生存確認のみ
-- 待ち受けは ini の bind / port（既定 127.0.0.1:8377）。
-  Tailscale 経由で使うときは bind を tailnet のアドレスにする
+- 待ち受けは ini の bind / port（既定 0.0.0.0:8377）。
+  Tailscale 経由で使うときは bind を tailnet のアドレスにすると
+  待ち受けを tailnet だけに絞れる
 
 ## 認証（SSH の公開鍵方式と同じ発想）
 - ini の authorized_keys に許可する Ed25519 公開鍵を列挙。形式は
@@ -42,10 +45,31 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
 - リクエストは X-Key-Id（公開鍵そのもの）と X-Signature ヘッダで署名：
   署名対象は「UNIX時刻 \n メソッド \n パス \n 本文のSHA-256」。
   時刻が ±120 秒を外れたら拒否（リプレイ対策）
-- 鍵の登録はこの PC 上で ini を編集して行う（リモート登録なし）
+- 鍵の登録はペアリング（下記）で行う。手で ini を編集して追加する
+  こともできる
 - クライアント (mcp-call) は OpenSSH 秘密鍵 (ssh-keygen の既存鍵、
   暗号化なし) をそのまま使える。パスフレーズ付き鍵やハードウェア鍵は
   鍵に触らない ssh-agent 経由が本筋で、将来対応
+
+## ペアリング（初回の鍵登録、Bluetooth 式 TOFU）
+- クライアントが `pair_request`（name / public_key / nonce=16 バイト）
+  を送ると、ブリッジはサーバ nonce を引き、両側で同じ 6 桁コードを
+  計算して、PC の画面にダイアログを出す：
+  「<name> がペアリングを求めています。コード: NNNNNN」［許可］［拒否］
+- コードは SHA-256(クライアント公開鍵 || クライアント nonce ||
+  サーバ nonce) の先頭 4 バイト (BE) を 1,000,000 で割った余り。
+  持ち主は接続側に表示されたコードと一致するか見比べてから許可する
+  ので、途中で鍵がすり替わっていれば数字が合わずに気付ける
+- 受け付け条件：authorized_keys が空のとき（初回）、または持ち主が
+  共有の設定ウィンドウの「ペアリングを受け付ける」を押してから
+  120 秒の間だけ。それ以外は pair_request をエラーで返す
+- 保留中の要求は 1 件だけ（2 件目は busy エラー）。有効期限は
+  120 秒で、期限切れ・拒否・ダイアログを閉じる操作はいずれも不成立
+- 許可されると、ブリッジが公開鍵を authorized_keys に正規化して
+  追加し、ini に書き戻す。以後は署名認証がそのまま使える。
+  成功したら受付は自動で閉じる
+- 状態確認は `pair_status`（pairing_id を渡す）：
+  pending / approved / denied / expired
 
 ## ツール
 - screenshot … 全画面。max_width で縮小、形式は jpeg/png
@@ -62,10 +86,12 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   screenshot_window もその窓以外は拒否、範囲外の click も拒否する
 - 共有中であることは、子プロセスの生存を見ている TouchCursor が「MCP中」として表示する
 
-## 呼び出しクライアント (mcp-call.exe, v0.1.1)
+## 呼び出しクライアント (mcp-call.exe)
 同じ zip に入っている小さなクライアント。ブリッジと同じフォルダに置く。
-- `mcp-call gen-key` … 鍵を新しく作り (mcp-call.key)、公開鍵を表示する。
-  公開鍵を TouchCursorMCP.ini の authorized_keys に貼ってから使う
+- `mcp-call pair` … 初回の鍵登録。鍵ファイルが無ければ作り、
+  ペアリングを要求してコードを表示する。PC 側で許可されると、
+  登録された鍵で tools/list を呼んで疎通まで確認する
+- `mcp-call gen-key` … 鍵を新しく作り (mcp-call.key)、公開鍵を表示する
 - `mcp-call health` / `mcp-call list_windows` / `mcp-call screenshot`
   など。screenshot 系の結果は画像ファイル (shot-*.jpg) にも保存する
 - 署名はブリッジと同じ Ed25519 方式。鍵ファイルは 32 バイトの seed

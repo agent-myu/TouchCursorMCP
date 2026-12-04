@@ -28,9 +28,12 @@ fn exe_dir() -> std::path::PathBuf {
 }
 
 const DEFAULT_INI: &str = "\
-# TouchCursorMCP settings
-# bind: 127.0.0.1 (local only). Set to this machine's Tailscale address for tailnet use.
-bind=127.0.0.1
+# TouchCursorMCP settings - this file is managed by TouchCursorMCP itself.
+# You normally never need to edit it: authorized_keys is written for you
+# when you approve a pairing in the TouchCursorMCP window.
+# bind: 0.0.0.0 (all interfaces). Set to 127.0.0.1 for local only, or to
+# this machine's Tailscale address to restrict listening to the tailnet.
+bind=0.0.0.0
 port=8377
 # authorized_keys: comma-separated Ed25519 public keys (base64, 32 bytes each)
 authorized_keys=
@@ -44,7 +47,7 @@ fn load_config() -> Config {
     }
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let mut cfg = Config {
-        bind: "127.0.0.1".into(),
+        bind: "0.0.0.0".into(),
         port: 8377,
         keys: Vec::new(),
     };
@@ -64,6 +67,36 @@ fn load_config() -> Config {
         }
     }
     cfg
+}
+
+/// 登録済み鍵を ini に書き戻す (ペアリング承認時)。
+/// bind / port など他の行はそのまま残し、authorized_keys 行だけ差し替える
+fn persist_keys(keys: &[ed25519_dalek::VerifyingKey]) {
+    let path = exe_dir().join("TouchCursorMCP.ini");
+    let line = format!(
+        "authorized_keys={}",
+        keys.iter()
+            .map(|k| STANDARD.encode(k.to_bytes()))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_INI.to_string());
+    let mut out: Vec<String> = Vec::new();
+    let mut replaced = false;
+    for l in text.lines() {
+        if l.trim_start().starts_with("authorized_keys=") {
+            if !replaced {
+                out.push(line.clone());
+                replaced = true;
+            }
+        } else {
+            out.push(l.to_string());
+        }
+    }
+    if !replaced {
+        out.push(line);
+    }
+    let _ = std::fs::write(&path, out.join("\n") + "\n");
 }
 
 // ---------- MCP中フラグ (TouchCursor 連携) ----------
@@ -97,8 +130,35 @@ fn encode_capture(rgb: Vec<u8>, w: i32, h: i32, max_width: Option<i32>, format: 
 
 // ---------- ツール ----------
 
+/// ペアリング (初回の鍵登録) の状態
+#[derive(Clone, Copy, PartialEq)]
+enum PairStatus {
+    Pending,
+    Approved,
+    Denied,
+    Expired,
+}
+
+struct Pairing {
+    id: String,
+    /// 接続を求めているクライアントの表示名
+    name: String,
+    /// 正規化済みのクライアント公開鍵
+    key: ed25519_dalek::VerifyingKey,
+    /// 両側で見比べる 6 桁コード
+    code: String,
+    #[allow(dead_code)]
+    server_nonce: [u8; 16],
+    expires_at: std::time::Instant,
+    status: PairStatus,
+    finished_at: Option<std::time::Instant>,
+}
+
 struct Shared {
-    cfg: Config,
+    bind: String,
+    port: u16,
+    /// 登録済みの公開鍵 (ペアリング承認で増える)
+    keys: Mutex<Vec<ed25519_dalek::VerifyingKey>>,
     /// 共有中かどうか (ピッカー窓の開始/停止で切り替える)
     sharing: std::sync::atomic::AtomicBool,
     /// 共有範囲 ("screen" | "window")。ピッカー窓で持ち主が選ぶ
@@ -107,6 +167,10 @@ struct Shared {
     shared_hwnd: Mutex<Option<i64>>,
     /// ピッカー窓のリストと hwnd の対応表
     picker_windows: Mutex<Vec<i64>>,
+    /// 進行中/直近のペアリング (1 件だけ)
+    pairing: Mutex<Option<Pairing>>,
+    /// 窓から「ペアリングを受け付ける」を押したときの受付期限
+    pairing_armed_until: Mutex<Option<std::time::Instant>>,
 }
 
 impl Shared {
@@ -311,6 +375,128 @@ fn tools_list() -> serde_json::Value {
     })
 }
 
+// ---------- ペアリング (初回の鍵登録, Bluetooth 式) ----------
+
+fn rpc_result(id: serde_json::Value, result: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn rpc_error(id: serde_json::Value, code: i64, message: &str) -> serde_json::Value {
+    serde_json::json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+/// ペアリングを受け付けられる状態か:
+/// (a) 鍵がまだ 1 つも登録されていない、または
+/// (b) 持ち主がピッカー窓から受付を有効化 (120 秒) している
+fn pairing_available(shared: &Shared) -> bool {
+    if shared.keys.lock().unwrap().is_empty() {
+        return true;
+    }
+    shared
+        .pairing_armed_until
+        .lock()
+        .unwrap()
+        .map(|t| std::time::Instant::now() < t)
+        .unwrap_or(false)
+}
+
+fn pair_request_rpc(shared: &Shared, req: &serde_json::Value) -> serde_json::Value {
+    let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
+    let params = req.get("params").cloned().unwrap_or(serde_json::json!({}));
+    if !pairing_available(shared) {
+        return rpc_error(id, -32000, "pairing is not available: register a key first, or arm pairing from the TouchCursorMCP window");
+    }
+    let name: String = params
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .chars()
+        .take(64)
+        .collect();
+    let pub_text = params.get("public_key").and_then(|v| v.as_str()).unwrap_or("");
+    let Some(key) = auth::parse_one_key(pub_text) else {
+        return rpc_error(id, -32602, "invalid public_key");
+    };
+    let nonce_text = params.get("nonce").and_then(|v| v.as_str()).unwrap_or("");
+    let Ok(nonce_raw) = STANDARD.decode(nonce_text) else {
+        return rpc_error(id, -32602, "invalid nonce (base64 expected)");
+    };
+    let Ok(client_nonce): Result<[u8; 16], _> = nonce_raw.try_into() else {
+        return rpc_error(id, -32602, "nonce must be 16 bytes");
+    };
+    // サーバ nonce と pairing_id は OS の乱数から (getrandom は Windows では
+    // BCryptGenRandom が裏側)
+    let mut server_nonce = [0u8; 16];
+    let mut id_bytes = [0u8; 16];
+    if getrandom::fill(&mut server_nonce).is_err() || getrandom::fill(&mut id_bytes).is_err() {
+        return rpc_error(id, -32000, "random source unavailable");
+    }
+    let pairing_id: String = id_bytes.iter().map(|b| format!("{:02x}", b)).collect();
+    let code = auth::pairing_code(&key.to_bytes(), &client_nonce, &server_nonce);
+    {
+        let mut g = shared.pairing.lock().unwrap();
+        if let Some(p) = g.as_ref() {
+            if p.status == PairStatus::Pending && std::time::Instant::now() <= p.expires_at {
+                return rpc_error(id, -32001, "pairing already in progress");
+            }
+        }
+        // 終わった記録はここで掃除して新しい要求に置き換える
+        *g = Some(Pairing {
+            id: pairing_id.clone(),
+            name,
+            key,
+            code: code.clone(),
+            server_nonce,
+            expires_at: std::time::Instant::now() + std::time::Duration::from_secs(120),
+            status: PairStatus::Pending,
+            finished_at: None,
+        });
+    }
+    // ダイアログ表示は GUI スレッドへ依頼する (HTTP はブロックしない)
+    gui::notify_pairing();
+    rpc_result(
+        id,
+        serde_json::json!({
+            "pairing_id": pairing_id,
+            "server_nonce": STANDARD.encode(server_nonce),
+            "code": code,
+            "expires_in": 120
+        }),
+    )
+}
+
+fn pair_status_rpc(shared: &Shared, req: &serde_json::Value) -> serde_json::Value {
+    let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
+    let params = req.get("params").cloned().unwrap_or(serde_json::json!({}));
+    let want = params.get("pairing_id").and_then(|v| v.as_str()).unwrap_or("");
+    let mut g = shared.pairing.lock().unwrap();
+    // 終了から時間が経った記録は掃除する
+    if let Some(p) = g.as_ref() {
+        if let Some(fin) = p.finished_at {
+            if fin.elapsed() > std::time::Duration::from_secs(300) {
+                *g = None;
+            }
+        }
+    }
+    let Some(p) = g.as_mut() else {
+        return rpc_error(id, -32602, "unknown pairing_id");
+    };
+    if p.id != want {
+        return rpc_error(id, -32602, "unknown pairing_id");
+    }
+    if p.status == PairStatus::Pending && std::time::Instant::now() > p.expires_at {
+        p.status = PairStatus::Expired;
+        p.finished_at = Some(std::time::Instant::now());
+    }
+    let status = match p.status {
+        PairStatus::Pending => "pending",
+        PairStatus::Approved => "approved",
+        PairStatus::Denied => "denied",
+        PairStatus::Expired => "expired",
+    };
+    rpc_result(id, serde_json::json!({"status": status}))
+}
+
 // ---------- HTTP / JSON-RPC ----------
 
 fn handle_rpc(shared: &Shared, req: &serde_json::Value) -> Option<serde_json::Value> {
@@ -406,8 +592,26 @@ fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream) {
         respond(&mut stream, "404 Not Found", b"not found", "text/plain");
         return;
     }
+    let Ok(req) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        respond(&mut stream, "400 Bad Request", b"bad json", "text/plain");
+        return;
+    };
+    // ペアリングだけは認証なしで受ける (鍵登録そのものが目的なので)。
+    // それ以外のメソッドは従来どおり署名必須
+    let rpc_method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+    if rpc_method == "pair_request" || rpc_method == "pair_status" {
+        let res = if rpc_method == "pair_request" {
+            pair_request_rpc(&shared, &req)
+        } else {
+            pair_status_rpc(&shared, &req)
+        };
+        let bytes = serde_json::to_vec(&res).unwrap_or_default();
+        respond(&mut stream, "200 OK", &bytes, "application/json");
+        return;
+    }
     // 認証
-    if shared.cfg.keys.is_empty() {
+    let keys = shared.keys.lock().unwrap().clone();
+    if keys.is_empty() {
         respond(&mut stream, "503 Service Unavailable", b"no authorized keys configured", "text/plain");
         return;
     }
@@ -417,7 +621,7 @@ fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream) {
         .unwrap_or(0);
     let ts: i64 = header("x-timestamp").parse().unwrap_or(0);
     if !auth::verify(
-        &shared.cfg.keys,
+        &keys,
         &header("x-key-id"),
         &header("x-signature"),
         ts,
@@ -429,10 +633,6 @@ fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream) {
         respond(&mut stream, "401 Unauthorized", b"unauthorized", "text/plain");
         return;
     }
-    let Ok(req) = serde_json::from_slice::<serde_json::Value>(&body) else {
-        respond(&mut stream, "400 Bad Request", b"bad json", "text/plain");
-        return;
-    };
     match handle_rpc(&shared, &req) {
         Some(res) => {
             let bytes = serde_json::to_vec(&res).unwrap_or_default();
@@ -445,7 +645,7 @@ fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream) {
 }
 
 fn run_server(shared: Arc<Shared>) {
-    let addr = format!("{}:{}", shared.cfg.bind, shared.cfg.port);
+    let addr = format!("{}:{}", shared.bind, shared.port);
     let listener = TcpListener::bind(&addr).expect("bind failed");
     println!("[TouchCursorMCP] listening on {}", addr);
     for stream in listener.incoming() {
@@ -460,16 +660,9 @@ fn run_server(shared: Arc<Shared>) {
 }
 
 fn main() {
-    // 初回 (ini が無い) は設定を用意してメモ帳で開き、そこで終わる。
-    // 鍵を貼って保存してから、もう一度 TC から起動するのが初回の手順
-    let ini_path = exe_dir().join("TouchCursorMCP.ini");
-    let ini_existed = ini_path.exists();
-    let cfg = load_config();
-    if !ini_existed {
-        let _ = std::process::Command::new("notepad.exe").arg(&ini_path).spawn();
-        println!("[TouchCursorMCP] first run: opened the ini in Notepad - paste an authorized public key, save, and start again from TouchCursor.");
-        return;
-    }
+    // ini が無ければ load_config が既定を書く (ブリッジ自身の記録)。
+    // 初回でもそのまま起動し、鍵は窓でのペアリング承認で登録する
+    let loaded = load_config();
     // 前提: TouchCursor から起動されること。単独では意味がないので、
     // 親が TouchCursor.exe でなければ起動しない
     match win32::parent_process() {
@@ -488,21 +681,26 @@ fn main() {
             return;
         }
     }
+    let key_count = loaded.keys.len();
     println!(
         "[TouchCursorMCP] v{} ({} authorized key(s))",
         env!("CARGO_PKG_VERSION"),
-        cfg.keys.len()
+        key_count
     );
-    if cfg.keys.is_empty() {
-        println!("[TouchCursorMCP] WARNING: no authorized keys - all /mcp calls will be refused. Add a key to TouchCursorMCP.ini.");
+    if key_count == 0 {
+        println!("[TouchCursorMCP] no authorized keys yet - pairing is open: connect a client and approve it in this window.");
     }
     let initial_scope = "screen".to_string(); // 初期値。範囲は窓で選ぶ
     let shared = Arc::new(Shared {
-        cfg,
+        bind: loaded.bind,
+        port: loaded.port,
+        keys: Mutex::new(loaded.keys),
         sharing: std::sync::atomic::AtomicBool::new(false),
         scope: Mutex::new(initial_scope),
         shared_hwnd: Mutex::new(None),
         picker_windows: Mutex::new(Vec::new()),
+        pairing: Mutex::new(None),
+        pairing_armed_until: Mutex::new(None),
     });
     {
         let s = Arc::clone(&shared);
@@ -514,7 +712,7 @@ fn main() {
 // ---------- 共有ピッカー窓 ----------
 
 mod gui {
-    use super::{win32, Shared};
+    use super::{persist_keys, win32, PairStatus, Shared};
     use std::ffi::c_void;
     use std::sync::{Arc, Mutex};
 
@@ -522,7 +720,10 @@ mod gui {
     const WM_DESTROY: u32 = 0x0002;
     const WM_CLOSE: u32 = 0x0010;
     const WM_COMMAND: u32 = 0x0111;
+    const WM_TIMER: u32 = 0x0113;
     const WM_SETFONT: u32 = 0x0030;
+    /// サーバスレッド → 窓への「ペアリング要求が来た」通知 (WM_APP + 10)
+    const WM_APP_PAIRING: u32 = 0x8000 + 10;
     const LB_ADDSTRING: usize = 0x0180;
     const LB_GETCURSEL: usize = 0x0188;
     const LB_RESETCONTENT: usize = 0x0184;
@@ -535,6 +736,9 @@ mod gui {
     const ID_START: i32 = 204;
     const ID_STOP: i32 = 205;
     const ID_STATUS: i32 = 206;
+    const ID_PAIR: i32 = 207;
+    const ID_PAIR_OK: i32 = 301;
+    const ID_PAIR_NO: i32 = 302;
 
     #[repr(C)]
     struct WndClassW {
@@ -580,6 +784,8 @@ mod gui {
         fn EnableWindow(hwnd: Hwnd, enable: i32) -> i32;
         fn PostQuitMessage(code: i32);
         fn DestroyWindow(hwnd: Hwnd) -> i32;
+        fn PostMessageW(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> i32;
+        fn SetTimer(hwnd: Hwnd, id: usize, elapse: u32, proc_: usize) -> usize;
         fn GetDpiForSystem() -> u32;
         fn GetModuleHandleW(name: *const u16) -> isize;
         fn CreateFontW(h: i32, w: i32, esc: i32, ori: i32, weight: i32, italic: u32, underline: u32, strike: u32, charset: u32, out: u32, clip: u32, quality: u32, pitch: u32, face: *const u16) -> isize;
@@ -591,6 +797,22 @@ mod gui {
 
     static SHARED: Mutex<Option<Arc<Shared>>> = Mutex::new(None);
     static FONT: Mutex<isize> = Mutex::new(0);
+    static BIG_FONT: Mutex<isize> = Mutex::new(0);
+    static MAIN_HWND: Mutex<Hwnd> = Mutex::new(0);
+    static DIALOG_HWND: Mutex<Hwnd> = Mutex::new(0);
+    /// ダイアログが表示しているペアリングの id (別の要求に化けたら閉じる)
+    static DIALOG_PAIRING_ID: Mutex<String> = Mutex::new(String::new());
+
+    /// サーバスレッドから: ペアリング要求が来たことを窓に知らせる。
+    /// ダイアログ自体は GUI スレッド (wnd_proc) が作る
+    pub fn notify_pairing() {
+        let h = *MAIN_HWND.lock().unwrap();
+        if h != 0 {
+            unsafe {
+                PostMessageW(h, WM_APP_PAIRING, 0, 0);
+            }
+        }
+    }
 
     fn shared() -> Arc<Shared> {
         SHARED.lock().unwrap().as_ref().unwrap().clone()
@@ -648,8 +870,210 @@ mod gui {
         EnableWindow(GetDlgItem(hwnd, ID_STOP), if on { 1 } else { 0 });
     }
 
+    // ---------- ペアリング ----------
+
+    /// 「ペアリングを受け付ける」ボタンの表示を現在の状態に合わせる
+    unsafe fn refresh_pair_button(hwnd: Hwnd) {
+        let s = shared();
+        let btn = GetDlgItem(hwnd, ID_PAIR);
+        if btn == 0 {
+            return;
+        }
+        if s.keys.lock().unwrap().is_empty() {
+            // 鍵が無ければ常に受付中 (ボタンは不要)
+            SetWindowTextW(btn, wide("ペアリング受付中（鍵は未登録）").as_ptr());
+            EnableWindow(btn, 0);
+            return;
+        }
+        let remaining = s
+            .pairing_armed_until
+            .lock()
+            .unwrap()
+            .and_then(|t| t.checked_duration_since(std::time::Instant::now()));
+        match remaining {
+            Some(d) if !d.is_zero() => {
+                SetWindowTextW(btn, wide(&format!("ペアリング受付中（あと {} 秒）", d.as_secs() + 1)).as_ptr());
+                EnableWindow(btn, 0);
+            }
+            _ => {
+                SetWindowTextW(btn, wide("ペアリングを受け付ける").as_ptr());
+                EnableWindow(btn, 1);
+            }
+        }
+    }
+
+    /// 承認: クライアントの鍵を登録し、ini に書き戻して受付を閉じる
+    fn approve_pairing() {
+        let s = shared();
+        let key = {
+            let mut g = s.pairing.lock().unwrap();
+            match g.as_mut() {
+                Some(p) if p.status == PairStatus::Pending && std::time::Instant::now() <= p.expires_at => {
+                    p.status = PairStatus::Approved;
+                    p.finished_at = Some(std::time::Instant::now());
+                    Some(p.key)
+                }
+                _ => None,
+            }
+        };
+        if let Some(key) = key {
+            let mut keys = s.keys.lock().unwrap();
+            if !keys.iter().any(|k| k.to_bytes() == key.to_bytes()) {
+                keys.push(key);
+            }
+            persist_keys(&keys);
+            *s.pairing_armed_until.lock().unwrap() = None;
+            println!("[TouchCursorMCP] pairing approved - key registered ({} key(s) total)", keys.len());
+        }
+    }
+
+    /// 拒否・期限切れなど、承認以外の終わり方を記録する
+    fn finish_pairing(status: PairStatus) {
+        let s = shared();
+        let mut g = s.pairing.lock().unwrap();
+        if let Some(p) = g.as_mut() {
+            if p.status == PairStatus::Pending {
+                p.status = status;
+                p.finished_at = Some(std::time::Instant::now());
+            }
+        }
+    }
+
+    unsafe fn show_pair_dialog(owner: Hwnd) {
+        if *DIALOG_HWND.lock().unwrap() != 0 {
+            return;
+        }
+        let (pairing_id, name, code) = {
+            let s = shared();
+            let g = s.pairing.lock().unwrap();
+            match g.as_ref() {
+                Some(p) if p.status == PairStatus::Pending => (p.id.clone(), p.name.clone(), p.code.clone()),
+                _ => return,
+            }
+        };
+        let dlg = CreateWindowExW(
+            0x00000008, // WS_EX_TOPMOST
+            wide("TouchCursorMCPairDlg").as_ptr(),
+            wide("TouchCursorMCP - ペアリング").as_ptr(),
+            0x00C80000, // WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU
+            160,
+            160,
+            px(360),
+            px(252),
+            owner,
+            0,
+            GetModuleHandleW(std::ptr::null()),
+            std::ptr::null_mut(),
+        );
+        if dlg == 0 {
+            return;
+        }
+        *DIALOG_HWND.lock().unwrap() = dlg;
+        *DIALOG_PAIRING_ID.lock().unwrap() = pairing_id;
+        let who = if name.is_empty() {
+            "クライアント がペアリングを求めています".to_string()
+        } else {
+            format!("{} がペアリングを求めています", name)
+        };
+        child(dlg, "STATIC", &who, 0, 16, 14, 328, 22, 0);
+        let code_h = child(dlg, "STATIC", &code, 0x00000001, 16, 44, 328, 58, 0); // SS_CENTER
+        SendMessageW(code_h, WM_SETFONT, *BIG_FONT.lock().unwrap() as usize, 1);
+        child(dlg, "STATIC", "接続側に表示されたコードと同じか確認してください", 0, 16, 112, 328, 36, 0);
+        child(dlg, "BUTTON", "許可", 0, 16, 162, 150, 36, ID_PAIR_OK);
+        child(dlg, "BUTTON", "拒否", 0, 194, 162, 150, 36, ID_PAIR_NO);
+        SetTimer(dlg, 1, 1000, 0);
+        ShowWindow(dlg, 5);
+        UpdateWindow(dlg);
+    }
+
+    /// ダイアログが表示中の要求と現在の保留レコードが同じか。
+    /// 期限切れで次の要求に差し替わっていたら、古いコードのまま
+    /// 許可してしまう事故を防ぐため、ダイアログは閉じる
+    fn dialog_is_current() -> bool {
+        let s = shared();
+        let g = s.pairing.lock().unwrap();
+        let want = DIALOG_PAIRING_ID.lock().unwrap();
+        match g.as_ref() {
+            Some(p) => p.id == *want && p.status == PairStatus::Pending,
+            None => false,
+        }
+    }
+
+    unsafe extern "system" fn pair_dialog_proc(hwnd: Hwnd, msg: u32, w: usize, _l: isize) -> isize {
+        match msg {
+            WM_COMMAND => {
+                let id = (w & 0xFFFF) as i32;
+                match id {
+                    ID_PAIR_OK => {
+                        if dialog_is_current() {
+                            approve_pairing();
+                        }
+                        DestroyWindow(hwnd);
+                    }
+                    ID_PAIR_NO => {
+                        if dialog_is_current() {
+                            finish_pairing(PairStatus::Denied);
+                        }
+                        DestroyWindow(hwnd);
+                    }
+                    _ => {}
+                }
+                0
+            }
+            WM_TIMER => {
+                // 自分の要求が終わった/差し替わった/期限切れなら閉じる
+                let s = shared();
+                let mut close = !dialog_is_current();
+                if !close {
+                    let mut g = s.pairing.lock().unwrap();
+                    if let Some(p) = g.as_mut() {
+                        if std::time::Instant::now() > p.expires_at {
+                            p.status = PairStatus::Expired;
+                            p.finished_at = Some(std::time::Instant::now());
+                            close = true;
+                        }
+                    }
+                }
+                if close {
+                    DestroyWindow(hwnd);
+                }
+                0
+            }
+            WM_CLOSE => {
+                if dialog_is_current() {
+                    finish_pairing(PairStatus::Denied);
+                }
+                DestroyWindow(hwnd);
+                0
+            }
+            WM_DESTROY => {
+                *DIALOG_HWND.lock().unwrap() = 0;
+                DIALOG_PAIRING_ID.lock().unwrap().clear();
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, w, _l),
+        }
+    }
+
     unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
         match msg {
+            WM_APP_PAIRING => {
+                show_pair_dialog(hwnd);
+                0
+            }
+            WM_TIMER => {
+                refresh_pair_button(hwnd);
+                // 通知を取りこぼしても、保留中の要求があればダイアログを出す
+                let pending = {
+                    let s = shared();
+                    let g = s.pairing.lock().unwrap();
+                    g.as_ref().map(|p| p.status == PairStatus::Pending).unwrap_or(false)
+                };
+                if pending {
+                    show_pair_dialog(hwnd);
+                }
+                0
+            }
             0x0006 => {
                 // WM_ACTIVATE: 他のアプリを開いて戻ってきたときに一覧を最新にする
                 let active = (w & 0xFFFF) != 0;
@@ -704,6 +1128,13 @@ mod gui {
                         set_sharing_ui(hwnd, false);
                         set_status(hwnd, "停止しました");
                     }
+                    ID_PAIR => {
+                        // 追加のクライアント向けに 120 秒だけ受付を開く
+                        let s = shared();
+                        *s.pairing_armed_until.lock().unwrap() =
+                            Some(std::time::Instant::now() + std::time::Duration::from_secs(120));
+                        refresh_pair_button(hwnd);
+                    }
                     _ => {}
                 }
                 0
@@ -726,6 +1157,8 @@ mod gui {
         unsafe {
             let font = CreateFontW(-px(13), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 3, 0, wide("Yu Gothic UI").as_ptr());
             *FONT.lock().unwrap() = font;
+            let big = CreateFontW(-px(40), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 3, 0, wide("Yu Gothic UI").as_ptr());
+            *BIG_FONT.lock().unwrap() = big;
             let class_name = wide("TouchCursorMCPicker");
             let cls = WndClassW {
                 style: 0,
@@ -740,6 +1173,20 @@ mod gui {
                 class_name: class_name.as_ptr(),
             };
             RegisterClassW(&cls);
+            let dlg_class_name = wide("TouchCursorMCPairDlg");
+            let dlg_cls = WndClassW {
+                style: 0,
+                wnd_proc: pair_dialog_proc as usize,
+                cls_extra: 0,
+                wnd_extra: 0,
+                instance: GetModuleHandleW(std::ptr::null()),
+                icon: 0,
+                cursor: 0,
+                background: 16,
+                menu_name: std::ptr::null(),
+                class_name: dlg_class_name.as_ptr(),
+            };
+            RegisterClassW(&dlg_cls);
             let hwnd = CreateWindowExW(
                 0,
                 class_name.as_ptr(),
@@ -748,7 +1195,7 @@ mod gui {
                 120,
                 120,
                 px(400),
-                px(330),
+                px(376),
                 0,
                 0,
                 GetModuleHandleW(std::ptr::null()),
@@ -758,6 +1205,7 @@ mod gui {
                 eprintln!("[TouchCursorMCP] failed to create picker window");
                 return;
             }
+            *MAIN_HWND.lock().unwrap() = hwnd;
             child(hwnd, "STATIC", "共有する範囲", 0, 16, 12, 200, 20, 0);
             let r_screen = child(hwnd, "BUTTON", "画面全体", 0x00000009 | 0x00020000, 16, 36, 110, 22, ID_RADIO_SCREEN);
             let _r_window = child(hwnd, "BUTTON", "ウィンドウのみ", 0x00000009, 140, 36, 130, 22, ID_RADIO_WINDOW);
@@ -765,10 +1213,13 @@ mod gui {
             child(hwnd, "BUTTON", "共有を開始", 0, 16, 228, 130, 30, ID_START);
             let stop = child(hwnd, "BUTTON", "共有を止める", 0, 158, 228, 130, 30, ID_STOP);
             child(hwnd, "STATIC", "待機中", 0, 16, 270, 368, 20, ID_STATUS);
+            child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 16, 302, 230, 28, ID_PAIR);
             // 初期選択は画面全体 (範囲はこの窓で毎回選ぶ)
             SendMessageW(r_screen, BM_SETCHECK as u32, 1, 0);
             EnableWindow(list, 0);
             EnableWindow(stop, 0);
+            refresh_pair_button(hwnd);
+            SetTimer(hwnd, 1, 1000, 0);
             ShowWindow(hwnd, 5);
             UpdateWindow(hwnd);
             let mut msg = Msg::default();

@@ -31,6 +31,27 @@ pub fn parse_keys(list: &str) -> Vec<VerifyingKey> {
         .collect()
 }
 
+/// 公開鍵 1 つ分 (生 base64 / OpenSSH 行) を正規化して取り出す。
+/// ペアリング要求の public_key の解釈に使う
+pub fn parse_one_key(text: &str) -> Option<VerifyingKey> {
+    parse_keys(text).into_iter().next()
+}
+
+/// ペアリングコード (Bluetooth の numeric comparison と同じ発想)。
+/// SHA-256(クライアント公開鍵 || クライアント nonce || サーバ nonce) の
+/// 先頭 4 バイトをビッグエンディアンの u32 とし、1,000,000 で割った余りを
+/// 6 桁ゼロ詰めで返す。両側が同じ入力から同じコードを出すので、持ち主は
+/// 画面同士を見比べて「本当にその相手か」を確認できる
+pub fn pairing_code(client_pub: &[u8; 32], client_nonce: &[u8; 16], server_nonce: &[u8; 16]) -> String {
+    let mut h = Sha256::new();
+    h.update(client_pub);
+    h.update(client_nonce);
+    h.update(server_nonce);
+    let digest = h.finalize();
+    let v = u32::from_be_bytes(digest[..4].try_into().unwrap());
+    format!("{:06}", v % 1_000_000)
+}
+
 // ---------- OpenSSH 形式 (鍵はそのまま使えるように) ----------
 
 /// SSH の wire 形式 (u32 長 + 本体) を読む小さなリーダ
@@ -217,6 +238,31 @@ mod tests {
         let (pub_b64, sig_b64) = sign(&seed, ts, "POST", "/mcp", body);
         let keys = parse_keys(&pub_b64);
         assert!(verify(&keys, &pub_b64, &sig_b64, ts, "POST", "/mcp", body, ts + 5));
+    }
+
+    #[test]
+    fn pairing_code_matches_reference() {
+        // 参照実装 (Python hashlib) で計算した既知の値と一致すること。
+        // 入力: 公開鍵 = 0..32, client nonce = [1;16], server nonce = [2;16]
+        let mut pub_bytes = [0u8; 32];
+        for (i, b) in pub_bytes.iter_mut().enumerate() {
+            *b = i as u8;
+        }
+        let code = pairing_code(&pub_bytes, &[1u8; 16], &[2u8; 16]);
+        assert_eq!(code, "460878");
+        // 入力が変わればコードも変わる (順序も効く)
+        assert_ne!(pairing_code(&pub_bytes, &[2u8; 16], &[1u8; 16]), code);
+        assert_eq!(code.len(), 6);
+    }
+
+    #[test]
+    fn parse_one_key_accepts_raw_and_openssh() {
+        let signing = SigningKey::from_bytes(&[9u8; 32]);
+        let raw = STANDARD.encode(signing.verifying_key().to_bytes());
+        assert_eq!(parse_one_key(&raw).unwrap().to_bytes(), signing.verifying_key().to_bytes());
+        assert_eq!(parse_one_key(TEST_PUB_LINE).unwrap().to_bytes(), parse_openssh_pubkey(TEST_PUB_LINE).unwrap().to_bytes());
+        assert!(parse_one_key("not a key").is_none());
+        assert!(parse_one_key("").is_none());
     }
 }
 

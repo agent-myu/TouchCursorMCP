@@ -1,6 +1,8 @@
 //! TouchCursorMCP を呼ぶための小さなクライアント。
 //! 使い方 (TouchCursorMCP と同じフォルダに置く):
-//!   mcp-call gen-key                 … 鍵を新しく作る (mcp-call.key)。公開鍵を表示するので authorized_keys に貼る
+//!   mcp-call gen-key                 … 鍵を新しく作る (mcp-call.key)。公開鍵を表示する
+//!   mcp-call pair                    … 初回の鍵登録 (ペアリング)。鍵が無ければ作り、
+//!                                      ブリッジに要求を送って、PC 側で「許可」を押してもらう
 //!   mcp-call health                  … 生存確認 (認証なし)
 //!   mcp-call list_windows
 //!   mcp-call screenshot              … 画像は shot-screenshot-<時刻>.jpg にも保存する
@@ -8,7 +10,7 @@
 //!   mcp-call click {"x":100,"y":200}
 //!   mcp-call type_text {"text":"こんにちは"}
 //!   mcp-call key {"keys":"ctrl+l"}
-//! オプション: --url http://127.0.0.1:8377/mcp  --key-file mcp-call.key
+//! オプション: --url http://127.0.0.1:8377/mcp  --key-file mcp-call.key  --name myu (pair 用)
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::io::{Read, Write};
@@ -22,7 +24,7 @@ fn exe_dir() -> std::path::PathBuf {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: mcp-call gen-key | health | <tool> [json-args] [--url URL] [--key-file FILE]");
+    eprintln!("usage: mcp-call gen-key | pair | health | <tool> [json-args] [--url URL] [--key-file FILE] [--name NAME]");
     std::process::exit(2);
 }
 
@@ -88,10 +90,46 @@ fn http_raw(url: &str, method: &str, headers: &[(&str, String)], body: &[u8]) ->
     Ok((status, body.as_bytes().to_vec()))
 }
 
+/// JSON-RPC を 1 往復する。seed があれば署名ヘッダを付ける
+fn rpc(url: &str, seed: Option<&[u8; 32]>, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    let rpc = serde_json::json!({"jsonrpc": "2.0", "id": now_secs(), "method": method, "params": params});
+    let body = serde_json::to_vec(&rpc).unwrap();
+    let mut headers: Vec<(&str, String)> = vec![("Content-Type", "application/json".to_string())];
+    if let Some(seed) = seed {
+        let ts = now_secs();
+        let (pub_b64, sig_b64) = auth::sign(seed, ts, "POST", "/mcp", &body);
+        headers.push(("X-Key-Id", pub_b64));
+        headers.push(("X-Signature", sig_b64));
+        headers.push(("X-Timestamp", ts.to_string()));
+    }
+    let (status, resp) = http_raw(url, "POST", &headers, &body)?;
+    if status != 200 {
+        return Err(format!("HTTP {}: {}", status, String::from_utf8_lossy(&resp)));
+    }
+    let parsed: serde_json::Value = serde_json::from_slice(&resp).map_err(|_| "bad json response".to_string())?;
+    if let Some(err) = parsed.get("error") {
+        return Err(format!("rpc error: {}", err));
+    }
+    Ok(parsed.get("result").cloned().unwrap_or(serde_json::Value::Null))
+}
+
+/// 鍵ファイルがあれば読み、無ければ作って保存する (pair 用)
+fn ensure_seed(path: &std::path::Path) -> Result<[u8; 32], String> {
+    if path.exists() {
+        return read_seed(path);
+    }
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed).map_err(|e| format!("random failed: {}", e))?;
+    std::fs::write(path, seed).map_err(|e| format!("cannot write {}: {}", path.display(), e))?;
+    println!("wrote new key file {}", path.display());
+    Ok(seed)
+}
+
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut url = "http://127.0.0.1:8377/mcp".to_string();
     let mut key_file = exe_dir().join("mcp-call.key");
+    let mut name = "myu".to_string();
     let mut positional: Vec<String> = Vec::new();
     let mut i = 0;
     while i < argv.len() {
@@ -103,6 +141,10 @@ fn main() {
             "--key-file" => {
                 i += 1;
                 key_file = std::path::PathBuf::from(argv.get(i).cloned().unwrap_or_else(|| usage()));
+            }
+            "--name" => {
+                i += 1;
+                name = argv.get(i).cloned().unwrap_or_else(|| usage());
             }
             other => positional.push(other.to_string()),
         }
@@ -122,8 +164,103 @@ fn main() {
         }
         let (pub_b64, _) = auth::sign(&seed, 0, "", "", b"");
         println!("wrote {}", key_file.display());
-        println!("public key (paste into authorized_keys in TouchCursorMCP.ini):");
-        println!("{}", pub_b64);
+        println!("public key: {}", pub_b64);
+        println!("register it with `mcp-call pair` (recommended), or paste it into");
+        println!("authorized_keys in TouchCursorMCP.ini by hand.");
+        return;
+    }
+
+    // --- pair: 初回の鍵登録 (Bluetooth 式) ---
+    if positional[0] == "pair" {
+        let seed = match ensure_seed(&key_file) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: {}", e);
+                std::process::exit(1);
+            }
+        };
+        let (pub_b64, _) = auth::sign(&seed, 0, "", "", b"");
+        let pub_bytes: [u8; 32] = STANDARD
+            .decode(&pub_b64)
+            .ok()
+            .and_then(|v| v.try_into().ok())
+            .expect("public key must be 32 bytes");
+        let mut nonce = [0u8; 16];
+        getrandom::fill(&mut nonce).expect("random failed");
+        let result = match rpc(
+            &url,
+            None,
+            "pair_request",
+            serde_json::json!({"name": name, "public_key": pub_b64, "nonce": STANDARD.encode(nonce)}),
+        ) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("pair_request failed: {}", e);
+                std::process::exit(1);
+            }
+        };
+        let pairing_id = result.get("pairing_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let server_nonce: [u8; 16] = result
+            .get("server_nonce")
+            .and_then(|v| v.as_str())
+            .and_then(|s| STANDARD.decode(s).ok())
+            .and_then(|v| v.try_into().ok())
+            .unwrap_or([0u8; 16]);
+        // コードは手元でも計算して、サーバの返す値と一致するか確かめる
+        let code = auth::pairing_code(&pub_bytes, &nonce, &server_nonce);
+        if let Some(server_code) = result.get("code").and_then(|v| v.as_str()) {
+            if server_code != code {
+                eprintln!("warning: server code {} differs from locally computed {}", server_code, code);
+            }
+        }
+        println!();
+        println!("  pairing code: {}", code);
+        println!();
+        println!("PC の画面に同じコードが出ていることを確認して、「許可」を押してください。");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(130);
+        let mut status = String::new();
+        while std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            match rpc(&url, None, "pair_status", serde_json::json!({"pairing_id": pairing_id})) {
+                Ok(r) => {
+                    status = r.get("status").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    if status != "pending" {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("pair_status failed: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        match status.as_str() {
+            "approved" => {
+                // 登録された鍵で実際に署名呼び出しができるか確認する
+                match rpc(&url, Some(&seed), "tools/list", serde_json::json!({})) {
+                    Ok(r) => {
+                        let n = r.get("tools").and_then(|t| t.as_array()).map(|a| a.len()).unwrap_or(0);
+                        println!("paired: key registered and verified (tools/list returned {} tools)", n);
+                    }
+                    Err(e) => {
+                        eprintln!("paired, but verification call failed: {}", e);
+                        std::process::exit(1);
+                    }
+                }
+            }
+            "denied" => {
+                eprintln!("pairing was denied on the PC");
+                std::process::exit(1);
+            }
+            "expired" => {
+                eprintln!("pairing expired before approval");
+                std::process::exit(1);
+            }
+            _ => {
+                eprintln!("pairing timed out waiting for approval");
+                std::process::exit(1);
+            }
+        }
         return;
     }
 
