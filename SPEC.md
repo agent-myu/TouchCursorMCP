@@ -25,11 +25,15 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   Tailscale 経由で使うときは bind を tailnet のアドレスにする
 
 ## 認証（SSH の公開鍵方式と同じ発想）
-- ini の authorized_keys に許可する Ed25519 公開鍵（base64）を列挙
+- ini の authorized_keys に許可する Ed25519 公開鍵を列挙。形式は
+  生の base64 でも、OpenSSH の公開鍵行（ssh-ed25519 AAAA...）でもよい
 - リクエストは X-Key-Id（公開鍵そのもの）と X-Signature ヘッダで署名：
   署名対象は「UNIX時刻 \n メソッド \n パス \n 本文のSHA-256」。
   時刻が ±120 秒を外れたら拒否（リプレイ対策）
 - 鍵の登録はこの PC 上で ini を編集して行う（リモート登録なし）
+- クライアント (mcp-call) は OpenSSH 秘密鍵 (ssh-keygen の既存鍵、
+  暗号化なし) をそのまま使える。パスフレーズ付き鍵やハードウェア鍵は
+  鍵に触らない ssh-agent 経由が本筋で、将来対応
 
 ## ツール
 - screenshot … 全画面。max_width で縮小、形式は jpeg/png

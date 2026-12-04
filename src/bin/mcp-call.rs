@@ -40,7 +40,11 @@ fn read_seed(path: &std::path::Path) -> Result<[u8; 32], String> {
         return Ok(raw.try_into().unwrap());
     }
     let text = String::from_utf8_lossy(&raw).trim().to_string();
-    let decoded = STANDARD.decode(&text).map_err(|_| "key file is neither 32 raw bytes nor base64".to_string())?;
+    // OpenSSH 秘密鍵 (ssh-keygen で作った既存の鍵) もそのまま使える
+    if text.contains("-----BEGIN OPENSSH PRIVATE KEY-----") {
+        return auth::parse_openssh_private_key(&text);
+    }
+    let decoded = STANDARD.decode(&text).map_err(|_| "key file is neither 32 raw bytes, base64, nor an OpenSSH private key".to_string())?;
     decoded
         .try_into()
         .map_err(|_| "key must be 32 bytes".to_string())
