@@ -37,17 +37,25 @@ and show it to the user immediately so they can compare it with the
 PC dialog and click 許可 in time:
 
 ```text
-~/workspace/.venv-mcp/bin/python -u .../mcp_call.py pair '{"name":"myu"}' > /tmp/pair.log 2>&1   # background
+python3 -u .../mcp_call.py pair '{"name":"myu"}' > /tmp/pair.log 2>&1   # background
 sleep 4; cat /tmp/pair.log   # → "pairing code: NNNNNN"
 ```
 
 ## Client
 
-Run with the venv python (PyNaCl is required for Ed25519 signing):
+Run with plain `python3` — the client is standard-library only
+(Ed25519 signing is a pure-Python RFC 8032 implementation, so no
+PyNaCl / venv is needed):
 
 ```text
-~/workspace/.venv-mcp/bin/python ~/workspace/custom-skills/touchcursor-mcp/scripts/mcp_call.py [--url URL] <tool> [json-args]
+python3 ~/workspace/custom-skills/touchcursor-mcp/scripts/mcp_call.py [--url URL] [--key-file PATH] <tool> [json-args]
 ```
+
+The key defaults to the dedicated seed file `~/.ssh/mcp_ed25519_seed`
+(raw 32 bytes or its base64); `--key-file` also accepts an unencrypted
+OpenSSH `ssh-ed25519` private key. `http_proxy` / `https_proxy`
+environment variables are honoured, which is how tailnet (100.x)
+addresses are reached from proxy-only environments.
 
 Tools: `health` (no auth), `pair` (first-time key registration),
 `list_windows`, `screenshot`,
