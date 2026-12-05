@@ -210,6 +210,21 @@ pub fn screen_size() -> (i32, i32) {
     unsafe { (GetSystemMetrics(0), GetSystemMetrics(1)) }
 }
 
+/// 仮想画面全体の矩形 (全モニタを包含する矩形、物理ピクセル)。
+/// 矩形選択オーバーレイを全モニタに広げるために使う
+pub fn virtual_screen_rect() -> Rect {
+    unsafe {
+        let x = GetSystemMetrics(76); // SM_XVIRTUALSCREEN
+        let y = GetSystemMetrics(77); // SM_YVIRTUALSCREEN
+        Rect {
+            left: x,
+            top: y,
+            right: x + GetSystemMetrics(78), // SM_CXVIRTUALSCREEN
+            bottom: y + GetSystemMetrics(79), // SM_CYVIRTUALSCREEN
+        }
+    }
+}
+
 pub fn mouse_move(x: i32, y: i32) {
     send(&[mouse(MOUSEEVENTF_MOVE, x, y, 0)]);
 }

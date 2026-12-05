@@ -161,10 +161,13 @@ struct Shared {
     keys: Mutex<Vec<ed25519_dalek::VerifyingKey>>,
     /// 共有中かどうか (ピッカー窓の開始/停止で切り替える)
     sharing: std::sync::atomic::AtomicBool,
-    /// 共有範囲 ("screen" | "window")。ピッカー窓で持ち主が選ぶ
+    /// 共有範囲 ("screen" | "window" | "region")。ピッカー窓で持ち主が選ぶ
     scope: Mutex<String>,
     /// scope=window のときに共有する窓
     shared_hwnd: Mutex<Option<i64>>,
+    /// scope=region のときに共有する固定矩形 (ピッカーで持ち主が選ぶ。
+    /// 窓には追随しない)
+    shared_region: Mutex<Option<Rect>>,
     /// ピッカー窓のリストと hwnd の対応表
     picker_windows: Mutex<Vec<i64>>,
     /// 進行中/直近のペアリング (1 件だけ)
@@ -205,14 +208,19 @@ fn tool_image(bytes: Vec<u8>, mime: &str, meta: serde_json::Value) -> serde_json
 }
 
 fn check_point_scope(shared: &Shared, x: i32, y: i32) -> Result<(), String> {
-    if *shared.scope.lock().unwrap() == "window" {
-        match shared.shared_rect() {
+    let scope = shared.scope.lock().unwrap().clone();
+    match scope.as_str() {
+        "window" => match shared.shared_rect() {
             Some(r) if r.contains(x, y) => Ok(()),
             Some(_) => Err("scope=window: point is outside the shared window".into()),
             None => Err("scope=window: the shared window is gone".into()),
-        }
-    } else {
-        Ok(())
+        },
+        "region" => match *shared.shared_region.lock().unwrap() {
+            Some(r) if r.contains(x, y) => Ok(()),
+            Some(_) => Err("scope=region: point is outside the shared region".into()),
+            None => Err("scope=region: no region selected".into()),
+        },
+        _ => Ok(()),
     }
 }
 
@@ -256,6 +264,12 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
                     Some(r) => (r, win32::window_title(h).unwrap_or_default()),
                     None => return err_logged(name, "scope=window: the shared window is gone".into()),
                 }
+            } else if scope == "region" {
+                // 矩形モード: 共有範囲はピッカーで選んだ固定矩形そのもの
+                match *shared.shared_region.lock().unwrap() {
+                    Some(r) => (r, "region".to_string()),
+                    None => return err_logged(name, "scope=region: no region selected".into()),
+                }
             } else {
                 let (sw, sh) = win32::screen_size();
                 (Rect { left: 0, top: 0, right: sw, bottom: sh }, "screen".to_string())
@@ -280,7 +294,11 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
         }
         "list_windows" => {
             let mut wins = win32::list_windows();
-            if scope == "window" {
+            if scope == "region" {
+                // 矩形モードでは操作側に渡す窓情報はない (窓モードの
+                // プライバシー方針の延長で、題名は一切渡さない)
+                wins.clear();
+            } else if scope == "window" {
                 // 窓モードでは共有窓だけを返す。他の窓の題名は持ち主の
                 // プライバシーなので、共有していない窓は操作側に渡さない
                 let hwnd = *shared.shared_hwnd.lock().unwrap();
@@ -301,6 +319,10 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
             tool_text(serde_json::json!({"windows": wins_json}).to_string())
         }
         "screenshot_window" => {
+            if scope == "region" {
+                // 矩形モードに「窓」の概念はない。範囲の撮影は screenshot で
+                return err_logged(name, "scope=region: screenshot_window is not available in region mode (use screenshot)".into());
+            }
             let wins = win32::list_windows();
             let target = if let Some(hwnd) = args.get("hwnd").and_then(|v| v.as_i64()) {
                 wins.iter().find(|w| w.hwnd == hwnd)
@@ -776,6 +798,7 @@ fn main() {
         sharing: std::sync::atomic::AtomicBool::new(false),
         scope: Mutex::new(initial_scope),
         shared_hwnd: Mutex::new(None),
+        shared_region: Mutex::new(None),
         picker_windows: Mutex::new(Vec::new()),
         pairing: Mutex::new(None),
         pairing_armed_until: Mutex::new(None),
@@ -802,6 +825,14 @@ mod gui {
     const WM_SETFONT: u32 = 0x0030;
     /// サーバスレッド → 窓への「ペアリング要求が来た」通知 (WM_APP + 10)
     const WM_APP_PAIRING: u32 = 0x8000 + 10;
+    /// 矩形選択オーバーレイ → ピッカーへの「選択が終わった」通知 (WM_APP + 11)
+    const WM_APP_REGION: u32 = 0x8000 + 11;
+    const WM_PAINT: u32 = 0x000F;
+    const WM_KEYDOWN: u32 = 0x0100;
+    const WM_MOUSEMOVE: u32 = 0x0200;
+    const WM_LBUTTONDOWN: u32 = 0x0201;
+    const WM_LBUTTONUP: u32 = 0x0202;
+    const WM_RBUTTONDOWN: u32 = 0x0204;
     const LB_ADDSTRING: usize = 0x0180;
     const LB_GETCURSEL: usize = 0x0188;
     const LB_RESETCONTENT: usize = 0x0184;
@@ -815,6 +846,9 @@ mod gui {
     const ID_STOP: i32 = 205;
     const ID_STATUS: i32 = 206;
     const ID_PAIR: i32 = 207;
+    const ID_RADIO_REGION: i32 = 208;
+    const ID_REGION_SELECT: i32 = 209;
+    const ID_REGION_LABEL: i32 = 210;
     const ID_PAIR_OK: i32 = 301;
     const ID_PAIR_NO: i32 = 302;
 
@@ -844,6 +878,20 @@ mod gui {
         pt_y: i32,
     }
 
+    #[repr(C)]
+    #[derive(Default)]
+    struct PaintStruct {
+        hdc: isize,
+        erase: i32,
+        rc_left: i32,
+        rc_top: i32,
+        rc_right: i32,
+        rc_bottom: i32,
+        restore: i32,
+        inc_update: i32,
+        reserved: [u8; 32],
+    }
+
     #[link(name = "user32")]
     #[link(name = "gdi32")]
     #[link(name = "kernel32")]
@@ -865,6 +913,20 @@ mod gui {
         fn PostMessageW(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> i32;
         fn SetTimer(hwnd: Hwnd, id: usize, elapse: u32, proc_: usize) -> usize;
         fn SetWindowPos(hwnd: Hwnd, after: Hwnd, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
+        fn SetLayeredWindowAttributes(hwnd: Hwnd, key: u32, alpha: u8, flags: u32) -> i32;
+        fn SetForegroundWindow(hwnd: Hwnd) -> i32;
+        fn SetFocus(hwnd: Hwnd) -> Hwnd;
+        fn SetCapture(hwnd: Hwnd) -> Hwnd;
+        fn ReleaseCapture() -> i32;
+        fn InvalidateRect(hwnd: Hwnd, rect: *const win32::Rect, erase: i32) -> i32;
+        fn GetClientRect(hwnd: Hwnd, rect: *mut win32::Rect) -> i32;
+        fn BeginPaint(hwnd: Hwnd, ps: *mut PaintStruct) -> isize;
+        fn EndPaint(hwnd: Hwnd, ps: *const PaintStruct) -> i32;
+        fn FillRect(hdc: isize, rect: *const win32::Rect, brush: isize) -> i32;
+        fn SelectObject(hdc: isize, obj: isize) -> isize;
+        fn SetBkMode(hdc: isize, mode: i32) -> i32;
+        fn SetTextColor(hdc: isize, color: u32) -> u32;
+        fn DrawTextW(hdc: isize, text: *const u16, count: i32, rect: *mut win32::Rect, format: u32) -> i32;
         fn SetWindowRgn(hwnd: Hwnd, rgn: isize, redraw: i32) -> i32;
         fn CreateRectRgn(x1: i32, y1: i32, x2: i32, y2: i32) -> isize;
         fn CombineRgn(dst: isize, src1: isize, src2: isize, mode: i32) -> i32;
@@ -889,6 +951,14 @@ mod gui {
     static DIALOG_HWND: Mutex<Hwnd> = Mutex::new(0);
     /// ダイアログが表示しているペアリングの id (別の要求に化けたら閉じる)
     static DIALOG_PAIRING_ID: Mutex<String> = Mutex::new(String::new());
+    static REGION_HWND: Mutex<Hwnd> = Mutex::new(0);
+    /// 矩形選択オーバーレイの左上 = 仮想画面の原点 (クライアント座標を
+    /// スクリーン座標へ直すために使う)
+    static REGION_ORIGIN: Mutex<(i32, i32)> = Mutex::new((0, 0));
+    /// ドラッグ中かどうかと、開始点/現在点 (スクリーン座標)
+    static DRAG_ON: Mutex<bool> = Mutex::new(false);
+    static DRAG_START: Mutex<(i32, i32)> = Mutex::new((0, 0));
+    static DRAG_CUR: Mutex<(i32, i32)> = Mutex::new((0, 0));
 
     /// サーバスレッドから: ペアリング要求が来たことを窓に知らせる。
     /// ダイアログ自体は GUI スレッド (wnd_proc) が作る
@@ -958,7 +1028,7 @@ mod gui {
     }
 
     unsafe fn set_sharing_ui(hwnd: Hwnd, on: bool) {
-        for id in [ID_RADIO_SCREEN, ID_RADIO_WINDOW, ID_LIST, ID_START] {
+        for id in [ID_RADIO_SCREEN, ID_RADIO_WINDOW, ID_RADIO_REGION, ID_LIST, ID_REGION_SELECT, ID_START] {
             EnableWindow(GetDlgItem(hwnd, id), if on { 0 } else { 1 });
         }
         EnableWindow(GetDlgItem(hwnd, ID_STOP), if on { 1 } else { 0 });
@@ -981,13 +1051,18 @@ mod gui {
             return;
         }
         let s = shared();
+        let scope_now = s.scope.lock().unwrap().clone();
         let target: Option<win32::Rect> = if !s.sharing.load(std::sync::atomic::Ordering::Relaxed) {
             None
-        } else if *s.scope.lock().unwrap() == "window" {
+        } else if scope_now == "window" {
             match *s.shared_hwnd.lock().unwrap() {
                 Some(h) if !win32::is_iconic(h) => win32::window_rect(h),
                 _ => None,
             }
+        } else if scope_now == "region" {
+            // 矩形モード: 枠は固定矩形そのもの (追随は不要だが、
+            // 同じタイマ基盤に載せて表示だけ合わせる)
+            *s.shared_region.lock().unwrap()
         } else {
             let (sw, sh) = win32::screen_size();
             Some(win32::Rect { left: 0, top: 0, right: sw, bottom: sh })
@@ -1013,6 +1088,187 @@ mod gui {
                 }
             }
         }
+    }
+
+    // ---------- 矩形選択オーバーレイ (自由（矩形）モード) ----------
+
+    /// マウスメッセージの lparam からクライアント座標を取り出す
+    fn mouse_client(l: isize) -> (i32, i32) {
+        let x = (l & 0xFFFF) as i16 as i32;
+        let y = ((l >> 16) & 0xFFFF) as i16 as i32;
+        (x, y)
+    }
+
+    /// ドラッグ中の 2 点 (スクリーン座標) から正規化した矩形を作る
+    fn drag_rect() -> win32::Rect {
+        let (sx, sy) = *DRAG_START.lock().unwrap();
+        let (cx, cy) = *DRAG_CUR.lock().unwrap();
+        win32::Rect {
+            left: sx.min(cx),
+            top: sy.min(cy),
+            right: sx.max(cx),
+            bottom: sy.max(cy),
+        }
+    }
+
+    unsafe fn paint_region_overlay(hwnd: Hwnd) {
+        let mut ps = PaintStruct::default();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        if hdc == 0 {
+            return;
+        }
+        let mut client = win32::Rect::default();
+        GetClientRect(hwnd, &mut client);
+        // 全面を暗く塗る (窓自体が半透明なので画面は透けて見える)
+        let bg = CreateSolidBrush(0x00202020);
+        FillRect(hdc, &client, bg);
+        DeleteObject(bg);
+        if *DRAG_ON.lock().unwrap() {
+            let (ox, oy) = *REGION_ORIGIN.lock().unwrap();
+            let r = drag_rect();
+            let local = win32::Rect {
+                left: r.left - ox,
+                top: r.top - oy,
+                right: r.right - ox,
+                bottom: r.bottom - oy,
+            };
+            // 選択範囲は少し明るく塗り、赤枠で囲む
+            let fill = CreateSolidBrush(0x00404040);
+            FillRect(hdc, &local, fill);
+            DeleteObject(fill);
+            let red = CreateSolidBrush(0x000000FF);
+            let t = 3;
+            let edges = [
+                win32::Rect { left: local.left, top: local.top, right: local.right, bottom: local.top + t },
+                win32::Rect { left: local.left, top: local.bottom - t, right: local.right, bottom: local.bottom },
+                win32::Rect { left: local.left, top: local.top, right: local.left + t, bottom: local.bottom },
+                win32::Rect { left: local.right - t, top: local.top, right: local.right, bottom: local.bottom },
+            ];
+            for e in &edges {
+                FillRect(hdc, e, red);
+            }
+            DeleteObject(red);
+            // サイズ表示 (ドラッグ中の目安)
+            let font = *FONT.lock().unwrap();
+            let old_font = if font != 0 { SelectObject(hdc, font) } else { 0 };
+            SetBkMode(hdc, 1); // TRANSPARENT
+            SetTextColor(hdc, 0x00FFFFFF);
+            let text = format!("{}x{}", r.width(), r.height());
+            let mut tr = win32::Rect {
+                left: local.left + 8,
+                top: local.top + 6,
+                right: local.left + 308,
+                bottom: local.top + 34,
+            };
+            let wtext = wide(&text);
+            DrawTextW(hdc, wtext.as_ptr(), -1, &mut tr, 0);
+            if old_font != 0 {
+                SelectObject(hdc, old_font);
+            }
+        }
+        EndPaint(hwnd, &ps);
+    }
+
+    unsafe extern "system" fn region_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
+        match msg {
+            WM_PAINT => {
+                paint_region_overlay(hwnd);
+                0
+            }
+            WM_LBUTTONDOWN => {
+                let (ox, oy) = *REGION_ORIGIN.lock().unwrap();
+                let (x, y) = mouse_client(l);
+                let pt = (x + ox, y + oy);
+                *DRAG_START.lock().unwrap() = pt;
+                *DRAG_CUR.lock().unwrap() = pt;
+                *DRAG_ON.lock().unwrap() = true;
+                SetCapture(hwnd);
+                InvalidateRect(hwnd, std::ptr::null(), 1);
+                0
+            }
+            WM_MOUSEMOVE => {
+                if *DRAG_ON.lock().unwrap() {
+                    let (ox, oy) = *REGION_ORIGIN.lock().unwrap();
+                    let (x, y) = mouse_client(l);
+                    *DRAG_CUR.lock().unwrap() = (x + ox, y + oy);
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                }
+                0
+            }
+            WM_LBUTTONUP => {
+                if *DRAG_ON.lock().unwrap() {
+                    *DRAG_ON.lock().unwrap() = false;
+                    ReleaseCapture();
+                    let r = drag_rect();
+                    // あまりに小さい矩形は誤操作として扱い、前の選択を残す
+                    if r.width() >= 8 && r.height() >= 8 {
+                        *shared().shared_region.lock().unwrap() = Some(r);
+                    }
+                }
+                DestroyWindow(hwnd);
+                let main = *MAIN_HWND.lock().unwrap();
+                if main != 0 {
+                    PostMessageW(main, WM_APP_REGION, 0, 0);
+                }
+                0
+            }
+            WM_RBUTTONDOWN => {
+                // 右クリックはキャンセル (選択は変えない)
+                *DRAG_ON.lock().unwrap() = false;
+                DestroyWindow(hwnd);
+                0
+            }
+            WM_KEYDOWN => {
+                if w == 0x1B {
+                    // Esc はキャンセル (選択は変えない)
+                    *DRAG_ON.lock().unwrap() = false;
+                    DestroyWindow(hwnd);
+                }
+                0
+            }
+            WM_DESTROY => {
+                *REGION_HWND.lock().unwrap() = 0;
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, w, l),
+        }
+    }
+
+    /// 矩形選択オーバーレイを仮想画面全体に出す。自プロセス＋
+    /// ツールウィンドウなので窓列挙 (自窓除外) には混ざらない
+    unsafe fn begin_region_select() {
+        if *REGION_HWND.lock().unwrap() != 0 {
+            return;
+        }
+        let v = win32::virtual_screen_rect();
+        if v.width() <= 0 || v.height() <= 0 {
+            return;
+        }
+        *REGION_ORIGIN.lock().unwrap() = (v.left, v.top);
+        *DRAG_ON.lock().unwrap() = false;
+        let hwnd = CreateWindowExW(
+            0x00000008 | 0x00080000 | 0x00000080, // WS_EX_TOPMOST | LAYERED | TOOLWINDOW
+            wide("TouchCursorMCPRegion").as_ptr(),
+            wide("").as_ptr(),
+            0x80000000, // WS_POPUP
+            v.left,
+            v.top,
+            v.width(),
+            v.height(),
+            0,
+            0,
+            GetModuleHandleW(std::ptr::null()),
+            std::ptr::null_mut(),
+        );
+        if hwnd == 0 {
+            return;
+        }
+        *REGION_HWND.lock().unwrap() = hwnd;
+        SetLayeredWindowAttributes(hwnd, 0, 110, 0x00000002); // LWA_ALPHA
+        ShowWindow(hwnd, 5);
+        SetForegroundWindow(hwnd);
+        SetFocus(hwnd);
+        UpdateWindow(hwnd);
     }
 
     // ---------- ペアリング ----------
@@ -1210,6 +1466,15 @@ mod gui {
                 show_pair_dialog(hwnd);
                 0
             }
+            WM_APP_REGION => {
+                // 矩形選択が終わった: 選択中ラベルの表示を最新にする
+                let label = match *shared().shared_region.lock().unwrap() {
+                    Some(r) => format!("範囲: ({}, {}) {}x{}", r.left, r.top, r.width(), r.height()),
+                    None => "範囲: 未選択".to_string(),
+                };
+                SetWindowTextW(GetDlgItem(hwnd, ID_REGION_LABEL), wide(&label).as_ptr());
+                0
+            }
             WM_TIMER => {
                 if w == 2 {
                     // 赤枠オーバーレイの追随 (250ms 間隔)
@@ -1240,16 +1505,22 @@ mod gui {
             WM_COMMAND => {
                 let id = (w & 0xFFFF) as i32;
                 match id {
-                    ID_RADIO_WINDOW | ID_RADIO_SCREEN => {
+                    ID_RADIO_WINDOW | ID_RADIO_SCREEN | ID_RADIO_REGION => {
                         let window_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_WINDOW), BM_GETCHECK as u32, 0, 0) == 1;
+                        let region_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_REGION), BM_GETCHECK as u32, 0, 0) == 1;
                         EnableWindow(GetDlgItem(hwnd, ID_LIST), if window_mode { 1 } else { 0 });
+                        EnableWindow(GetDlgItem(hwnd, ID_REGION_SELECT), if region_mode { 1 } else { 0 });
                         if window_mode {
                             refresh_window_list(hwnd);
                         }
                     }
+                    ID_REGION_SELECT => {
+                        begin_region_select();
+                    }
                     ID_START => {
                         let s = shared();
                         let window_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_WINDOW), BM_GETCHECK as u32, 0, 0) == 1;
+                        let region_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_REGION), BM_GETCHECK as u32, 0, 0) == 1;
                         if window_mode {
                             let sel = SendMessageW(GetDlgItem(hwnd, ID_LIST), LB_GETCURSEL as u32, 0, 0);
                             let picked = if sel >= 0 {
@@ -1267,13 +1538,26 @@ mod gui {
                                     return 0;
                                 }
                             }
+                        } else if region_mode {
+                            if s.shared_region.lock().unwrap().is_none() {
+                                set_status(hwnd, "まず「範囲を選ぶ」で矩形を選んでください");
+                                return 0;
+                            }
+                            *s.scope.lock().unwrap() = "region".to_string();
+                            *s.shared_hwnd.lock().unwrap() = None;
                         } else {
                             *s.scope.lock().unwrap() = "screen".to_string();
                             *s.shared_hwnd.lock().unwrap() = None;
                         }
                         s.sharing.store(true, std::sync::atomic::Ordering::SeqCst);
                         set_sharing_ui(hwnd, true);
-                        let label = if window_mode { "共有中： ウィンドウのみ" } else { "共有中： 画面全体" };
+                        let label = if window_mode {
+                            "共有中： ウィンドウのみ"
+                        } else if region_mode {
+                            "共有中： 自由（矩形）"
+                        } else {
+                            "共有中： 画面全体"
+                        };
                         set_status(hwnd, label);
                         if window_mode {
                             let title = s
@@ -1283,6 +1567,9 @@ mod gui {
                                 .and_then(win32::window_title)
                                 .unwrap_or_default();
                             log_line(&format!("sharing started: window \"{}\"", title));
+                        } else if region_mode {
+                            let r = s.shared_region.lock().unwrap().unwrap();
+                            log_line(&format!("sharing started: region ({}, {}) {}x{}", r.left, r.top, r.width(), r.height()));
                         } else {
                             log_line("sharing started: screen");
                         }
@@ -1355,6 +1642,20 @@ mod gui {
                 class_name: dlg_class_name.as_ptr(),
             };
             RegisterClassW(&dlg_cls);
+            let region_class_name = wide("TouchCursorMCPRegion");
+            let region_cls = WndClassW {
+                style: 0,
+                wnd_proc: region_proc as *const () as usize,
+                cls_extra: 0,
+                wnd_extra: 0,
+                instance: GetModuleHandleW(std::ptr::null()),
+                icon: 0,
+                cursor: 0,
+                background: 0,
+                menu_name: std::ptr::null(),
+                class_name: region_class_name.as_ptr(),
+            };
+            RegisterClassW(&region_cls);
             let hwnd = CreateWindowExW(
                 0,
                 class_name.as_ptr(),
@@ -1363,7 +1664,7 @@ mod gui {
                 120,
                 120,
                 px(400),
-                px(376),
+                px(410),
                 0,
                 0,
                 GetModuleHandleW(std::ptr::null()),
@@ -1408,16 +1709,20 @@ mod gui {
             );
             *FRAME_HWND.lock().unwrap() = fh;
             child(hwnd, "STATIC", "共有する範囲", 0, 16, 12, 200, 20, 0);
-            let r_screen = child(hwnd, "BUTTON", "画面全体", 0x00000009 | 0x00020000, 16, 36, 110, 22, ID_RADIO_SCREEN);
-            let _r_window = child(hwnd, "BUTTON", "ウィンドウのみ", 0x00000009, 140, 36, 130, 22, ID_RADIO_WINDOW);
+            let r_screen = child(hwnd, "BUTTON", "画面全体", 0x00000009 | 0x00020000, 16, 36, 86, 22, ID_RADIO_SCREEN);
+            let _r_window = child(hwnd, "BUTTON", "ウィンドウのみ", 0x00000009, 108, 36, 118, 22, ID_RADIO_WINDOW);
+            let _r_region = child(hwnd, "BUTTON", "自由（矩形）", 0x00000009, 232, 36, 152, 22, ID_RADIO_REGION);
             let list = child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 66, 368, 150, ID_LIST);
-            child(hwnd, "BUTTON", "共有を開始", 0, 16, 228, 130, 30, ID_START);
-            let stop = child(hwnd, "BUTTON", "共有を止める", 0, 158, 228, 130, 30, ID_STOP);
-            child(hwnd, "STATIC", "待機中", 0, 16, 270, 368, 20, ID_STATUS);
-            child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 16, 302, 230, 28, ID_PAIR);
+            let region_btn = child(hwnd, "BUTTON", "範囲を選ぶ", 0, 16, 226, 130, 28, ID_REGION_SELECT);
+            child(hwnd, "STATIC", "範囲: 未選択", 0, 158, 230, 226, 20, ID_REGION_LABEL);
+            child(hwnd, "BUTTON", "共有を開始", 0, 16, 264, 130, 30, ID_START);
+            let stop = child(hwnd, "BUTTON", "共有を止める", 0, 158, 264, 130, 30, ID_STOP);
+            child(hwnd, "STATIC", "待機中", 0, 16, 306, 368, 20, ID_STATUS);
+            child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 16, 336, 230, 28, ID_PAIR);
             // 初期選択は画面全体 (範囲はこの窓で毎回選ぶ)
             SendMessageW(r_screen, BM_SETCHECK as u32, 1, 0);
             EnableWindow(list, 0);
+            EnableWindow(region_btn, 0);
             EnableWindow(stop, 0);
             refresh_pair_button(hwnd);
             SetTimer(hwnd, 1, 1000, 0);
