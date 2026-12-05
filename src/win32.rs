@@ -113,6 +113,7 @@ extern "system" {
     fn BringWindowToTop(hwnd: Hwnd) -> i32;
     fn GetWindowPlacement(hwnd: Hwnd, placement: *mut WindowPlacement) -> i32;
     fn SendInput(count: u32, inputs: *const Input, size: i32) -> u32;
+    fn MapVirtualKeyW(code: u32, map_type: u32) -> u32;
     fn SetProcessDpiAwarenessContext(ctx: isize) -> i32;
     fn GetForegroundWindow() -> Hwnd;
     fn SendMessageTimeoutW(
@@ -619,6 +620,22 @@ pub fn type_text(text: &str, note: &dyn Fn(&str)) -> Result<(), String> {
     result
 }
 
+const VK_KANJI: u16 = 0x19;
+const MAPVK_VK_TO_VSC: u32 = 0;
+
+/// key_combo でスキャンコードを付けるのは半角/全角
+/// (VK_KANJI) だけ。このキーは TSF／キーボードレイアウト層が
+/// スキャンコードで処理するため、scan=0 では IME が切り替わ
+/// らないことがある。それ以外のキーは従来どおり scan=0 で
+/// 送る (挙動を変えない)
+fn scan_code_of(vk: u16) -> u16 {
+    if vk == VK_KANJI {
+        unsafe { MapVirtualKeyW(VK_KANJI as u32, MAPVK_VK_TO_VSC) as u16 }
+    } else {
+        0
+    }
+}
+
 /// "ctrl+l" "enter" "alt+tab" のような指定を押す
 pub fn key_combo(spec: &str) -> Result<(), String> {
     let parts: Vec<&str> = spec.split('+').map(|p| p.trim()).collect();
@@ -628,11 +645,14 @@ pub fn key_combo(spec: &str) -> Result<(), String> {
         vks.push(vk_of(m).ok_or_else(|| format!("unknown key: {}", m))?);
     }
     let main_vk = vk_of(main[0]).ok_or_else(|| format!("unknown key: {}", main[0]))?;
-    let mut inputs: Vec<Input> = vks.iter().map(|&vk| key_event(vk, 0, false, false)).collect();
-    inputs.push(key_event(main_vk, 0, false, false));
-    inputs.push(key_event(main_vk, 0, true, false));
+    let mut inputs: Vec<Input> = vks
+        .iter()
+        .map(|&vk| key_event(vk, scan_code_of(vk), false, false))
+        .collect();
+    inputs.push(key_event(main_vk, scan_code_of(main_vk), false, false));
+    inputs.push(key_event(main_vk, scan_code_of(main_vk), true, false));
     for &vk in vks.iter().rev() {
-        inputs.push(key_event(vk, 0, true, false));
+        inputs.push(key_event(vk, scan_code_of(vk), true, false));
     }
     send(&inputs)
 }
@@ -659,6 +679,7 @@ fn vk_of(name: &str) -> Option<u16> {
         "down" => 0x28,
         "left" => 0x25,
         "right" => 0x27,
+        "kanji" | "hankaku" | "ime" => 0x19,
         _ => {
             if n.len() == 1 {
                 let c = n.as_bytes()[0];

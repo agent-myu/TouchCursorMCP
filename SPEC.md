@@ -1,4 +1,4 @@
-# TouchCursorMCP 仕様 (v0.4.3)
+# TouchCursorMCP 仕様 (v0.4.4)
 
 TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を画面を見ながら
 操作するための橋。設計の経緯は TouchCursor ゴール側の
@@ -144,7 +144,13 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   アクションログには、打つ直前に対象窓から読み取った IME 状態
   (開閉＋変換モード) を `(ime: open/hiragana)` の形で併記する
   (状態の読み取りのみで、上記の一時クローズの挙動は変えない)
-- key … "ctrl+l" "enter" "alt+tab" のようなキー指定
+- key … "ctrl+l" "enter" "alt+tab" のようなキー指定。
+  "kanji" "hankaku" "ime" は半角/全角キー (VK_KANJI) で、
+  IME のオン・オフを物理キーと同じ入力経路で切り替える。
+  このキーだけはスキャンコード (MapVirtualKeyW で引く) も
+  付けて送る (TSF／キーボードレイアウト層はスキャンコード
+  で処理するため)。IMM 経由の開閉が効かない TSF アプリでも
+  切り替わるかは実機未検証
 - ime_status … フォアグラウンド窓の IME の状態 (開閉と変換
   モード) を読み取って返す。**読み取り専用で、IME の状態は
   一切変更しない**。フォアグラウンド窓の IME 窓へ
