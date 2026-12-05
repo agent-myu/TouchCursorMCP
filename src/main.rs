@@ -3853,7 +3853,7 @@ mod gui {
             // クライアントは 400x488 (タブは上部の帯のみ + タブ外の
             // 状態行 20 と上下の余白)
             let mut want = win32::Rect { left: 0, top: 0, right: px(400), bottom: px(488) };
-            AdjustWindowRectEx(&mut want, 0x00C80000, 0, 0);
+            AdjustWindowRectEx(&mut want, 0x00CA0000, 0, 0);
             let (win_w, win_h) = (want.right - want.left, want.bottom - want.top);
             // 位置は従来どおり (120, 120)。ただし窓がワークエリアの
             // 右端・下端を超える場合は内側へ寄せる
@@ -3871,7 +3871,10 @@ mod gui {
                 0,
                 class_name.as_ptr(),
                 wide("TouchCursorMCP - 共有の設定").as_ptr(),
-                0x00C80000, // WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU
+                // WS_MINIMIZEBOX を足して最小化できるようにする
+                // (設定窓が作業の邪魔にならないよう退かせるため)。
+                // 最小化/復元は DefWindowProcW の既定動作に任せる
+                0x00CA0000, // WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
                 pos_x,
                 pos_y,
                 win_w,
