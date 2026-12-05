@@ -7,9 +7,10 @@ Use this when the user asks myu to look at or operate their Windows PC
 
 ## Preconditions
 
-- TouchCursorMCP.exe is running on the PC, with myu's public key in its
-  `authorized_keys` (my key: seed at `~/.ssh/mcp_ed25519_seed`,
-  public `01ptbTtuQb2B4JxpcTqAytFbGoAgYKaPzqcQdUDMzgE=`).
+- TouchCursorMCP.exe is running on the PC, with the operator's public
+  key in its `authorized_keys` (the operator keeps the matching Ed25519
+  seed in a local file outside this repo; the client reads it from
+  there).
   If the key is not registered yet, run the client's `pair` command:
   the bridge shows a 6-digit code on the PC, the user compares it with
   the code the client prints and clicks 許可 — no ini editing needed.
