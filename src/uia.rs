@@ -1,0 +1,584 @@
+//! UI Automation (ui_list / ui_detail / ui_invoke) に関する
+//! 純粋ロジック。
+//!
+//! UIA は画面のピクセルではなく OS の構造データ (要素ツリー) を
+//! 読む経路で、キャプチャでは見えない要素 (他の窓に隠れた部分、
+//! 画面外の項目) も対象になり得る。そのため読み取り (ui_list /
+//! ui_detail) と操作 (ui_invoke) は持ち主がピッカーで別々に
+//! 有効化する設計で、ここにあるのはその判断材料になる値の変換
+//! と照合だけ (実際の COM 呼び出しは bin 側の uia_client が担う):
+//!
+//! - コントロール種別 ID → 正規名の変換
+//! - ini の有効/無効フラグ ("1" のときだけ有効) のパース
+//! - モニタ scope での「そのモニタの窓か」の判定 (窓の中心で見る)
+//! - ui_detail の絞り込み条件と、走査の上限 (深さ・件数・時間)
+//!   の台帳
+//! - ui_invoke のアクション名 → 要求パターンの対応と、対象要素
+//!   の一意な特定 (0 件・複数件はどちらも「特定できない」)
+
+use std::time::Duration;
+
+/// 画面上の絶対矩形 (ピクセル、right / bottom は排他)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UiRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl UiRect {
+    pub fn width(&self) -> i32 {
+        self.right - self.left
+    }
+    pub fn height(&self) -> i32 {
+        self.bottom - self.top
+    }
+    /// 中心点。計算は i64 で行い、極端な座標でも溢れない
+    pub fn center(&self) -> (i32, i32) {
+        (
+            ((self.left as i64 + self.right as i64) / 2) as i32,
+            ((self.top as i64 + self.bottom as i64) / 2) as i32,
+        )
+    }
+}
+
+/// ini の UIA フラグ (uia_enabled / uia_invoke_enabled) をパース
+/// する。"1" のときだけ true で、それ以外 (未設定含む) は false
+/// (有効化は持ち主の明示操作だけ、という側に倒す)
+pub fn parse_uia_flag(s: &str) -> bool {
+    s.trim() == "1"
+}
+
+/// UIA のコントロール種別 ID (UIA_CONTROLTYPE_ID) を正規名
+/// ("Button" など) へ変換する。知らない ID は "Unknown(<id>)"
+/// として、情報を落とさず区別できる形で返す
+pub fn control_type_name(id: i32) -> String {
+    let name = match id {
+        50000 => "Button",
+        50001 => "Calendar",
+        50002 => "CheckBox",
+        50003 => "ComboBox",
+        50004 => "Edit",
+        50005 => "Hyperlink",
+        50006 => "Image",
+        50007 => "ListItem",
+        50008 => "List",
+        50009 => "Menu",
+        50010 => "MenuBar",
+        50011 => "MenuItem",
+        50012 => "ProgressBar",
+        50013 => "RadioButton",
+        50014 => "ScrollBar",
+        50015 => "Slider",
+        50016 => "Spinner",
+        50017 => "StatusBar",
+        50018 => "Tab",
+        50019 => "TabItem",
+        50020 => "Text",
+        50021 => "ToolBar",
+        50022 => "ToolTip",
+        50023 => "Tree",
+        50024 => "TreeItem",
+        50025 => "Custom",
+        50026 => "Group",
+        50027 => "Thumb",
+        50028 => "DataGrid",
+        50029 => "DataItem",
+        50030 => "Document",
+        50031 => "SplitButton",
+        50032 => "Window",
+        50033 => "Pane",
+        50034 => "Header",
+        50035 => "HeaderItem",
+        50036 => "Table",
+        50037 => "TitleBar",
+        50038 => "Separator",
+        50039 => "SemanticZoom",
+        50040 => "AppBar",
+        _ => return format!("Unknown({})", id),
+    };
+    name.to_string()
+}
+
+/// モニタ scope で「その窓が共有モニタの窓か」を判定する。
+/// 規則は「窓の中心がモニタ矩形の中にあること」。2 面にまたがる
+/// 窓は、面積の過半ではなく中心の所属で決める (単純で、持ち主
+/// にも説明しやすい規則として選んだ)。最小化窓の矩形は画面外
+/// ダミーなので、呼び出し側は復元後の矩形を渡すこと
+pub fn window_on_monitor(win: UiRect, monitor: UiRect) -> bool {
+    let (cx, cy) = win.center();
+    cx >= monitor.left && cx < monitor.right && cy >= monitor.top && cy < monitor.bottom
+}
+
+/// ui_detail が返す要素 1 行分 (COM の型は持ち込まない)
+#[derive(Clone, Debug, PartialEq)]
+pub struct ElementRow {
+    /// 要素の名前 (Name プロパティ。空のことも多い)
+    pub name: String,
+    /// コントロール種別の正規名 (control_type_name の結果)
+    pub control_type: String,
+    /// 画面の絶対座標での外接矩形
+    pub rect: UiRect,
+    pub is_enabled: bool,
+    /// 画面外 (スクロールアウト・別デスクトップ等) かどうか
+    pub is_offscreen: bool,
+    /// 対象窓の要素を 0 とする深さ
+    pub depth: usize,
+}
+
+/// ui_detail の絞り込み条件。どちらも任意で、両方あれば AND。
+/// 絞り込みは「返す行」に対して掛かり、走査 (子要素への降下)
+/// は条件に関係なく行う (一致する要素が、一致しない親の下に
+/// あることが普通のため)
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DetailFilter {
+    /// 名前にこの文字列を含む要素だけを返す
+    pub name_contains: Option<String>,
+    /// コントロール種別の正規名と完全一致する要素だけを返す
+    pub control_type: Option<String>,
+}
+
+impl DetailFilter {
+    pub fn matches(&self, name: &str, control_type: &str) -> bool {
+        if let Some(q) = &self.name_contains {
+            if !name.contains(q.as_str()) {
+                return false;
+            }
+        }
+        if let Some(ct) = &self.control_type {
+            if control_type != ct {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// ui_detail の走査上限の既定と、引数で指定できる最大値。
+/// ブラウザ等の要素数は数千規模になり得るので、既定でも
+/// 必ず打ち切りが入る
+pub const DEFAULT_MAX_DEPTH: usize = 6;
+pub const DEFAULT_MAX_ITEMS: usize = 200;
+pub const MAX_DEPTH_LIMIT: usize = 16;
+pub const MAX_ITEMS_LIMIT: usize = 1000;
+/// 走査の時間予算 (ミリ秒) の既定。UIA に応答しない窓で
+/// 呼び出しがぶら下がらないための上限
+pub const DEFAULT_BUDGET_MS: u64 = 4000;
+
+/// ui_detail の走査上限 (深さ・件数・時間予算)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WalkCaps {
+    pub max_depth: usize,
+    pub max_items: usize,
+    pub budget: Duration,
+}
+
+impl WalkCaps {
+    /// 引数 (任意) から上限を決める。0 以下は未指定として既定
+    /// へ寄せ、過大な指定は上限で頭打ちにする
+    pub fn from_args(max_depth: Option<i64>, max_items: Option<i64>) -> WalkCaps {
+        let depth = match max_depth {
+            Some(v) if v > 0 => (v as usize).min(MAX_DEPTH_LIMIT),
+            _ => DEFAULT_MAX_DEPTH,
+        };
+        let items = match max_items {
+            Some(v) if v > 0 => (v as usize).min(MAX_ITEMS_LIMIT),
+            _ => DEFAULT_MAX_ITEMS,
+        };
+        WalkCaps {
+            max_depth: depth,
+            max_items: items,
+            budget: Duration::from_millis(DEFAULT_BUDGET_MS),
+        }
+    }
+}
+
+/// 走査の進行台帳: 取り込んだ件数と、打ち切りの有無を持つ。
+/// 「上限に達したら黙って切り捨てず、truncated として返す」
+/// ための記録で、時間の判定は経過時間を引数で受ける
+/// (Instant を持ち込まないのでテストで決定的にできる)
+pub struct WalkLedger {
+    caps: WalkCaps,
+    count: usize,
+    truncated: bool,
+}
+
+impl WalkLedger {
+    pub fn new(caps: WalkCaps) -> WalkLedger {
+        WalkLedger {
+            caps,
+            count: 0,
+            truncated: false,
+        }
+    }
+
+    pub fn caps(&self) -> WalkCaps {
+        self.caps
+    }
+    pub fn count(&self) -> usize {
+        self.count
+    }
+    pub fn truncated(&self) -> bool {
+        self.truncated
+    }
+
+    /// 時間予算を使い切ったか
+    pub fn over_budget(&self, elapsed: Duration) -> bool {
+        elapsed >= self.caps.budget
+    }
+
+    /// まだ要素を走査し続けられるか (件数上限と時間予算)
+    pub fn can_continue(&self, elapsed: Duration) -> bool {
+        !self.truncated && self.count < self.caps.max_items && !self.over_budget(elapsed)
+    }
+
+    /// 行を 1 件取り込む。取り込めたら true。件数上限に達して
+    /// いたら truncated を立てて false を返す
+    pub fn record(&mut self) -> bool {
+        if self.count >= self.caps.max_items {
+            self.truncated = true;
+            return false;
+        }
+        self.count += 1;
+        true
+    }
+
+    /// 深さ上限で子を掘らなかった、時間切れで止めた、等の
+    /// 「結果が不完全になった」ことを記録する
+    pub fn mark_truncated(&mut self) {
+        self.truncated = true;
+    }
+}
+
+/// ui_invoke のアクション。引数の文字列と、要求する UIA
+/// パターンの対応はここで決める (bin 側はパターンの取得と
+/// 呼び出しだけを行う)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvokeAction {
+    Invoke,
+    Toggle,
+    Expand,
+    Collapse,
+    Select,
+    SetValue,
+}
+
+impl InvokeAction {
+    /// 引数 action の文字列をパースする (これ以外は不正)
+    pub fn parse(s: &str) -> Option<InvokeAction> {
+        match s {
+            "invoke" => Some(InvokeAction::Invoke),
+            "toggle" => Some(InvokeAction::Toggle),
+            "expand" => Some(InvokeAction::Expand),
+            "collapse" => Some(InvokeAction::Collapse),
+            "select" => Some(InvokeAction::Select),
+            "set_value" => Some(InvokeAction::SetValue),
+            _ => None,
+        }
+    }
+
+    /// 引数表記 (ログと応答に使う)
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            InvokeAction::Invoke => "invoke",
+            InvokeAction::Toggle => "toggle",
+            InvokeAction::Expand => "expand",
+            InvokeAction::Collapse => "collapse",
+            InvokeAction::Select => "select",
+            InvokeAction::SetValue => "set_value",
+        }
+    }
+
+    /// このアクションが要求する UIA パターンの正規名。
+    /// expand / collapse は同じ ExpandCollapse パターンの
+    /// 別メソッド
+    pub fn pattern_name(&self) -> &'static str {
+        match self {
+            InvokeAction::Invoke => "Invoke",
+            InvokeAction::Toggle => "Toggle",
+            InvokeAction::Expand | InvokeAction::Collapse => "ExpandCollapse",
+            InvokeAction::Select => "SelectionItem",
+            InvokeAction::SetValue => "Value",
+        }
+    }
+
+    /// value 引数を必要とするか (set_value のみ)
+    pub fn needs_value(&self) -> bool {
+        matches!(self, InvokeAction::SetValue)
+    }
+}
+
+/// ui_invoke の対象要素の照合条件。要素は呼び出しのたびに
+/// 引き直す (UIA の要素は呼び出しをまたぐ安定したハンドル
+/// ではない) ので、特定は名前と種別だけで行う
+#[derive(Clone, Debug, PartialEq)]
+pub struct TargetQuery {
+    /// 要素の名前。既定は完全一致 (contains = false)
+    pub name: String,
+    /// true のとき名前は部分一致で見る
+    pub contains: bool,
+    /// コントロール種別の正規名 (任意)。あれば完全一致も条件
+    pub control_type: Option<String>,
+}
+
+impl TargetQuery {
+    pub fn matches(&self, name: &str, control_type: &str) -> bool {
+        let name_ok = if self.contains {
+            name.contains(self.name.as_str())
+        } else {
+            name == self.name
+        };
+        if !name_ok {
+            return false;
+        }
+        match &self.control_type {
+            Some(ct) => control_type == ct,
+            None => true,
+        }
+    }
+
+    /// ログ・エラーメッセージ用の条件の短い表記
+    pub fn describe(&self) -> String {
+        match &self.control_type {
+            Some(ct) => format!("\"{}\" ({})", self.name, ct),
+            None => format!("\"{}\"", self.name),
+        }
+    }
+}
+
+/// ui_invoke の対象特定の失敗。0 件も複数件も「特定できない」
+/// として扱い、推測で選ぶことは決してしない
+#[derive(Clone, Debug, PartialEq)]
+pub enum MatchFailure {
+    /// 条件に合う要素が無い
+    None,
+    /// 条件に合う要素が複数ある (件数)
+    Multiple(usize),
+}
+
+impl MatchFailure {
+    pub fn describe(&self, query: &TargetQuery) -> String {
+        match self {
+            MatchFailure::None => format!("no element matches {}", query.describe()),
+            MatchFailure::Multiple(n) => format!(
+                "{} elements match {}: refusing to guess which one",
+                n,
+                query.describe()
+            ),
+        }
+    }
+}
+
+/// 候補の集合から 1 件だけを選び出す。ちょうど 1 件のとき
+/// だけ成功し、それ以外は MatchFailure にする
+pub fn pick_unique<T>(mut matches: Vec<T>) -> Result<T, MatchFailure> {
+    match matches.len() {
+        0 => Err(MatchFailure::None),
+        1 => Ok(matches.pop().unwrap()),
+        n => Err(MatchFailure::Multiple(n)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(l: i32, t: i32, r: i32, b: i32) -> UiRect {
+        UiRect {
+            left: l,
+            top: t,
+            right: r,
+            bottom: b,
+        }
+    }
+
+    #[test]
+    fn uia_flag_is_opt_in_only() {
+        assert!(parse_uia_flag("1"));
+        assert!(parse_uia_flag(" 1 "));
+        assert!(!parse_uia_flag("0"));
+        assert!(!parse_uia_flag(""));
+        assert!(!parse_uia_flag("true"));
+        assert!(!parse_uia_flag("2"));
+    }
+
+    #[test]
+    fn control_type_names_cover_common_ids() {
+        assert_eq!(control_type_name(50000), "Button");
+        assert_eq!(control_type_name(50004), "Edit");
+        assert_eq!(control_type_name(50011), "MenuItem");
+        assert_eq!(control_type_name(50032), "Window");
+        assert_eq!(control_type_name(50033), "Pane");
+    }
+
+    #[test]
+    fn control_type_name_keeps_unknown_ids_distinguishable() {
+        assert_eq!(control_type_name(50123), "Unknown(50123)");
+        assert_eq!(control_type_name(-1), "Unknown(-1)");
+    }
+
+    #[test]
+    fn monitor_membership_uses_the_window_center() {
+        let mon = rect(0, 0, 1920, 1080);
+        // 完全に内側
+        assert!(window_on_monitor(rect(100, 100, 700, 500), mon));
+        // 中心が内側なら、はみ出していてもそのモニタの窓
+        assert!(window_on_monitor(rect(1700, 100, 2100, 500), mon));
+        // 中心が外なら、重なっていても違うモニタの窓
+        assert!(!window_on_monitor(rect(1900, 100, 2600, 500), mon));
+        // 左モニタ (負の座標) でも同じ規則
+        let left = rect(-1920, 0, 0, 1080);
+        assert!(window_on_monitor(rect(-1500, 200, -900, 600), left));
+        assert!(!window_on_monitor(rect(-100, 200, 500, 600), left));
+    }
+
+    #[test]
+    fn detail_filter_matches_by_substring_and_type() {
+        let f = DetailFilter {
+            name_contains: Some("保存".into()),
+            control_type: None,
+        };
+        assert!(f.matches("上書き保存", "Button"));
+        assert!(!f.matches("開く", "Button"));
+
+        let f = DetailFilter {
+            name_contains: None,
+            control_type: Some("MenuItem".into()),
+        };
+        assert!(f.matches("Middle", "MenuItem"));
+        assert!(!f.matches("Middle", "Button"));
+
+        // 両方指定は AND
+        let f = DetailFilter {
+            name_contains: Some("Mid".into()),
+            control_type: Some("MenuItem".into()),
+        };
+        assert!(f.matches("Middle", "MenuItem"));
+        assert!(!f.matches("Middle", "ListItem"));
+        assert!(!f.matches("Start", "MenuItem"));
+
+        // 無指定は全て通す
+        assert!(DetailFilter::default().matches("何でも", "Pane"));
+    }
+
+    #[test]
+    fn walk_caps_clamp_args_into_range() {
+        let d = WalkCaps::from_args(None, None);
+        assert_eq!(d.max_depth, DEFAULT_MAX_DEPTH);
+        assert_eq!(d.max_items, DEFAULT_MAX_ITEMS);
+        assert_eq!(d.budget, Duration::from_millis(DEFAULT_BUDGET_MS));
+
+        let c = WalkCaps::from_args(Some(3), Some(50));
+        assert_eq!(c.max_depth, 3);
+        assert_eq!(c.max_items, 50);
+
+        // 過大な指定は上限で頭打ち
+        let c = WalkCaps::from_args(Some(10_000), Some(10_000));
+        assert_eq!(c.max_depth, MAX_DEPTH_LIMIT);
+        assert_eq!(c.max_items, MAX_ITEMS_LIMIT);
+
+        // 0 以下は未指定として既定へ
+        let c = WalkCaps::from_args(Some(0), Some(-5));
+        assert_eq!(c.max_depth, DEFAULT_MAX_DEPTH);
+        assert_eq!(c.max_items, DEFAULT_MAX_ITEMS);
+    }
+
+    #[test]
+    fn walk_ledger_counts_and_marks_truncation() {
+        let caps = WalkCaps {
+            max_depth: 2,
+            max_items: 2,
+            budget: Duration::from_millis(100),
+        };
+        let mut led = WalkLedger::new(caps);
+        assert!(led.can_continue(Duration::ZERO));
+        assert!(led.record());
+        assert!(led.record());
+        assert_eq!(led.count(), 2);
+        // 件数上限で打ち切りになり、truncated が立つ
+        assert!(!led.record());
+        assert!(led.truncated());
+        assert!(!led.can_continue(Duration::ZERO));
+
+        // 時間予算切れでも続けられない (truncated は走査側が立てる)
+        let mut led = WalkLedger::new(caps);
+        assert!(led.over_budget(Duration::from_millis(100)));
+        assert!(!led.can_continue(Duration::from_millis(150)));
+        led.mark_truncated();
+        assert!(led.truncated());
+    }
+
+    #[test]
+    fn invoke_actions_parse_and_map_to_patterns() {
+        let cases = [
+            ("invoke", InvokeAction::Invoke, "Invoke"),
+            ("toggle", InvokeAction::Toggle, "Toggle"),
+            ("expand", InvokeAction::Expand, "ExpandCollapse"),
+            ("collapse", InvokeAction::Collapse, "ExpandCollapse"),
+            ("select", InvokeAction::Select, "SelectionItem"),
+            ("set_value", InvokeAction::SetValue, "Value"),
+        ];
+        for (s, action, pattern) in cases {
+            assert_eq!(InvokeAction::parse(s), Some(action));
+            assert_eq!(action.as_str(), s);
+            assert_eq!(action.pattern_name(), pattern);
+        }
+        assert_eq!(InvokeAction::parse("click"), None);
+        assert_eq!(InvokeAction::parse(""), None);
+        assert_eq!(InvokeAction::parse("Invoke"), None); // 大文字小文字は区別する
+        assert!(InvokeAction::SetValue.needs_value());
+        assert!(!InvokeAction::Invoke.needs_value());
+    }
+
+    #[test]
+    fn target_query_matches_exact_by_default() {
+        let q = TargetQuery {
+            name: "Middle".into(),
+            contains: false,
+            control_type: None,
+        };
+        assert!(q.matches("Middle", "MenuItem"));
+        assert!(!q.matches("Middle ", "MenuItem"));
+        assert!(!q.matches("Mid", "MenuItem"));
+
+        let q = TargetQuery {
+            name: "Mid".into(),
+            contains: true,
+            control_type: None,
+        };
+        assert!(q.matches("Middle", "MenuItem"));
+        assert!(!q.matches("Start", "MenuItem"));
+    }
+
+    #[test]
+    fn target_query_filters_by_control_type() {
+        let q = TargetQuery {
+            name: "OK".into(),
+            contains: false,
+            control_type: Some("Button".into()),
+        };
+        assert!(q.matches("OK", "Button"));
+        assert!(!q.matches("OK", "Text"));
+        assert_eq!(q.describe(), "\"OK\" (Button)");
+    }
+
+    #[test]
+    fn pick_unique_requires_exactly_one() {
+        assert_eq!(pick_unique::<i32>(vec![]), Err(MatchFailure::None));
+        assert_eq!(pick_unique(vec![42]), Ok(42));
+        assert_eq!(pick_unique(vec![1, 2]), Err(MatchFailure::Multiple(2)));
+        let q = TargetQuery {
+            name: "OK".into(),
+            contains: false,
+            control_type: None,
+        };
+        assert_eq!(
+            MatchFailure::None.describe(&q),
+            "no element matches \"OK\""
+        );
+        assert!(MatchFailure::Multiple(3)
+            .describe(&q)
+            .contains("refusing to guess"));
+    }
+}
