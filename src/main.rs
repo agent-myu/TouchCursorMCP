@@ -8,6 +8,7 @@ use touchcursor_mcp::batch;
 use touchcursor_mcp::capture;
 use touchcursor_mcp::frame;
 use touchcursor_mcp::ime;
+use touchcursor_mcp::pointer;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -393,6 +394,96 @@ fn sub_rect(args: &serde_json::Value, base: Rect) -> Result<Rect, String> {
     }
 }
 
+/// ポインタ系ツール (click / mouse_move / scroll / mouse_down /
+/// mouse_up / drag) の対象窓指定 (hwnd / title_contains) を解決し、
+/// 窓内座標の原点 (その窓の現在の左上) を返す。指定が無ければ
+/// None で、座標は従来どおり画面の絶対座標として扱う。
+///
+/// 窓の探し方と scope 規則は screenshot_window / activate_window
+/// と同じ: 窓モードでは共有窓だけ、矩形/モニタモードでは共有
+/// 矩形と交差する窓だけが対象にでき、最小化された窓はエラーに
+/// する。原点は列挙時点の矩形ではなく実行時点の現在位置
+/// (window_rect で引き直す) から取るので、対象の窓が動いても
+/// 相対座標は古くならない
+fn pointer_origin(
+    shared: &Shared,
+    scope: &str,
+    args: &serde_json::Value,
+) -> Result<Option<(i32, i32)>, String> {
+    let hwnd_arg = args.get("hwnd").and_then(|v| v.as_i64());
+    let title_arg = args.get("title_contains").and_then(|v| v.as_str());
+    if hwnd_arg.is_none() && title_arg.is_none() {
+        return Ok(None);
+    }
+    let wins = win32::list_windows();
+    let target = if let Some(hwnd) = hwnd_arg {
+        wins.iter().find(|w| w.hwnd == hwnd)
+    } else {
+        wins.iter().find(|w| w.title.contains(title_arg.unwrap()))
+    };
+    let Some(target) = target else {
+        return Err("window not found".into());
+    };
+    if scope == "window" && Some(target.hwnd) != *shared.shared_hwnd.lock().unwrap() {
+        return Err("scope=window: only the shared window can be targeted".into());
+    }
+    if scope == "region" || scope == "monitor" {
+        let Some(region) = shared.fixed_scope_rect() else {
+            return Err(format!("scope={}: no {} selected", scope, scope));
+        };
+        // 最小化窓の現在の矩形は画面外ダミーなので、交差判定は
+        // 復元後の矩形で行う (activate_window と同じ)
+        let check_rect = if target.minimized {
+            win32::window_normal_rect(target.hwnd).unwrap_or(target.rect)
+        } else {
+            target.rect
+        };
+        if check_rect.intersect(&region).is_none() {
+            return Err(format!(
+                "scope={}: window is outside the shared {}: \"{}\"",
+                scope, scope, target.title
+            ));
+        }
+    }
+    if target.minimized {
+        return Err(format!(
+            "window is minimized: \"{}\" - restore it before operating",
+            target.title
+        ));
+    }
+    match win32::window_rect(target.hwnd) {
+        Some(r) => Ok(Some((r.left, r.top))),
+        None => Err(format!("window is gone: \"{}\"", target.title)),
+    }
+}
+
+/// mouse_up の例外経路 (共有ゲートより前) 専用の窓解決。scope
+/// 規則は適用せず、対象窓の現在位置だけを返す。窓指定が無い、
+/// または窓が見つからない・消えている場合は None
+fn pointer_origin_unchecked(args: &serde_json::Value) -> Option<(i32, i32)> {
+    let hwnd_arg = args.get("hwnd").and_then(|v| v.as_i64());
+    let title_arg = args.get("title_contains").and_then(|v| v.as_str());
+    if hwnd_arg.is_none() && title_arg.is_none() {
+        return None;
+    }
+    let wins = win32::list_windows();
+    let target = if let Some(hwnd) = hwnd_arg {
+        wins.iter().find(|w| w.hwnd == hwnd)
+    } else {
+        wins.iter().find(|w| w.title.contains(title_arg.unwrap()))
+    }?;
+    win32::window_rect(target.hwnd).map(|r| (r.left, r.top))
+}
+
+/// 原点があれば窓内座標として絶対座標へ直し、無ければ
+/// (絶対座標指定なら) そのまま返す
+fn resolve_point(origin: Option<(i32, i32)>, x: i32, y: i32) -> (i32, i32) {
+    match origin {
+        Some((ox, oy)) => pointer::to_absolute(ox, oy, x, y),
+        None => (x, y),
+    }
+}
+
 fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_json::Value {
     let get_i = |key: &str| args.get(key).and_then(|v| v.as_i64()).map(|v| v as i32);
     // mouse_up は例外扱い: ブリッジが mouse_down で押したままの
@@ -405,6 +496,15 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
         if shared.pressed_buttons.lock().unwrap().contains(button) {
             let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
                 return err_logged(name, "x and y are required".into());
+            };
+            // 窓指定があれば窓内座標として解決する。ただし離す
+            // 操作は何があっても通すのがこの例外経路の役目なので、
+            // 窓が見つからない・消えているときは解決を諦め、渡
+            // された座標を絶対座標としてそのまま使う (解決の
+            // 失敗でボタンが離せなくなることは決してしない)
+            let (x, y) = match pointer_origin_unchecked(args) {
+                Some((ox, oy)) => pointer::to_absolute(ox, oy, x, y),
+                None => (x, y),
             };
             // 離せたときだけ押下記録を消す。失敗したら記録を残し、
             // 次の mouse_up でもこの例外経路で再試行できるように
@@ -598,6 +698,11 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
             let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
                 return err_logged(name, "x and y are required".into());
             };
+            let origin = match pointer_origin(shared, &scope, args) {
+                Ok(o) => o,
+                Err(e) => return err_logged(name, e),
+            };
+            let (x, y) = resolve_point(origin, x, y);
             if let Err(e) = check_point_scope(shared, x, y) {
                 return err_logged(name, e);
             }
@@ -615,6 +720,11 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
             let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
                 return err_logged(name, "x and y are required".into());
             };
+            let origin = match pointer_origin(shared, &scope, args) {
+                Ok(o) => o,
+                Err(e) => return err_logged(name, e),
+            };
+            let (x, y) = resolve_point(origin, x, y);
             // 押下中の移動は手動ドラッグの一部なので scope を免除
             // する (窓モードで窓自身を掴んで現在矩形の外へ動かせる
             // ように)。押していないときは従来どおりチェックする
@@ -635,6 +745,11 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
             let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
                 return err_logged(name, "x and y are required".into());
             };
+            let origin = match pointer_origin(shared, &scope, args) {
+                Ok(o) => o,
+                Err(e) => return err_logged(name, e),
+            };
+            let (x, y) = resolve_point(origin, x, y);
             if let Err(e) = check_point_scope(shared, x, y) {
                 return err_logged(name, e);
             }
@@ -651,6 +766,11 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
             let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
                 return err_logged(name, "x and y are required".into());
             };
+            let origin = match pointer_origin(shared, &scope, args) {
+                Ok(o) => o,
+                Err(e) => return err_logged(name, e),
+            };
+            let (x, y) = resolve_point(origin, x, y);
             if let Err(e) = check_point_scope(shared, x, y) {
                 return err_logged(name, e);
             }
@@ -668,6 +788,11 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
             let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
                 return err_logged(name, "x and y are required".into());
             };
+            let origin = match pointer_origin(shared, &scope, args) {
+                Ok(o) => o,
+                Err(e) => return err_logged(name, e),
+            };
+            let (x, y) = resolve_point(origin, x, y);
             if let Err(e) = check_point_scope(shared, x, y) {
                 return err_logged(name, e);
             }
@@ -692,6 +817,14 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
             ) else {
                 return err_logged(name, "from_x, from_y, to_x and to_y are required".into());
             };
+            // 窓指定があれば、始点・終点とも同じ窓の窓内座標として
+            // 実行時点の現在位置から解決する
+            let origin = match pointer_origin(shared, &scope, args) {
+                Ok(o) => o,
+                Err(e) => return err_logged(name, e),
+            };
+            let (fx, fy) = resolve_point(origin, fx, fy);
+            let (tx, ty) = resolve_point(origin, tx, ty);
             // 両端とも共有範囲の中だけを許可する
             if let Err(e) = check_point_scope(shared, fx, fy) {
                 return err_logged(name, e);
@@ -918,20 +1051,20 @@ fn tools_list() -> serde_json::Value {
              "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},
             {"name": "screenshot_window", "description": "Capture one window by hwnd or title_contains. Returns an image. Optional {x, y, w, h} captures only that sub-rectangle, relative to the window's top-left, clipped to the capturable area; the metadata reports the absolute left/top and size actually captured.",
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "max_width": {"type": "integer"}, "format": {"type": "string", "enum": ["jpeg", "png"]}, "x": {"type": "integer"}, "y": {"type": "integer"}, "w": {"type": "integer"}, "h": {"type": "integer"}}), serde_json::json!([]))},
-            {"name": "click", "description": "Click at screen coordinates.",
-             "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}, "double": {"type": "boolean"}}), serde_json::json!(["x", "y"]))},
-            {"name": "mouse_move", "description": "Move the cursor to screen coordinates.",
-             "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}}), serde_json::json!(["x", "y"]))},
-            {"name": "mouse_down", "description": "Press and hold a mouse button at screen coordinates (release with mouse_up).",
-             "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}}), serde_json::json!(["x", "y"]))},
-            {"name": "mouse_up", "description": "Release a mouse button held down by mouse_down, at screen coordinates. A button held by mouse_down can always be released, even outside the sharing scope or after sharing stops.",
-             "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}}), serde_json::json!(["x", "y"]))},
-            {"name": "drag", "description": "Drag from one point to another (press, move in steps, release). For moving windows, selecting text, drag & drop.",
-             "inputSchema": s(serde_json::json!({"from_x": {"type": "integer"}, "from_y": {"type": "integer"}, "to_x": {"type": "integer"}, "to_y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}}), serde_json::json!(["from_x", "from_y", "to_x", "to_y"]))},
+            {"name": "click", "description": "Click at screen coordinates. Optional hwnd or title_contains targets a window instead: x/y are then relative to that window's top-left, resolved from the window's current position at execution time, so a moved window does not make coordinates stale. Scope rules for the target window match screenshot_window.",
+             "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}, "double": {"type": "boolean"}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["x", "y"]))},
+            {"name": "mouse_move", "description": "Move the cursor to screen coordinates. Optional hwnd or title_contains targets a window: x/y are then relative to that window's top-left, resolved at execution time.",
+             "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["x", "y"]))},
+            {"name": "mouse_down", "description": "Press and hold a mouse button at screen coordinates (release with mouse_up). Optional hwnd or title_contains targets a window: x/y are then relative to that window's top-left, resolved at execution time.",
+             "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["x", "y"]))},
+            {"name": "mouse_up", "description": "Release a mouse button held down by mouse_down, at screen coordinates. A button held by mouse_down can always be released, even outside the sharing scope or after sharing stops. Optional hwnd or title_contains targets a window: x/y are then relative to that window's top-left, resolved at execution time; if that window can no longer be found, the coordinates are used as absolute screen coordinates so the release is never blocked.",
+             "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["x", "y"]))},
+            {"name": "drag", "description": "Drag from one point to another (press, move in steps, release). For moving windows, selecting text, drag & drop. Optional hwnd or title_contains targets a window: both endpoints are then relative to that window's top-left, resolved at execution time.",
+             "inputSchema": s(serde_json::json!({"from_x": {"type": "integer"}, "from_y": {"type": "integer"}, "to_x": {"type": "integer"}, "to_y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["from_x", "from_y", "to_x", "to_y"]))},
             {"name": "activate_window", "description": "Bring a window to the front by hwnd or title_contains (restores it first if minimized). Subject to the sharing scope.",
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!([]))},
-            {"name": "scroll", "description": "Scroll the wheel at screen coordinates (notches, negative = down).",
-             "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "notches": {"type": "integer"}}), serde_json::json!(["x", "y"]))},
+            {"name": "scroll", "description": "Scroll the wheel at screen coordinates (notches, negative = down). Optional hwnd or title_contains targets a window: x/y are then relative to that window's top-left, resolved at execution time.",
+             "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "notches": {"type": "integer"}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["x", "y"]))},
             {"name": "type_text", "description": "Type a Unicode string. While typing, the target window's IME is closed (and restored afterwards), so the text lands exactly as given instead of being caught by IME conversion.",
              "inputSchema": s(serde_json::json!({"text": {"type": "string"}}), serde_json::json!(["text"]))},
             {"name": "key", "description": "Press a key or combo like \"ctrl+l\", \"enter\", \"alt+tab\".",
