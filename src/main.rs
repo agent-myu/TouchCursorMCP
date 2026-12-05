@@ -1155,6 +1155,14 @@ mod gui {
     const ID_KEY_DELETE: i32 = 214;
     const ID_PAIR_OK: i32 = 301;
     const ID_PAIR_NO: i32 = 302;
+    const ID_TAB: i32 = 215;
+    const ID_SCOPE_LABEL: i32 = 216;
+    const ID_KEY_LABEL: i32 = 217;
+    const WM_NOTIFY: u32 = 0x004E;
+    /// タブの選択変更通知 (TCN_FIRST = -550 の -1)
+    const TCN_SELCHANGE: i32 = -551;
+    const TCM_GETCURSEL: usize = 0x130B;
+    const TCM_INSERTITEMW: usize = 0x133E;
 
     #[repr(C)]
     struct WndClassW {
@@ -1194,6 +1202,32 @@ mod gui {
         restore: i32,
         inc_update: i32,
         reserved: [u8; 32],
+    }
+
+    /// WM_NOTIFY の先頭 (NMHDR)
+    #[repr(C)]
+    struct NmHdr {
+        hwnd: Hwnd,
+        id: usize,
+        code: i32,
+    }
+
+    /// タブ項目 (TCITEMW)
+    #[repr(C)]
+    struct TcItemW {
+        mask: u32,
+        state: u32,
+        state_mask: u32,
+        text: *mut u16,
+        text_max: i32,
+        image: i32,
+        lparam: isize,
+    }
+
+    #[repr(C)]
+    struct InitCommonControlsExT {
+        size: u32,
+        icc: u32,
     }
 
     #[link(name = "user32")]
@@ -1240,8 +1274,14 @@ mod gui {
         fn Rectangle(hdc: isize, left: i32, top: i32, right: i32, bottom: i32) -> i32;
         fn DeleteObject(obj: isize) -> i32;
         fn GetDpiForSystem() -> u32;
+        fn AdjustWindowRectEx(rect: *mut win32::Rect, style: u32, menu: i32, ex_style: u32) -> i32;
         fn GetModuleHandleW(name: *const u16) -> isize;
         fn CreateFontW(h: i32, w: i32, esc: i32, ori: i32, weight: i32, italic: u32, underline: u32, strike: u32, charset: u32, out: u32, clip: u32, quality: u32, pitch: u32, face: *const u16) -> isize;
+    }
+
+    #[link(name = "comctl32")]
+    extern "system" {
+        fn InitCommonControlsEx(init: *const InitCommonControlsExT) -> i32;
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -1374,6 +1414,61 @@ mod gui {
         EnableWindow(GetDlgItem(hwnd, ID_STOP), if on { 1 } else { 0 });
     }
 
+    /// 共有タブの窓/モニタリストの出し分け (同じ場所に重ねてあり、
+    /// モードに合う方だけ見せる)。ラジオ切替時とタブ切替時で同じ
+    /// 規則を使う。共有中は両方とも無効のままにする
+    /// (set_sharing_ui の状態を壊さない)
+    unsafe fn sync_list_visibility(hwnd: Hwnd) {
+        let window_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_WINDOW), BM_GETCHECK as u32, 0, 0) == 1;
+        let monitor_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_MONITOR), BM_GETCHECK as u32, 0, 0) == 1;
+        let sharing = shared().sharing.load(std::sync::atomic::Ordering::Relaxed);
+        let list = GetDlgItem(hwnd, ID_LIST);
+        ShowWindow(list, if window_mode { 5 } else { 0 });
+        EnableWindow(list, if window_mode && !sharing { 1 } else { 0 });
+        let mlist = GetDlgItem(hwnd, ID_MONITOR_LIST);
+        ShowWindow(mlist, if monitor_mode { 5 } else { 0 });
+        EnableWindow(mlist, if monitor_mode && !sharing { 1 } else { 0 });
+    }
+
+    /// 現在のタブ (0 = 共有 / 1 = ペアリング・鍵)
+    unsafe fn current_tab(hwnd: Hwnd) -> isize {
+        let tab = GetDlgItem(hwnd, ID_TAB);
+        if tab == 0 {
+            0
+        } else {
+            SendMessageW(tab, TCM_GETCURSEL as u32, 0, 0)
+        }
+    }
+
+    /// タブの選択に合わせて、表示するグループを切り替える。
+    /// コントロールは全部この窓の子で、グループごとに表示/非表示する
+    unsafe fn apply_tab(hwnd: Hwnd) {
+        let keys_tab = current_tab(hwnd) == 1;
+        for id in [ID_PAIR, ID_KEY_LABEL, ID_KEY_LIST, ID_KEY_DELETE] {
+            ShowWindow(GetDlgItem(hwnd, id), if keys_tab { 5 } else { 0 });
+        }
+        for id in [
+            ID_SCOPE_LABEL,
+            ID_RADIO_SCREEN,
+            ID_RADIO_WINDOW,
+            ID_RADIO_REGION,
+            ID_RADIO_MONITOR,
+            ID_REGION_SELECT,
+            ID_REGION_LABEL,
+            ID_START,
+            ID_STOP,
+            ID_STATUS,
+        ] {
+            ShowWindow(GetDlgItem(hwnd, id), if keys_tab { 0 } else { 5 });
+        }
+        if keys_tab {
+            ShowWindow(GetDlgItem(hwnd, ID_LIST), 0);
+            ShowWindow(GetDlgItem(hwnd, ID_MONITOR_LIST), 0);
+        } else {
+            sync_list_visibility(hwnd);
+        }
+    }
+
     // ---------- 共有範囲の赤枠オーバーレイ ----------
 
     unsafe extern "system" fn frame_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
@@ -1464,9 +1559,10 @@ mod gui {
 
     /// プレビュー枠を、ピッカーで選択中の候補に合わせる (250ms タイマ
     /// から update_frame と一緒に呼ばれる)。共有中は実線の赤枠が
-    /// 出るのでプレビューは隠す。矩形選択オーバーレイの表示中も隠す。
-    /// 候補はモードごとに: 窓リストの選択行 / モニタの選択 /
-    /// 選択済みの自由矩形 / 画面全体 (プライマリ画面)
+    /// 出るのでプレビューは隠す。矩形選択オーバーレイの表示中と、
+    /// 「ペアリング・鍵」タブの表示中も隠す (候補は共有タブのもの
+    /// なので)。候補はモードごとに: 窓リストの選択行 / モニタの
+    /// 選択 / 選択済みの自由矩形 / 画面全体 (プライマリ画面)
     unsafe fn update_preview() {
         let ph = *PREVIEW_HWND.lock().unwrap();
         if ph == 0 {
@@ -1475,6 +1571,7 @@ mod gui {
         let s = shared();
         let main = *MAIN_HWND.lock().unwrap();
         let target: Option<win32::Rect> = if main == 0
+            || current_tab(main) == 1
             || s.sharing.load(std::sync::atomic::Ordering::Relaxed)
             || *REGION_HWND.lock().unwrap() != 0
         {
@@ -2016,6 +2113,14 @@ mod gui {
                 }
                 0
             }
+            WM_NOTIFY => {
+                // タブの選択変更: 表示するグループを切り替える
+                let hdr = &*(l as *const NmHdr);
+                if hdr.id == ID_TAB as usize && hdr.code == TCN_SELCHANGE {
+                    apply_tab(hwnd);
+                }
+                0
+            }
             WM_COMMAND => {
                 let id = (w & 0xFFFF) as i32;
                 match id {
@@ -2025,12 +2130,7 @@ mod gui {
                         let monitor_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_MONITOR), BM_GETCHECK as u32, 0, 0) == 1;
                         // 窓リストとモニタリストは同じ場所に重ねてあり、
                         // モードに合う方だけ見せる
-                        let list = GetDlgItem(hwnd, ID_LIST);
-                        ShowWindow(list, if window_mode { 5 } else { 0 });
-                        EnableWindow(list, if window_mode { 1 } else { 0 });
-                        let mlist = GetDlgItem(hwnd, ID_MONITOR_LIST);
-                        ShowWindow(mlist, if monitor_mode { 5 } else { 0 });
-                        EnableWindow(mlist, if monitor_mode { 1 } else { 0 });
+                        sync_list_visibility(hwnd);
                         EnableWindow(GetDlgItem(hwnd, ID_REGION_SELECT), if region_mode { 1 } else { 0 });
                         if window_mode {
                             refresh_window_list(hwnd);
@@ -2219,15 +2319,34 @@ mod gui {
                 class_name: region_class_name.as_ptr(),
             };
             RegisterClassW(&region_cls);
+            // 窓サイズは「欲しいクライアント領域」から逆算する。
+            // タイトルバーや枠の分を直書きで足すと、環境によっては
+            // 高さが足りず最下段のコントロールが切れるため。
+            // クライアントは 400x376 (下記のタブ 384x360 + 余白)
+            let mut want = win32::Rect { left: 0, top: 0, right: px(400), bottom: px(376) };
+            AdjustWindowRectEx(&mut want, 0x00C80000, 0, 0);
+            let (win_w, win_h) = (want.right - want.left, want.bottom - want.top);
+            // 位置は従来どおり (120, 120)。ただし窓がワークエリアの
+            // 右端・下端を超える場合は内側へ寄せる
+            let (mut pos_x, mut pos_y) = (120, 120);
+            let win_rect = win32::Rect { left: pos_x, top: pos_y, right: pos_x + win_w, bottom: pos_y + win_h };
+            if let Some(work) = win32::work_area_for_rect(&win_rect) {
+                if pos_x + win_w > work.right {
+                    pos_x = (work.right - win_w).max(work.left);
+                }
+                if pos_y + win_h > work.bottom {
+                    pos_y = (work.bottom - win_h).max(work.top);
+                }
+            }
             let hwnd = CreateWindowExW(
                 0,
                 class_name.as_ptr(),
                 wide("TouchCursorMCP - 共有の設定").as_ptr(),
                 0x00C80000, // WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU
-                120,
-                120,
-                px(400),
-                px(520),
+                pos_x,
+                pos_y,
+                win_w,
+                win_h,
                 0,
                 0,
                 GetModuleHandleW(std::ptr::null()),
@@ -2310,25 +2429,49 @@ mod gui {
                 SetLayeredWindowAttributes(ph, 0x00FF00FF, 0, 0x00000001); // LWA_COLORKEY
             }
             *PREVIEW_HWND.lock().unwrap() = ph;
-            child(hwnd, "STATIC", "共有する範囲", 0, 16, 12, 200, 20, 0);
-            let r_screen = child(hwnd, "BUTTON", "画面全体", 0x00000009 | 0x00020000, 16, 36, 76, 22, ID_RADIO_SCREEN);
-            let _r_window = child(hwnd, "BUTTON", "ウィンドウのみ", 0x00000009, 96, 36, 104, 22, ID_RADIO_WINDOW);
-            let _r_region = child(hwnd, "BUTTON", "自由（矩形）", 0x00000009, 204, 36, 96, 22, ID_RADIO_REGION);
-            let _r_monitor = child(hwnd, "BUTTON", "モニタ", 0x00000009, 304, 36, 80, 22, ID_RADIO_MONITOR);
-            let list = child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 66, 368, 150, ID_LIST);
+            // 上部のタブで「共有」と「ペアリング・鍵」を切り替える
+            // (鍵まわりを同じ窓に積んだら縦に収まらなくなったため)。
+            // コントロールは全部この窓の子で、タブ切替時は apply_tab が
+            // グループごとに表示/非表示する
+            InitCommonControlsEx(&InitCommonControlsExT {
+                size: std::mem::size_of::<InitCommonControlsExT>() as u32,
+                icc: 0x00000008, // ICC_TAB_CLASSES
+            });
+            let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 360, ID_TAB);
+            for (i, label) in ["共有", "ペアリング・鍵"].iter().enumerate() {
+                let mut text = wide(label);
+                let item = TcItemW {
+                    mask: 0x00000001, // TCIF_TEXT
+                    state: 0,
+                    state_mask: 0,
+                    text: text.as_mut_ptr(),
+                    text_max: 0,
+                    image: 0,
+                    lparam: 0,
+                };
+                SendMessageW(tab, TCM_INSERTITEMW as u32, i, &item as *const TcItemW as isize);
+            }
+            // --- 「共有」タブ ---
+            child(hwnd, "STATIC", "共有する範囲", 0, 16, 44, 200, 20, ID_SCOPE_LABEL);
+            let r_screen = child(hwnd, "BUTTON", "画面全体", 0x00000009 | 0x00020000, 16, 68, 76, 22, ID_RADIO_SCREEN);
+            let _r_window = child(hwnd, "BUTTON", "ウィンドウのみ", 0x00000009, 96, 68, 104, 22, ID_RADIO_WINDOW);
+            let _r_region = child(hwnd, "BUTTON", "自由（矩形）", 0x00000009, 204, 68, 96, 22, ID_RADIO_REGION);
+            let _r_monitor = child(hwnd, "BUTTON", "モニタ", 0x00000009, 304, 68, 80, 22, ID_RADIO_MONITOR);
+            let list = child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 98, 368, 150, ID_LIST);
             // モニタリストは窓リストと同じ場所に重ね、モードで出し分ける
-            let mlist = child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 66, 368, 150, ID_MONITOR_LIST);
-            let region_btn = child(hwnd, "BUTTON", "範囲を選ぶ", 0, 16, 226, 130, 28, ID_REGION_SELECT);
-            child(hwnd, "STATIC", "範囲: 未選択", 0, 158, 230, 226, 20, ID_REGION_LABEL);
-            child(hwnd, "BUTTON", "共有を開始", 0, 16, 264, 130, 30, ID_START);
-            let stop = child(hwnd, "BUTTON", "共有を止める", 0, 158, 264, 130, 30, ID_STOP);
-            child(hwnd, "STATIC", "待機中", 0, 16, 306, 368, 20, ID_STATUS);
-            child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 16, 336, 230, 28, ID_PAIR);
+            let mlist = child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 98, 368, 150, ID_MONITOR_LIST);
+            let region_btn = child(hwnd, "BUTTON", "範囲を選ぶ", 0, 16, 258, 130, 28, ID_REGION_SELECT);
+            child(hwnd, "STATIC", "範囲: 未選択", 0, 158, 262, 226, 20, ID_REGION_LABEL);
+            child(hwnd, "BUTTON", "共有を開始", 0, 16, 296, 130, 30, ID_START);
+            let stop = child(hwnd, "BUTTON", "共有を止める", 0, 158, 296, 130, 30, ID_STOP);
+            child(hwnd, "STATIC", "待機中", 0, 16, 336, 368, 20, ID_STATUS);
+            // --- 「ペアリング・鍵」タブ ---
+            child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 16, 44, 230, 28, ID_PAIR);
             // 登録鍵の管理 (失効): 一覧はフィンガープリント表示で、
             // 選んだ鍵をその場で削除できる
-            child(hwnd, "STATIC", "登録済み鍵", 0, 16, 374, 200, 20, 0);
-            child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 398, 368, 62, ID_KEY_LIST);
-            child(hwnd, "BUTTON", "選択した鍵を削除", 0, 16, 468, 180, 26, ID_KEY_DELETE);
+            child(hwnd, "STATIC", "登録済み鍵", 0, 16, 84, 200, 20, ID_KEY_LABEL);
+            child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 108, 368, 120, ID_KEY_LIST);
+            child(hwnd, "BUTTON", "選択した鍵を削除", 0, 16, 236, 180, 26, ID_KEY_DELETE);
             // 初期選択は画面全体 (範囲はこの窓で毎回選ぶ)。
             // 両リストとも、対応するモードを選ぶまで隠しておく
             SendMessageW(r_screen, BM_SETCHECK as u32, 1, 0);
@@ -2340,6 +2483,7 @@ mod gui {
             EnableWindow(stop, 0);
             refresh_pair_button(hwnd);
             refresh_key_list(hwnd);
+            apply_tab(hwnd); // 初期タブは「共有」: 鍵グループを隠す
             SetTimer(hwnd, 1, 1000, 0);
             SetTimer(hwnd, 2, 250, 0); // 赤枠とプレビュー枠の追随用
             ShowWindow(hwnd, 5);

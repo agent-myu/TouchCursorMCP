@@ -99,6 +99,7 @@ extern "system" {
     fn GetSystemMetrics(index: i32) -> i32;
     fn EnumDisplayMonitors(hdc: isize, clip: *const Rect, proc_: isize, data: isize) -> i32;
     fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfoExW) -> i32;
+    fn MonitorFromRect(rect: *const Rect, flags: u32) -> isize;
     fn EnumWindows(proc_: isize, param: isize) -> i32;
     fn IsWindowVisible(hwnd: Hwnd) -> i32;
     fn IsIconic(hwnd: Hwnd) -> i32;
@@ -299,6 +300,28 @@ extern "system" fn monitor_enum_cb(monitor: isize, _hdc: isize, _clip: *mut Rect
             });
         }
         1
+    }
+}
+
+/// 矩形に最も近いモニタのワークエリア (タスクバー等を除いた領域)。
+/// 窓の初期位置が画面外にはみ出さないよう寄せるために使う
+pub fn work_area_for_rect(rect: &Rect) -> Option<Rect> {
+    unsafe {
+        let mon = MonitorFromRect(rect, 2); // MONITOR_DEFAULTTONEAREST
+        if mon == 0 {
+            return None;
+        }
+        let mut info = MonitorInfoExW {
+            size: std::mem::size_of::<MonitorInfoExW>() as u32,
+            monitor: Rect::default(),
+            work: Rect::default(),
+            flags: 0,
+            device: [0; 32],
+        };
+        if GetMonitorInfoW(mon, &mut info) == 0 {
+            return None;
+        }
+        Some(info.work)
     }
 }
 
