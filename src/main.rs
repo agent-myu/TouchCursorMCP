@@ -4,6 +4,7 @@
 mod win32;
 
 use touchcursor_mcp::auth;
+use touchcursor_mcp::frame;
 use touchcursor_mcp::ime;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -19,6 +20,10 @@ struct Config {
     bind: String,
     port: u16,
     keys: Vec<ed25519_dalek::VerifyingKey>,
+    /// 枠（共有中の実線枠／プレビュー枠）の色 (COLORREF)
+    frame_color: u32,
+    /// 枠の太さ (物理ピクセル)
+    frame_width: i32,
 }
 
 fn exe_dir() -> std::path::PathBuf {
@@ -38,6 +43,11 @@ bind=0.0.0.0
 port=8377
 # authorized_keys: comma-separated Ed25519 public keys (base64, 32 bytes each)
 authorized_keys=
+# frame_color (RRGGBB hex) and frame_width (1-10 px) set the colour
+# and thickness of the sharing frame and the preview frame. Both are
+# editable from the sharing window.
+frame_color=FF0000
+frame_width=4
 ";
 
 fn load_config() -> Config {
@@ -51,6 +61,8 @@ fn load_config() -> Config {
         bind: "0.0.0.0".into(),
         port: 8377,
         keys: Vec::new(),
+        frame_color: frame::DEFAULT_FRAME_COLOR,
+        frame_width: frame::DEFAULT_FRAME_WIDTH,
     };
     for line in text.lines() {
         let line = line.trim();
@@ -64,6 +76,17 @@ fn load_config() -> Config {
             "bind" => cfg.bind = v.trim().to_string(),
             "port" => cfg.port = v.trim().parse().unwrap_or(8377),
             "authorized_keys" => cfg.keys = auth::parse_keys(v),
+            // 不正な値は既定にフォールバックする (パース規則は lib 側)
+            "frame_color" => {
+                if let Some(c) = frame::parse_frame_color(v) {
+                    cfg.frame_color = c;
+                }
+            }
+            "frame_width" => {
+                if let Some(w) = frame::parse_frame_width(v) {
+                    cfg.frame_width = w;
+                }
+            }
             _ => {}
         }
     }
@@ -96,6 +119,42 @@ fn persist_keys(keys: &[ed25519_dalek::VerifyingKey]) {
     }
     if !replaced {
         out.push(line);
+    }
+    let _ = std::fs::write(&path, out.join("\n") + "\n");
+}
+
+/// 枠の色と太さを ini に書き戻す (ピッカーでの変更時)。
+/// 他の行はそのまま残し、frame_color / frame_width 行だけ
+/// 差し替える (無ければ末尾に足す)
+fn persist_frame_settings(color: u32, width: i32) {
+    let path = exe_dir().join("TouchCursorMCP.ini");
+    let updates = [
+        ("frame_color", frame::format_frame_color(color)),
+        ("frame_width", width.to_string()),
+    ];
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_INI.to_string());
+    let mut out: Vec<String> = Vec::new();
+    let mut done = [false; 2];
+    for l in text.lines() {
+        let key = l.split('=').next().map(|k| k.trim());
+        let mut replaced = false;
+        for (i, (k, v)) in updates.iter().enumerate() {
+            if key == Some(k) {
+                if !done[i] {
+                    out.push(format!("{}={}", k, v));
+                    done[i] = true;
+                }
+                replaced = true;
+            }
+        }
+        if !replaced {
+            out.push(l.to_string());
+        }
+    }
+    for (i, (k, v)) in updates.iter().enumerate() {
+        if !done[i] {
+            out.push(format!("{}={}", k, v));
+        }
     }
     let _ = std::fs::write(&path, out.join("\n") + "\n");
 }
@@ -196,6 +255,11 @@ struct Shared {
     /// 保持する (v0.4.1: 窓モードで窓自身を掴むと move/up が範囲外に
     /// なり、up まで弾かれてボタンが押されたまま残った実機不具合)
     pressed_buttons: Mutex<std::collections::HashSet<String>>,
+    /// 枠（共有中の実線枠と未共有時のドット線プレビュー枠で共通）
+    /// の色 (COLORREF)。ピッカーで持ち主が変え、ini に保存される
+    frame_color: Mutex<u32>,
+    /// 枠の太さ (物理ピクセル、1〜10)
+    frame_width: Mutex<i32>,
 }
 
 impl Shared {
@@ -1180,6 +1244,8 @@ fn main() {
         pairing_cooldown_until: Mutex::new(None),
         seen_signatures: Mutex::new(Vec::new()),
         pressed_buttons: Mutex::new(std::collections::HashSet::new()),
+        frame_color: Mutex::new(loaded.frame_color),
+        frame_width: Mutex::new(loaded.frame_width),
     });
     {
         let s = Arc::clone(&shared);
@@ -1191,7 +1257,8 @@ fn main() {
 // ---------- 共有ピッカー窓 ----------
 
 mod gui {
-    use super::{auth, begin_pairing_cooldown, log_line, persist_keys, win32, PairStatus, Shared};
+    use super::{auth, begin_pairing_cooldown, log_line, persist_frame_settings, persist_keys, win32, PairStatus, Shared};
+    use touchcursor_mcp::frame;
     use std::ffi::c_void;
     use std::sync::{Arc, Mutex};
 
@@ -1237,6 +1304,33 @@ mod gui {
     const ID_TAB: i32 = 215;
     const ID_SCOPE_LABEL: i32 = 216;
     const ID_KEY_LABEL: i32 = 217;
+    const ID_FRAME_LABEL: i32 = 218;
+    /// 枠色プリセットのスウォッチ (オーナードローのボタン) の先頭 ID。
+    /// FRAME_PRESETS の並びで連番にする
+    const ID_SWATCH_BASE: i32 = 220;
+    const ID_FRAME_CUSTOM: i32 = 230;
+    const ID_WIDTH_LABEL: i32 = 231;
+    const ID_WIDTH_EDIT: i32 = 232;
+    const ID_WIDTH_SPIN: i32 = 233;
+
+    const WM_DRAWITEM: u32 = 0x002B;
+    /// WM_COMMAND の通知コード (wparam 上位ワード)
+    const EN_CHANGE: i32 = 0x0300;
+    /// アップダウンコントロール (msctls_updown32) のメッセージ
+    const UDM_SETBUDDY: u32 = 0x0400 + 105;
+    const UDM_SETRANGE32: u32 = 0x0400 + 111;
+    const UDM_SETPOS32: u32 = 0x0400 + 113;
+
+    /// 枠色のプリセット (COLORREF = 0x00BBGGRR)。スウォッチの並び順
+    const FRAME_PRESETS: [u32; 7] = [
+        0x000000FF, // 赤 FF0000
+        0x000080FF, // オレンジ FF8000
+        0x0000FFFF, // 黄 FFFF00
+        0x0000FF00, // 緑 00FF00
+        0x00FFFF00, // シアン 00FFFF
+        0x00FF00FF, // マゼンタ FF00FF
+        0x00FFFFFF, // 白 FFFFFF
+    ];
     const WM_NOTIFY: u32 = 0x004E;
     /// タブの選択変更通知 (TCN_FIRST = -550 の -1)
     const TCN_SELCHANGE: i32 = -551;
@@ -1309,6 +1403,40 @@ mod gui {
         icc: u32,
     }
 
+    /// WM_DRAWITEM の引数 (DRAWITEMSTRUCT)。スウォッチの
+    /// オーナードロー描画で使う
+    #[repr(C)]
+    struct DrawItemStruct {
+        ctl_type: u32,
+        ctl_id: u32,
+        item_id: u32,
+        item_action: u32,
+        item_state: u32,
+        hwnd_item: Hwnd,
+        hdc: isize,
+        rc_item: win32::Rect,
+        item_data: usize,
+    }
+
+    /// ChooseColorW の引数 (CHOOSECOLORW)
+    #[repr(C)]
+    struct ChooseColorT {
+        size: u32,
+        owner: Hwnd,
+        instance: isize,
+        result: u32,
+        cust_colors: *mut u32,
+        flags: u32,
+        cust_data: isize,
+        hook: usize,
+        template_name: *const u16,
+    }
+
+    #[link(name = "comdlg32")]
+    extern "system" {
+        fn ChooseColorW(cc: *mut ChooseColorT) -> i32;
+    }
+
     #[link(name = "user32")]
     #[link(name = "gdi32")]
     #[link(name = "kernel32")]
@@ -1323,6 +1451,8 @@ mod gui {
         fn UpdateWindow(hwnd: Hwnd) -> i32;
         fn SendMessageW(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize;
         fn SetWindowTextW(hwnd: Hwnd, text: *const u16) -> i32;
+        fn GetWindowTextW(hwnd: Hwnd, text: *mut u16, max: i32) -> i32;
+        fn SetClassLongPtrW(hwnd: Hwnd, index: i32, new_long: isize) -> isize;
         fn GetDlgItem(hwnd: Hwnd, id: i32) -> Hwnd;
         fn EnableWindow(hwnd: Hwnd, enable: i32) -> i32;
         fn PostQuitMessage(code: i32);
@@ -1348,9 +1478,6 @@ mod gui {
         fn CreateRectRgn(x1: i32, y1: i32, x2: i32, y2: i32) -> isize;
         fn CombineRgn(dst: isize, src1: isize, src2: isize, mode: i32) -> i32;
         fn CreateSolidBrush(color: u32) -> isize;
-        fn CreatePen(style: i32, width: i32, color: u32) -> isize;
-        fn GetStockObject(obj: i32) -> isize;
-        fn Rectangle(hdc: isize, left: i32, top: i32, right: i32, bottom: i32) -> i32;
         fn DeleteObject(obj: isize) -> i32;
         fn GetDpiForSystem() -> u32;
         fn AdjustWindowRectEx(rect: *mut win32::Rect, style: u32, menu: i32, ex_style: u32) -> i32;
@@ -1376,8 +1503,11 @@ mod gui {
     /// 鍵一覧の表示が追いついている登録鍵数 (変化したときだけ
     /// 一覧を作り直すために使う)
     static KEY_LIST_COUNT: Mutex<usize> = Mutex::new(usize::MAX);
-    /// 共有範囲を示す赤枠の太さ (物理ピクセル)
-    const FRAME_THICK: i32 = 4;
+    /// 枠オーバーレイのクラスブラシへ反映済みの枠色 (色が変わった
+    /// ときだけブラシを作り直すために使う)
+    static FRAME_COLOR_APPLIED: Mutex<Option<u32>> = Mutex::new(None);
+    /// 色選択ダイアログのカスタム色パレット (ChooseColorW に渡す)
+    static CUST_COLORS: Mutex<[u32; 16]> = Mutex::new([0; 16]);
     static DIALOG_HWND: Mutex<Hwnd> = Mutex::new(0);
     /// ダイアログが表示しているペアリングの id (別の要求に化けたら閉じる)
     static DIALOG_PAIRING_ID: Mutex<String> = Mutex::new(String::new());
@@ -1538,8 +1668,19 @@ mod gui {
             ID_REGION_LABEL,
             ID_START,
             ID_STOP,
+            ID_FRAME_LABEL,
+            ID_FRAME_CUSTOM,
+            ID_WIDTH_LABEL,
+            ID_WIDTH_EDIT,
+            ID_WIDTH_SPIN,
         ] {
             ShowWindow(GetDlgItem(hwnd, id), if keys_tab { 0 } else { 5 });
+        }
+        for i in 0..FRAME_PRESETS.len() {
+            let sw = GetDlgItem(hwnd, ID_SWATCH_BASE + i as i32);
+            if sw != 0 {
+                ShowWindow(sw, if keys_tab { 0 } else { 5 });
+            }
         }
         if keys_tab {
             ShowWindow(GetDlgItem(hwnd, ID_LIST), 0);
@@ -1549,15 +1690,108 @@ mod gui {
         }
     }
 
-    // ---------- 共有範囲の赤枠オーバーレイ ----------
+    /// 矩形を 1 色で塗る小さなヘルパー (スウォッチ描画用)
+    unsafe fn fill_rect_color(hdc: isize, r: win32::Rect, color: u32) {
+        let b = CreateSolidBrush(color);
+        FillRect(hdc, &r, b);
+        DeleteObject(b);
+    }
+
+    /// 矩形の縁を太さ t の帯で描く (スウォッチの選択枠用)
+    unsafe fn stroke_rect(hdc: isize, r: win32::Rect, inset: i32, t: i32, color: u32) {
+        let (l, tp, rt, bt) = (r.left + inset, r.top + inset, r.right - inset, r.bottom - inset);
+        if rt <= l || bt <= tp {
+            return;
+        }
+        fill_rect_color(hdc, win32::Rect { left: l, top: tp, right: rt, bottom: tp + t }, color);
+        fill_rect_color(hdc, win32::Rect { left: l, top: bt - t, right: rt, bottom: bt }, color);
+        fill_rect_color(hdc, win32::Rect { left: l, top: tp, right: l + t, bottom: bt }, color);
+        fill_rect_color(hdc, win32::Rect { left: rt - t, top: tp, right: rt, bottom: bt }, color);
+    }
+
+    /// 枠色スウォッチ (オーナードローのボタン) の描画。
+    /// 現在の枠色と一致するスウォッチには選択枠を付ける
+    unsafe fn draw_swatch(dis: &DrawItemStruct, color: u32) {
+        let rc = dis.rc_item;
+        fill_rect_color(dis.hdc, rc, color);
+        if color == *shared().frame_color.lock().unwrap() {
+            // 選択中: 黒の太枠 + 白の内枠 (どの色でも見分けが付く)
+            stroke_rect(dis.hdc, rc, 0, 2, 0x00000000);
+            stroke_rect(dis.hdc, rc, 2, 1, 0x00FFFFFF);
+        } else {
+            stroke_rect(dis.hdc, rc, 0, 1, 0x00707070);
+        }
+    }
+
+    /// 枠設定の変更を確定させる: ini に保存し、スウォッチの
+    /// 選択表示と両枠の見た目へ即反映する
+    unsafe fn apply_frame_settings(hwnd: Hwnd) {
+        let s = shared();
+        let color = *s.frame_color.lock().unwrap();
+        let width = *s.frame_width.lock().unwrap();
+        persist_frame_settings(color, width);
+        for i in 0..FRAME_PRESETS.len() {
+            let sw = GetDlgItem(hwnd, ID_SWATCH_BASE + i as i32);
+            if sw != 0 {
+                InvalidateRect(sw, std::ptr::null(), 1);
+            }
+        }
+        update_frame();
+        update_preview();
+    }
+
+    /// 「カスタム色」: Windows の色選択ダイアログを開き、選ばれた
+    /// 色を枠色にする。キャンセルされたら何もしない
+    unsafe fn pick_custom_frame_color(hwnd: Hwnd) {
+        let cust_ptr = {
+            let mut g = CUST_COLORS.lock().unwrap();
+            g.as_mut_ptr()
+        };
+        let mut cc = ChooseColorT {
+            size: std::mem::size_of::<ChooseColorT>() as u32,
+            owner: hwnd,
+            instance: 0,
+            result: *shared().frame_color.lock().unwrap(),
+            cust_colors: cust_ptr,
+            flags: 0x00000001 | 0x00000100, // CC_RGBINIT | CC_ANYCOLOR
+            cust_data: 0,
+            hook: 0,
+            template_name: std::ptr::null(),
+        };
+        if ChooseColorW(&mut cc) != 0 {
+            *shared().frame_color.lock().unwrap() = cc.result;
+            apply_frame_settings(hwnd);
+        }
+    }
+
+    // ---------- 共有範囲の枠オーバーレイ ----------
 
     unsafe extern "system" fn frame_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
-        // 塗りはクラスブラシ (赤) が担う。中身はリージョンで枠だけに
+        // 塗りはクラスブラシ (枠色。sync_frame_brush が設定に合わせて
+        // 差し替える) が担う。中身はリージョンで枠だけに
         // 抜いてあるので、DefWindowProc の背景消去だけで枠が描かれる
         DefWindowProcW(hwnd, msg, w, l)
     }
 
-    /// 赤枠を現在の共有状態に合わせる (250ms タイマから定期的に呼ばれる)。
+    /// 枠オーバーレイの塗り色を設定に合わせる。塗りは窓クラスの
+    /// 背景ブラシが担うので、色が変わっていたらクラスブラシを
+    /// 差し替える (古いブラシは破棄する)
+    unsafe fn sync_frame_brush(fh: Hwnd) {
+        let color = *shared().frame_color.lock().unwrap();
+        let mut applied = FRAME_COLOR_APPLIED.lock().unwrap();
+        if *applied != Some(color) {
+            let brush = CreateSolidBrush(color);
+            // GCLP_HBRBACKGROUND = -10
+            let old = SetClassLongPtrW(fh, -10, brush);
+            if old != 0 && old != brush {
+                DeleteObject(old);
+            }
+            *applied = Some(color);
+            InvalidateRect(fh, std::ptr::null(), 1);
+        }
+    }
+
+    /// 枠を現在の共有状態に合わせる (250ms タイマから定期的に呼ばれる)。
     /// 共有窓の移動・リサイズに追随し、共有していないときと共有窓が
     /// 最小化されているときは隠す (最小化中はそもそも何も撮れない)
     unsafe fn update_frame() {
@@ -1565,6 +1799,7 @@ mod gui {
         if fh == 0 {
             return;
         }
+        sync_frame_brush(fh);
         let s = shared();
         let scope_now = s.scope.lock().unwrap().clone();
         let target: Option<win32::Rect> = if !s.sharing.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1589,11 +1824,12 @@ mod gui {
             Some(r) => {
                 let (w, h) = (r.width(), r.height());
                 if w > 0 && h > 0 {
+                    let thick = frame::clamp_frame_width(*s.frame_width.lock().unwrap());
                     // 窓のリージョンを「外枠 − 内側」にして中身を抜く。
                     // リージョンの所有権は SetWindowRgn に移る
                     let outer = CreateRectRgn(0, 0, w, h);
-                    if w > FRAME_THICK * 2 && h > FRAME_THICK * 2 {
-                        let inner = CreateRectRgn(FRAME_THICK, FRAME_THICK, w - FRAME_THICK, h - FRAME_THICK);
+                    if w > thick * 2 && h > thick * 2 {
+                        let inner = CreateRectRgn(thick, thick, w - thick, h - thick);
                         CombineRgn(outer, outer, inner, 3); // RGN_DIFF
                         DeleteObject(inner);
                     }
@@ -1611,20 +1847,54 @@ mod gui {
         match msg {
             WM_PAINT => {
                 // 背景はクラスのマゼンタブラシで消去され、カラーキーで
-                // 透明になる。ここではドット線の矩形だけを描く
+                // 透明になる。ここではドット列の矩形だけを描く。
+                // ドットは「太さ x 太さ の四角を、太さ 1 個分空けて」
+                // 並べたものとして自前で塗る: GDI の PS_DOT ペンは
+                // 幅 1 でしか効かず、太くすると実線化してしまうため。
+                // 太さは共有中の実線枠と共通設定 (持ち主の実機指摘:
+                // 1px のドット線は細すぎて見えない)
                 let mut ps = PaintStruct::default();
                 let hdc = BeginPaint(hwnd, &mut ps);
                 if hdc != 0 {
                     let mut client = win32::Rect::default();
                     GetClientRect(hwnd, &mut client);
-                    let pen = CreatePen(2, 1, 0x000000FF); // PS_DOT, 赤 (v0.4.1: グレーは見にくいとの実機指摘)
-                    let old_pen = SelectObject(hdc, pen);
-                    let old_brush = SelectObject(hdc, GetStockObject(5)); // NULL_BRUSH
-                    SetBkMode(hdc, 1); // TRANSPARENT: ドットの隙間を塗らない
-                    Rectangle(hdc, 0, 0, client.right, client.bottom);
-                    SelectObject(hdc, old_pen);
-                    SelectObject(hdc, old_brush);
-                    DeleteObject(pen);
+                    let (cw, ch) = (client.right, client.bottom);
+                    if cw > 0 && ch > 0 {
+                        let s = shared();
+                        let color = *s.frame_color.lock().unwrap();
+                        let w = frame::clamp_frame_width(*s.frame_width.lock().unwrap());
+                        let brush = CreateSolidBrush(color);
+                        // 上下の帯: 横方向にドットを並べる
+                        for top in [0, (ch - w).max(0)] {
+                            let mut x = 0;
+                            while x < cw {
+                                let seg = win32::Rect {
+                                    left: x,
+                                    top,
+                                    right: (x + w).min(cw),
+                                    bottom: (top + w).min(ch),
+                                };
+                                FillRect(hdc, &seg, brush);
+                                x += w * 2;
+                            }
+                        }
+                        // 左右の帯: 縦方向にドットを並べる (角は上下の
+                        // 帯と重なってよい)
+                        for left in [0, (cw - w).max(0)] {
+                            let mut y = 0;
+                            while y < ch {
+                                let seg = win32::Rect {
+                                    left,
+                                    top: y,
+                                    right: (left + w).min(cw),
+                                    bottom: (y + w).min(ch),
+                                };
+                                FillRect(hdc, &seg, brush);
+                                y += w * 2;
+                            }
+                        }
+                        DeleteObject(brush);
+                    }
                     EndPaint(hwnd, &ps);
                 }
                 0
@@ -2201,8 +2471,20 @@ mod gui {
                 }
                 0
             }
+            WM_DRAWITEM => {
+                // 枠色スウォッチ (オーナードロー) の描画
+                let dis = &*(l as *const DrawItemStruct);
+                let idx = dis.ctl_id as i32 - ID_SWATCH_BASE;
+                if idx >= 0 {
+                    if let Some(&color) = FRAME_PRESETS.get(idx as usize) {
+                        draw_swatch(dis, color);
+                    }
+                }
+                1
+            }
             WM_COMMAND => {
                 let id = (w & 0xFFFF) as i32;
+                let code = ((w >> 16) & 0xFFFF) as i32;
                 match id {
                     ID_RADIO_WINDOW | ID_RADIO_SCREEN | ID_RADIO_REGION | ID_RADIO_MONITOR => {
                         let window_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_WINDOW), BM_GETCHECK as u32, 0, 0) == 1;
@@ -2332,6 +2614,36 @@ mod gui {
                     }
                     ID_KEY_DELETE => {
                         delete_selected_key(hwnd);
+                    }
+                    ID_FRAME_CUSTOM => {
+                        pick_custom_frame_color(hwnd);
+                    }
+                    ID_WIDTH_EDIT if code == EN_CHANGE => {
+                        // 太さの数値が変わった (スピンの操作でも
+                        // バディ経由でここに来る)。範囲内の整数に
+                        // なったときだけ確定させる
+                        let edit = GetDlgItem(hwnd, ID_WIDTH_EDIT);
+                        let mut buf = [0u16; 16];
+                        let n = GetWindowTextW(edit, buf.as_mut_ptr(), buf.len() as i32);
+                        if n > 0 {
+                            let text = String::from_utf16_lossy(&buf[..n as usize]);
+                            if let Some(v) = frame::parse_frame_width(&text) {
+                                if *shared().frame_width.lock().unwrap() != v {
+                                    *shared().frame_width.lock().unwrap() = v;
+                                    // スピン側の位置も同期させる
+                                    SendMessageW(GetDlgItem(hwnd, ID_WIDTH_SPIN), UDM_SETPOS32, 0, v as isize);
+                                    apply_frame_settings(hwnd);
+                                }
+                            }
+                        }
+                    }
+                    _ if (ID_SWATCH_BASE..ID_SWATCH_BASE + FRAME_PRESETS.len() as i32).contains(&id) => {
+                        // 枠色プリセットのスウォッチ
+                        let color = FRAME_PRESETS[(id - ID_SWATCH_BASE) as usize];
+                        if *shared().frame_color.lock().unwrap() != color {
+                            *shared().frame_color.lock().unwrap() = color;
+                            apply_frame_settings(hwnd);
+                        }
                     }
                     _ => {}
                 }
@@ -2516,7 +2828,7 @@ mod gui {
             // グループごとに表示/非表示する
             InitCommonControlsEx(&InitCommonControlsExT {
                 size: std::mem::size_of::<InitCommonControlsExT>() as u32,
-                icc: 0x00000008, // ICC_TAB_CLASSES
+                icc: 0x00000008 | 0x00000010, // ICC_TAB_CLASSES | ICC_UPDOWN_CLASS
             });
             let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 360, ID_TAB);
             for (i, label) in ["共有", "ペアリング・鍵"].iter().enumerate() {
@@ -2545,6 +2857,34 @@ mod gui {
             child(hwnd, "STATIC", "範囲: 未選択", 0, 158, 262, 226, 20, ID_REGION_LABEL);
             child(hwnd, "BUTTON", "共有を開始", 0, 16, 296, 130, 30, ID_START);
             let stop = child(hwnd, "BUTTON", "共有を止める", 0, 158, 296, 130, 30, ID_STOP);
+            // --- 枠 (プレビュー/共有中) の色と太さ。両枠で共通の
+            // 設定で、変更はプレビューへ即反映され ini にも残る。
+            // 共有中でも変えられるよう、set_sharing_ui の無効化
+            // 対象には入れない
+            child(hwnd, "STATIC", "枠の色", 0, 16, 340, 44, 20, ID_FRAME_LABEL);
+            for i in 0..FRAME_PRESETS.len() {
+                // BS_OWNERDRAW: 中身は draw_swatch が描く
+                child(hwnd, "BUTTON", "", 0x0000000B, 62 + i as i32 * 24, 336, 20, 20, ID_SWATCH_BASE + i as i32);
+            }
+            child(hwnd, "BUTTON", "カスタム", 0, 232, 334, 62, 24, ID_FRAME_CUSTOM);
+            child(hwnd, "STATIC", "太さ", 0, 300, 340, 26, 20, ID_WIDTH_LABEL);
+            let width_edit = child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 328, 336, 40, 22, ID_WIDTH_EDIT); // ES_NUMBER | WS_BORDER
+            let spin = child(
+                hwnd,
+                "msctls_updown32",
+                "",
+                0x0002 | 0x0004 | 0x0020 | 0x0080, // UDS_SETBUDDYINT | ALIGNRIGHT | ARROWKEYS | NOTHOUSANDS
+                328,
+                336,
+                16,
+                22,
+                ID_WIDTH_SPIN,
+            );
+            let cur_width = *shared.frame_width.lock().unwrap();
+            SendMessageW(spin, UDM_SETBUDDY, width_edit as usize, 0);
+            SendMessageW(spin, UDM_SETRANGE32, frame::MIN_FRAME_WIDTH as usize, frame::MAX_FRAME_WIDTH as isize);
+            SendMessageW(spin, UDM_SETPOS32, 0, cur_width as isize);
+            SetWindowTextW(width_edit, wide(&cur_width.to_string()).as_ptr());
             // --- 「ペアリング・鍵」タブ ---
             child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 16, 44, 230, 28, ID_PAIR);
             // 登録鍵の管理 (失効): 一覧はフィンガープリント表示で、
