@@ -1500,6 +1500,9 @@ mod gui {
     static MAIN_HWND: Mutex<Hwnd> = Mutex::new(0);
     static FRAME_HWND: Mutex<Hwnd> = Mutex::new(0);
     static PREVIEW_HWND: Mutex<Hwnd> = Mutex::new(0);
+    /// プレビュー窓へ適用済みのリージョンの形 (幅・高さ・太さ)。
+    /// 変わったときだけリージョンを作り直すために使う
+    static PREVIEW_RGN_APPLIED: Mutex<Option<(i32, i32, i32)>> = Mutex::new(None);
     /// 鍵一覧の表示が追いついている登録鍵数 (変化したときだけ
     /// 一覧を作り直すために使う)
     static KEY_LIST_COUNT: Mutex<usize> = Mutex::new(usize::MAX);
@@ -1846,13 +1849,19 @@ mod gui {
     unsafe extern "system" fn preview_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
         match msg {
             WM_PAINT => {
-                // 背景はクラスのマゼンタブラシで消去され、カラーキーで
-                // 透明になる。ここではドット列の矩形だけを描く。
-                // ドットは「太さ x 太さ の四角を、太さ 1 個分空けて」
-                // 並べたものとして自前で塗る: GDI の PS_DOT ペンは
-                // 幅 1 でしか効かず、太くすると実線化してしまうため。
-                // 太さは共有中の実線枠と共通設定 (持ち主の実機指摘:
-                // 1px のドット線は細すぎて見えない)
+                // 窓自体がドット矩形の形にリージョンで切り抜かれて
+                // いる (update_preview が SetWindowRgn で設定する)
+                // ので、ここではドット列の矩形だけを枠色で塗れば
+                // よい。カラーキー透過は使わない: キー色に使って
+                // いたマゼンタは枠色のプリセットにもあり、枠色 =
+                // マゼンタでドットが全部透明になる事故があった
+                // (v0.5.1)。ドットは「太さ x 太さ の四角を、太さ
+                // 1 個分空けて」並べたもの: GDI の PS_DOT ペンは
+                // 幅 1 でしか効かず、太くすると実線化してしまう
+                // ため自前で塗る。太さは共有中の実線枠と共通設定
+                // (持ち主の実機指摘: 1px のドット線は細すぎて
+                // 見えない)。矩形の列挙はリージョン構築と共通
+                // (frame::dot_rects) で、形を一致させる
                 let mut ps = PaintStruct::default();
                 let hdc = BeginPaint(hwnd, &mut ps);
                 if hdc != 0 {
@@ -1864,34 +1873,9 @@ mod gui {
                         let color = *s.frame_color.lock().unwrap();
                         let w = frame::clamp_frame_width(*s.frame_width.lock().unwrap());
                         let brush = CreateSolidBrush(color);
-                        // 上下の帯: 横方向にドットを並べる
-                        for top in [0, (ch - w).max(0)] {
-                            let mut x = 0;
-                            while x < cw {
-                                let seg = win32::Rect {
-                                    left: x,
-                                    top,
-                                    right: (x + w).min(cw),
-                                    bottom: (top + w).min(ch),
-                                };
-                                FillRect(hdc, &seg, brush);
-                                x += w * 2;
-                            }
-                        }
-                        // 左右の帯: 縦方向にドットを並べる (角は上下の
-                        // 帯と重なってよい)
-                        for left in [0, (cw - w).max(0)] {
-                            let mut y = 0;
-                            while y < ch {
-                                let seg = win32::Rect {
-                                    left,
-                                    top: y,
-                                    right: (left + w).min(cw),
-                                    bottom: (y + w).min(ch),
-                                };
-                                FillRect(hdc, &seg, brush);
-                                y += w * 2;
-                            }
+                        for &(left, top, right, bottom) in &frame::dot_rects(cw, ch, w) {
+                            let seg = win32::Rect { left, top, right, bottom };
+                            FillRect(hdc, &seg, brush);
                         }
                         DeleteObject(brush);
                     }
@@ -1901,10 +1885,33 @@ mod gui {
             }
             WM_DESTROY => {
                 *PREVIEW_HWND.lock().unwrap() = 0;
+                *PREVIEW_RGN_APPLIED.lock().unwrap() = None;
                 0
             }
             _ => DefWindowProcW(hwnd, msg, w, l),
         }
+    }
+
+    /// プレビュー窓のリージョンを、ドット矩形の和集合で作り直す。
+    /// 窓はドットの部分にしか存在しなくなるので、内側は素通しに
+    /// なり、枠色が何色でも (マゼンタ FF00FF でも) そのまま
+    /// 表示できる。リージョンの所有権は SetWindowRgn に移る
+    /// (作り直しのたびに OS が古い方を破棄する)
+    unsafe fn apply_preview_region(ph: Hwnd, cw: i32, ch: i32, thick: i32) {
+        let dots = frame::dot_rects(cw, ch, thick);
+        if dots.is_empty() {
+            // 空リージョン = 窓はどこにも存在しない
+            SetWindowRgn(ph, CreateRectRgn(0, 0, 0, 0), 1);
+            return;
+        }
+        let (l, t, r, b) = dots[0];
+        let rgn = CreateRectRgn(l, t, r, b);
+        for &(l, t, r, b) in &dots[1..] {
+            let part = CreateRectRgn(l, t, r, b);
+            CombineRgn(rgn, rgn, part, 2); // RGN_OR
+            DeleteObject(part);
+        }
+        SetWindowRgn(ph, rgn, 1);
     }
 
     /// プレビュー枠を、ピッカーで選択中の候補に合わせる (250ms タイマ
@@ -1962,6 +1969,17 @@ mod gui {
         };
         match target {
             Some(r) if r.width() > 0 && r.height() > 0 => {
+                // 窓の大きさか太さが変わっていたら、先にリージョン
+                // を作り直してから表示する (リージョンは窓座標
+                // 基準なので、位置だけの移動では作り直さない)
+                let thick = frame::clamp_frame_width(*s.frame_width.lock().unwrap());
+                let key = (r.width(), r.height(), thick);
+                let mut applied = PREVIEW_RGN_APPLIED.lock().unwrap();
+                if *applied != Some(key) {
+                    apply_preview_region(ph, key.0, key.1, key.2);
+                    *applied = Some(key);
+                }
+                drop(applied);
                 // HWND_TOPMOST = -1 / SWP_NOACTIVATE | SWP_SHOWWINDOW
                 SetWindowPos(ph, -1, r.left, r.top, r.width(), r.height(), 0x0010 | 0x0040);
                 InvalidateRect(ph, std::ptr::null(), 1);
@@ -2785,8 +2803,14 @@ mod gui {
             *FRAME_HWND.lock().unwrap() = fh;
             // 未共有時のプレビュー枠オーバーレイ。実線の赤枠と違い、
             // ドット線 (preview_proc が描く) で「まだ共有していない
-            // 候補」だと分かるようにする。背景はマゼンタで塗り、
-            // カラーキーで透明化する (ドットの隙間も透ける)。
+            // 候補」だと分かるようにする。透過はカラーキーでは
+            // なく、窓自体をドットの形にリージョンで切り抜いて
+            // 行う (update_preview が SetWindowRgn で設定する)。
+            // カラーキー時代はキー色のマゼンタが枠色のプリセット
+            // と衝突し、マゼンタを選ぶと枠が消えた (v0.5.1 で
+            // 方式変更)。窓が存在するのはドットの部分だけなので
+            // 背景ブラシも要らない (リージョン内は WM_PAINT の
+            // 塗りで全面が覆われる)。
             // クリック透過＋最前面、自プロセスの窓なので窓列挙には
             // 混ざらない。表示位置は update_preview が 250ms タイマで
             // 候補に追随させる
@@ -2799,13 +2823,13 @@ mod gui {
                 instance: GetModuleHandleW(std::ptr::null()),
                 icon: 0,
                 cursor: 0,
-                background: CreateSolidBrush(0x00FF00FF), // マゼンタ (キー色)
+                background: 0, // 背景ブラシなし (リージョンで切り抜くため)
                 menu_name: std::ptr::null(),
                 class_name: preview_class_name.as_ptr(),
             };
             RegisterClassW(&preview_cls);
             let ph = CreateWindowExW(
-                0x00000008 | 0x00000020 | 0x08000000 | 0x00000080 | 0x00080000, // TOPMOST | TRANSPARENT | NOACTIVATE | TOOLWINDOW | LAYERED
+                0x00000008 | 0x00000020 | 0x08000000 | 0x00000080, // TOPMOST | TRANSPARENT | NOACTIVATE | TOOLWINDOW
                 preview_class_name.as_ptr(),
                 wide("").as_ptr(),
                 0x80000000, // WS_POPUP
@@ -2818,9 +2842,6 @@ mod gui {
                 GetModuleHandleW(std::ptr::null()),
                 std::ptr::null_mut(),
             );
-            if ph != 0 {
-                SetLayeredWindowAttributes(ph, 0x00FF00FF, 0, 0x00000001); // LWA_COLORKEY
-            }
             *PREVIEW_HWND.lock().unwrap() = ph;
             // 上部のタブで「共有」と「ペアリング・鍵」を切り替える
             // (鍵まわりを同じ窓に積んだら縦に収まらなくなったため)。
