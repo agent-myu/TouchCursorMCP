@@ -828,6 +828,29 @@ pub fn activate_window(hwnd: i64) -> bool {
     }
 }
 
+/// 自プロセスのコンソール窓 (アクションログの表示先) を表示/
+/// 非表示する。隠すのは ShowWindow の SW_HIDE で、コンソール
+/// 自体は切り離さない (FreeConsole はしない) ため、ログは裏で
+/// 流れ続け、再表示したときに履歴ごと戻る。コンソールが無い
+/// 環境 (GetConsoleWindow が 0) では何もしない
+pub fn set_console_visible(visible: bool) {
+    unsafe {
+        let h = GetConsoleWindow();
+        if h == 0 {
+            return;
+        }
+        if visible {
+            if IsIconic(h) != 0 {
+                ShowWindow(h, 9); // SW_RESTORE
+            } else {
+                ShowWindow(h, 5); // SW_SHOW
+            }
+        } else {
+            ShowWindow(h, 0); // SW_HIDE
+        }
+    }
+}
+
 /// hwnd のタイトル (取れなければ None)。ログ表示用
 pub fn window_title(hwnd: i64) -> Option<String> {
     unsafe {
@@ -960,6 +983,7 @@ extern "system" {
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
     fn WaitForSingleObject(handle: isize, ms: u32) -> u32;
     fn GetCurrentProcessId() -> u32;
+    fn GetConsoleWindow() -> Hwnd;
     fn CloseHandle(handle: isize) -> i32;
     fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, typ: u32) -> i32;
     fn GetLocalTime(t: *mut SystemTime);

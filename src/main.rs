@@ -41,6 +41,10 @@ struct Config {
     /// 読み取りとは別のチェックボックスで、uia_enabled がオンの
     /// ときだけ効く)
     uia_invoke_enabled: bool,
+    /// コンソール窓 (アクションログの表示先) を表示するか
+    /// (既定オン。ピッカーのチェックボックスで持ち主が切り替え、
+    /// オフでも窓を隠すだけでログ出力自体は止まらない)
+    show_console: bool,
 }
 
 fn exe_dir() -> std::path::PathBuf {
@@ -86,6 +90,12 @@ uia_enabled=0
 # actuated. Only takes effect while uia_enabled is also on.
 # Default 0; toggled from the sharing window.
 uia_invoke_enabled=0
+# show_console=0 hides the console window (the action log's
+# display) from the sharing window's checkbox, applied at
+# startup. The console is only hidden, never detached:
+# logging keeps flowing and its history is intact when the
+# window is shown again. Default 1 (shown).
+show_console=1
 ";
 
 fn load_config() -> Config {
@@ -105,6 +115,7 @@ fn load_config() -> Config {
         auto_start_scope: false,
         uia_enabled: false,
         uia_invoke_enabled: false,
+        show_console: true,
     };
     // 前回範囲は複数行に分かれているので、生の値を集めてから
     // 最後に組み立てる (組み立て規則は lib の scope が担う)
@@ -144,6 +155,9 @@ fn load_config() -> Config {
             "auto_start_scope" => cfg.auto_start_scope = scope::parse_auto_start(v),
             "uia_enabled" => cfg.uia_enabled = uia::parse_uia_flag(v),
             "uia_invoke_enabled" => cfg.uia_invoke_enabled = uia::parse_uia_flag(v),
+            // 既定がオンのフラグなので、明示的な 0 のときだけ
+            // オフにする (行が無い旧 ini でも従来どおり表示する)
+            "show_console" => cfg.show_console = v.trim() != "0",
             _ => {}
         }
     }
@@ -277,10 +291,10 @@ fn persist_scope_settings(saved: Option<&scope::SavedScope>, auto_start: bool) {
     let _ = std::fs::write(&path, out.join("\n") + "\n");
 }
 
-/// UIA の有効/無効フラグ 1 行を ini に書き戻す (ピッカーでの
-/// チェック変更時)。persist_keys と同じく、対象行だけ差し替える
-/// (無ければ末尾に足す)
-fn persist_uia_flag(key: &str, on: bool) {
+/// 有効/無効フラグ 1 行を ini に書き戻す (ピッカーでのチェック
+/// 変更時。uia_enabled / uia_invoke_enabled / show_console が共用)。
+/// persist_keys と同じく、対象行だけ差し替える (無ければ末尾に足す)
+fn persist_bool_flag(key: &str, on: bool) {
     let path = exe_dir().join("TouchCursorMCP.ini");
     let line = format!("{}={}", key, if on { "1" } else { "0" });
     let prefix = format!("{}=", key);
@@ -421,6 +435,11 @@ struct Shared {
     /// オフ) で、uia_enabled もオンのときだけ効く。ui_invoke は
     /// ピクセル経路を通らず要素を直接叩くため、門番を分けてある
     uia_invoke_enabled: Mutex<bool>,
+    /// コンソール窓 (アクションログの表示先) を表示するか
+    /// (ピッカーのチェックボックスで持ち主が切り替え、ini に
+    /// 保存される)。既定オン。オフでもログ出力自体は止まらず、
+    /// 窓を隠すだけ (起動時は main が読み込んで最初から適用する)
+    show_console: Mutex<bool>,
 }
 
 impl Shared {
@@ -1924,6 +1943,12 @@ fn main() {
     // ini が無ければ load_config が既定を書く (ブリッジ自身の記録)。
     // 初回でもそのまま起動し、鍵は窓でのペアリング承認で登録する
     let loaded = load_config();
+    // コンソール非表示の設定なら、できるだけ早い段階で窓を隠す。
+    // 隠すだけでコンソールは切り離さないので、以降の println! も
+    // 裏でコンソールに残り続ける (再表示すれば履歴ごと読める)
+    if !loaded.show_console {
+        win32::set_console_visible(false);
+    }
     // 前提: TouchCursor から起動されること。単独では意味がないので、
     // 親が TouchCursor.exe でなければ起動しない
     match win32::parent_process() {
@@ -1975,6 +2000,7 @@ fn main() {
         auto_start_scope: Mutex::new(loaded.auto_start_scope),
         uia_enabled: Mutex::new(loaded.uia_enabled),
         uia_invoke_enabled: Mutex::new(loaded.uia_invoke_enabled),
+        show_console: Mutex::new(loaded.show_console),
     });
     {
         let s = Arc::clone(&shared);
@@ -1986,7 +2012,7 @@ fn main() {
 // ---------- 共有ピッカー窓 ----------
 
 mod gui {
-    use super::{auth, begin_pairing_cooldown, log_line, persist_frame_settings, persist_keys, persist_scope_settings, persist_uia_flag, win32, PairStatus, Shared};
+    use super::{auth, begin_pairing_cooldown, log_line, persist_bool_flag, persist_frame_settings, persist_keys, persist_scope_settings, win32, PairStatus, Shared};
     use touchcursor_mcp::frame;
     use touchcursor_mcp::scope;
     use std::ffi::c_void;
@@ -2048,6 +2074,8 @@ mod gui {
     const ID_UIA_ENABLE: i32 = 235;
     /// 「UIA による操作も有効にする」チェックボックス
     const ID_UIA_INVOKE: i32 = 236;
+    /// 「コンソールを表示する」チェックボックス
+    const ID_CONSOLE: i32 = 237;
 
     const WM_DRAWITEM: u32 = 0x002B;
     /// WM_COMMAND の通知コード (wparam 上位ワード)
@@ -2673,6 +2701,7 @@ mod gui {
             ID_AUTO_START,
             ID_UIA_ENABLE,
             ID_UIA_INVOKE,
+            ID_CONSOLE,
             ID_FRAME_LABEL,
             ID_FRAME_CUSTOM,
             ID_WIDTH_LABEL,
@@ -3721,7 +3750,7 @@ mod gui {
                         let s = shared();
                         let on = SendMessageW(GetDlgItem(hwnd, ID_UIA_ENABLE), BM_GETCHECK as u32, 0, 0) == 1;
                         *s.uia_enabled.lock().unwrap() = on;
-                        persist_uia_flag("uia_enabled", on);
+                        persist_bool_flag("uia_enabled", on);
                         log_line(&format!(
                             "UI Automation (read): {}",
                             if on { "enabled" } else { "disabled" }
@@ -3735,10 +3764,26 @@ mod gui {
                         let s = shared();
                         let on = SendMessageW(GetDlgItem(hwnd, ID_UIA_INVOKE), BM_GETCHECK as u32, 0, 0) == 1;
                         *s.uia_invoke_enabled.lock().unwrap() = on;
-                        persist_uia_flag("uia_invoke_enabled", on);
+                        persist_bool_flag("uia_invoke_enabled", on);
                         log_line(&format!(
                             "UI Automation (operate): {}",
                             if on { "enabled" } else { "disabled" }
+                        ));
+                    }
+                    ID_CONSOLE => {
+                        // コンソール窓 (アクションログの表示先) の
+                        // 表示切り替え。窓を隠す/出すだけで、コン
+                        // ソール自体は切り離さない (ログは裏で流れ
+                        // 続ける)。状態はその場で ini に保存し、
+                        // 次回起動時は main が最初から適用する
+                        let s = shared();
+                        let on = SendMessageW(GetDlgItem(hwnd, ID_CONSOLE), BM_GETCHECK as u32, 0, 0) == 1;
+                        *s.show_console.lock().unwrap() = on;
+                        persist_bool_flag("show_console", on);
+                        win32::set_console_visible(on);
+                        log_line(&format!(
+                            "console window: {}",
+                            if on { "shown" } else { "hidden" }
                         ));
                     }
                     ID_PAIR => {
@@ -3850,9 +3895,9 @@ mod gui {
             // 窓サイズは「欲しいクライアント領域」から逆算する。
             // タイトルバーや枠の分を直書きで足すと、環境によっては
             // 高さが足りず最下段のコントロールが切れるため。
-            // クライアントは 400x488 (タブは上部の帯のみ + タブ外の
+            // クライアントは 400x514 (タブは上部の帯のみ + タブ外の
             // 状態行 20 と上下の余白)
-            let mut want = win32::Rect { left: 0, top: 0, right: px(400), bottom: px(488) };
+            let mut want = win32::Rect { left: 0, top: 0, right: px(400), bottom: px(514) };
             AdjustWindowRectEx(&mut want, 0x00CA0000, 0, 0);
             let (win_w, win_h) = (want.right - want.left, want.bottom - want.top);
             // 位置は従来どおり (120, 120)。ただし窓がワークエリアの
@@ -4022,25 +4067,31 @@ mod gui {
             // 叩く操作を許可するかどうか。読み取りがオフの間は
             // チェックが入っていても効かない (門番は両方を見る)
             child(hwnd, "BUTTON", "UIA による操作も有効にする", 0x00000003, 16, 390, 368, 22, ID_UIA_INVOKE); // BS_AUTOCHECKBOX
+            // コンソール窓 (アクションログの表示先) の表示切り替え
+            // (既定オン)。オフにしても窓を隠すだけで、コンソール
+            // は切り離さずログは裏で流れ続け、オンに戻すと履歴
+            // ごと再表示される。変更はその場で ini に保存され、
+            // 起動時は main が読み込んで最初から適用する
+            child(hwnd, "BUTTON", "コンソールを表示する", 0x00000003, 16, 416, 250, 22, ID_CONSOLE); // BS_AUTOCHECKBOX
             // --- 枠 (プレビュー/共有中) の色と太さ。両枠で共通の
             // 設定で、変更はプレビューへ即反映され ini にも残る。
             // 共有中でも変えられるよう、set_sharing_ui の無効化
             // 対象には入れない
-            child(hwnd, "STATIC", "枠の色", 0, 16, 424, 44, 20, ID_FRAME_LABEL);
+            child(hwnd, "STATIC", "枠の色", 0, 16, 450, 44, 20, ID_FRAME_LABEL);
             for i in 0..FRAME_PRESETS.len() {
                 // BS_OWNERDRAW: 中身は draw_swatch が描く
-                child(hwnd, "BUTTON", "", 0x0000000B, 62 + i as i32 * 24, 420, 20, 20, ID_SWATCH_BASE + i as i32);
+                child(hwnd, "BUTTON", "", 0x0000000B, 62 + i as i32 * 24, 446, 20, 20, ID_SWATCH_BASE + i as i32);
             }
-            child(hwnd, "BUTTON", "カスタム", 0, 232, 418, 62, 24, ID_FRAME_CUSTOM);
-            child(hwnd, "STATIC", "太さ", 0, 300, 424, 26, 20, ID_WIDTH_LABEL);
-            let width_edit = child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 328, 420, 40, 22, ID_WIDTH_EDIT); // ES_NUMBER | WS_BORDER
+            child(hwnd, "BUTTON", "カスタム", 0, 232, 444, 62, 24, ID_FRAME_CUSTOM);
+            child(hwnd, "STATIC", "太さ", 0, 300, 450, 26, 20, ID_WIDTH_LABEL);
+            let width_edit = child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 328, 446, 40, 22, ID_WIDTH_EDIT); // ES_NUMBER | WS_BORDER
             let spin = child(
                 hwnd,
                 "msctls_updown32",
                 "",
                 0x0002 | 0x0004 | 0x0020 | 0x0080, // UDS_SETBUDDYINT | ALIGNRIGHT | ARROWKEYS | NOTHOUSANDS
                 328,
-                420,
+                446,
                 16,
                 22,
                 ID_WIDTH_SPIN,
@@ -4061,7 +4112,7 @@ mod gui {
             // 共有の状態も鍵操作のフィードバックもここ1か所に出す。
             // どちらのタブを見ていても常に読めるよう、apply_tab の
             // 表示/非表示の対象にはしない
-            child(hwnd, "STATIC", "待機中", 0, 16, 460, 368, 20, ID_STATUS);
+            child(hwnd, "STATIC", "待機中", 0, 16, 486, 368, 20, ID_STATUS);
             // 初期選択は画面全体。ただし前回範囲の記憶があれば、
             // preselect_last_scope がそちらへ合わせ直す。
             // 両リストとも、対応するモードを選ぶまで隠しておく
@@ -4080,6 +4131,9 @@ mod gui {
             }
             if *shared.uia_invoke_enabled.lock().unwrap() {
                 SendMessageW(GetDlgItem(hwnd, ID_UIA_INVOKE), BM_SETCHECK as u32, 1, 0);
+            }
+            if *shared.show_console.lock().unwrap() {
+                SendMessageW(GetDlgItem(hwnd, ID_CONSOLE), BM_SETCHECK as u32, 1, 0);
             }
             refresh_pair_button(hwnd);
             refresh_key_list(hwnd);
