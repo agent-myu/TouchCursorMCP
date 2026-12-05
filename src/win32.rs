@@ -87,6 +87,8 @@ extern "system" {
     fn BitBlt(dst: isize, x: i32, y: i32, w: i32, h: i32, src: isize, sx: i32, sy: i32, rop: u32) -> i32;
     fn GetDIBits(hdc: isize, bmp: isize, start: u32, lines: u32, bits: *mut c_void, info: *mut BitmapInfo, usage: u32) -> i32;
     fn GetSystemMetrics(index: i32) -> i32;
+    fn EnumDisplayMonitors(hdc: isize, clip: *const Rect, proc_: isize, data: isize) -> i32;
+    fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfoExW) -> i32;
     fn EnumWindows(proc_: isize, param: isize) -> i32;
     fn IsWindowVisible(hwnd: Hwnd) -> i32;
     fn IsIconic(hwnd: Hwnd) -> i32;
@@ -236,6 +238,65 @@ pub fn virtual_screen_rect() -> Rect {
             right: x + GetSystemMetrics(78), // SM_CXVIRTUALSCREEN
             bottom: y + GetSystemMetrics(79), // SM_CYVIRTUALSCREEN
         }
+    }
+}
+
+// ---------- モニタ列挙 ----------
+
+#[derive(Debug, Clone, Copy)]
+pub struct MonitorInfo {
+    /// 1 始まりのモニタ番号 (列挙順)
+    pub index: usize,
+    /// モニタの矩形 (物理ピクセル。DPI 対応済みなので実画面と一致)
+    pub rect: Rect,
+    /// プライマリモニタか
+    pub primary: bool,
+}
+
+#[repr(C)]
+struct MonitorInfoExW {
+    size: u32,
+    monitor: Rect,
+    work: Rect,
+    flags: u32,
+    device: [u16; 32],
+}
+
+static mut MONITORS: Vec<MonitorInfo> = Vec::new();
+
+extern "system" fn monitor_enum_cb(monitor: isize, _hdc: isize, _clip: *mut Rect, _data: isize) -> i32 {
+    unsafe {
+        let mut info = MonitorInfoExW {
+            size: std::mem::size_of::<MonitorInfoExW>() as u32,
+            monitor: Rect::default(),
+            work: Rect::default(),
+            flags: 0,
+            device: [0; 32],
+        };
+        if GetMonitorInfoW(monitor, &mut info) != 0 {
+            // static mut への参照を作らず、生ポインタ経由で触る
+            // (static_mut_refs 警告を増やさないための既存方針)
+            let monitors = std::ptr::addr_of_mut!(MONITORS);
+            let index = (*monitors).len() + 1;
+            (*monitors).push(MonitorInfo {
+                index,
+                rect: info.monitor,
+                primary: info.flags & 1 != 0, // MONITORINFOF_PRIMARY
+            });
+        }
+        1
+    }
+}
+
+/// 接続されているモニタの一覧 (列挙順に 1 から番号を振る)
+pub fn list_monitors() -> Vec<MonitorInfo> {
+    // ウィンドウ列挙と同じく、列挙中はロックする
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap();
+    unsafe {
+        *std::ptr::addr_of_mut!(MONITORS) = Vec::new();
+        EnumDisplayMonitors(0, std::ptr::null(), monitor_enum_cb as *const () as usize as isize, 0);
+        (*std::ptr::addr_of!(MONITORS)).clone()
     }
 }
 

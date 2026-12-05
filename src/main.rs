@@ -161,15 +161,23 @@ struct Shared {
     keys: Mutex<Vec<ed25519_dalek::VerifyingKey>>,
     /// 共有中かどうか (ピッカー窓の開始/停止で切り替える)
     sharing: std::sync::atomic::AtomicBool,
-    /// 共有範囲 ("screen" | "window" | "region")。ピッカー窓で持ち主が選ぶ
+    /// 共有範囲 ("screen" | "window" | "region" | "monitor")。
+    /// ピッカー窓で持ち主が選ぶ
     scope: Mutex<String>,
     /// scope=window のときに共有する窓
     shared_hwnd: Mutex<Option<i64>>,
     /// scope=region のときに共有する固定矩形 (ピッカーで持ち主が選ぶ。
     /// 窓には追随しない)
     shared_region: Mutex<Option<Rect>>,
+    /// scope=monitor のときに共有するモニタの固定矩形 (共有開始時点の
+    /// もの。開始後にディスプレイ構成が変わっても追随しない)
+    shared_monitor: Mutex<Option<Rect>>,
+    /// scope=monitor のモニタ番号 (1 始まり。ログ表示用)
+    shared_monitor_index: Mutex<usize>,
     /// ピッカー窓のリストと hwnd の対応表
     picker_windows: Mutex<Vec<i64>>,
+    /// ピッカー窓のモニタリストと (番号, 矩形) の対応表
+    picker_monitors: Mutex<Vec<(usize, Rect)>>,
     /// 進行中/直近のペアリング (1 件だけ)
     pairing: Mutex<Option<Pairing>>,
     /// 窓から「ペアリングを受け付ける」を押したときの受付期限
@@ -180,6 +188,16 @@ impl Shared {
     fn shared_rect(&self) -> Option<Rect> {
         let hwnd = *self.shared_hwnd.lock().unwrap();
         hwnd.and_then(win32::window_rect)
+    }
+
+    /// 固定矩形で表せる scope (region / monitor) の共有矩形。
+    /// それ以外の scope では None
+    fn fixed_scope_rect(&self) -> Option<Rect> {
+        match self.scope.lock().unwrap().as_str() {
+            "region" => *self.shared_region.lock().unwrap(),
+            "monitor" => *self.shared_monitor.lock().unwrap(),
+            _ => None,
+        }
     }
 }
 
@@ -215,10 +233,10 @@ fn check_point_scope(shared: &Shared, x: i32, y: i32) -> Result<(), String> {
             Some(_) => Err("scope=window: point is outside the shared window".into()),
             None => Err("scope=window: the shared window is gone".into()),
         },
-        "region" => match *shared.shared_region.lock().unwrap() {
+        "region" | "monitor" => match shared.fixed_scope_rect() {
             Some(r) if r.contains(x, y) => Ok(()),
-            Some(_) => Err("scope=region: point is outside the shared region".into()),
-            None => Err("scope=region: no region selected".into()),
+            Some(_) => Err(format!("scope={}: point is outside the shared {}", scope, scope)),
+            None => Err(format!("scope={}: no {} selected", scope, scope)),
         },
         _ => Ok(()),
     }
@@ -264,11 +282,17 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
                     Some(r) => (r, win32::window_title(h).unwrap_or_default()),
                     None => return err_logged(name, "scope=window: the shared window is gone".into()),
                 }
-            } else if scope == "region" {
-                // 矩形モード: 共有範囲はピッカーで選んだ固定矩形そのもの
-                match *shared.shared_region.lock().unwrap() {
-                    Some(r) => (r, "region".to_string()),
-                    None => return err_logged(name, "scope=region: no region selected".into()),
+            } else if scope == "region" || scope == "monitor" {
+                // 矩形/モニタモード: 共有範囲は固定矩形そのもの
+                // (矩形はドラッグ選択、モニタは開始時点のモニタ矩形)
+                match shared.fixed_scope_rect() {
+                    Some(r) => (r, scope.clone()),
+                    None => {
+                        return err_logged(
+                            name,
+                            format!("scope={}: no {} selected", scope, scope),
+                        )
+                    }
                 }
             } else {
                 let (sw, sh) = win32::screen_size();
@@ -294,11 +318,11 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
         }
         "list_windows" => {
             let mut wins = win32::list_windows();
-            if scope == "region" {
-                // 矩形モードは「面積の委譲」: 共有矩形と交差する窓だけを
-                // 返す。矩形と無関係な窓の題名は渡さない (窓モードの
-                // プライバシー方針は維持)
-                match *shared.shared_region.lock().unwrap() {
+            if scope == "region" || scope == "monitor" {
+                // 矩形/モニタモードは「面積の委譲」: 共有矩形と交差する
+                // 窓だけを返す。矩形と無関係な窓の題名は渡さない
+                // (窓モードのプライバシー方針は維持)
+                match shared.fixed_scope_rect() {
                     Some(region) => wins.retain(|w| w.rect.intersect(&region).is_some()),
                     None => wins.clear(),
                 }
@@ -343,19 +367,25 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
                     format!("window is minimized: \"{}\" - restore it before capturing", target.title),
                 );
             }
-            // 矩形モードでは、窓と共有矩形の交差部分だけを撮る (矩形の
-            // 外は決して出さない)。まったく交差しなければ拒否
-            let rect = if scope == "region" {
-                let region = *shared.shared_region.lock().unwrap();
+            // 矩形/モニタモードでは、窓と共有矩形の交差部分だけを撮る
+            // (矩形の外は決して出さない)。まったく交差しなければ拒否
+            let rect = if scope == "region" || scope == "monitor" {
+                let region = shared.fixed_scope_rect();
                 let Some(region) = region else {
-                    return err_logged(name, "scope=region: no region selected".into());
+                    return err_logged(
+                        name,
+                        format!("scope={}: no {} selected", scope, scope),
+                    );
                 };
                 match target.rect.intersect(&region) {
                     Some(r) => r,
                     None => {
                         return err_logged(
                             name,
-                            format!("scope=region: window is outside the shared region: \"{}\"", target.title),
+                            format!(
+                                "scope={}: window is outside the shared {}: \"{}\"",
+                                scope, scope, target.title
+                            ),
                         )
                     }
                 }
@@ -817,7 +847,10 @@ fn main() {
         scope: Mutex::new(initial_scope),
         shared_hwnd: Mutex::new(None),
         shared_region: Mutex::new(None),
+        shared_monitor: Mutex::new(None),
+        shared_monitor_index: Mutex::new(0),
         picker_windows: Mutex::new(Vec::new()),
+        picker_monitors: Mutex::new(Vec::new()),
         pairing: Mutex::new(None),
         pairing_armed_until: Mutex::new(None),
     });
@@ -853,6 +886,7 @@ mod gui {
     const WM_RBUTTONDOWN: u32 = 0x0204;
     const LB_ADDSTRING: usize = 0x0180;
     const LB_GETCURSEL: usize = 0x0188;
+    const LB_SETCURSEL: usize = 0x0186;
     const LB_RESETCONTENT: usize = 0x0184;
     const BM_GETCHECK: usize = 0x00F0;
     const BM_SETCHECK: usize = 0x00F1;
@@ -867,6 +901,8 @@ mod gui {
     const ID_RADIO_REGION: i32 = 208;
     const ID_REGION_SELECT: i32 = 209;
     const ID_REGION_LABEL: i32 = 210;
+    const ID_RADIO_MONITOR: i32 = 211;
+    const ID_MONITOR_LIST: i32 = 212;
     const ID_PAIR_OK: i32 = 301;
     const ID_PAIR_NO: i32 = 302;
 
@@ -1045,8 +1081,37 @@ mod gui {
         *shared().picker_windows.lock().unwrap() = hwnds;
     }
 
+    /// モニタリストを最新の列挙で作り直す。ラベルは
+    /// 「モニタ 1 (1920x1080)（プライマリ）」の形。選択が無ければ
+    /// プライマリを初期選択にする
+    unsafe fn refresh_monitor_list(hwnd: Hwnd) {
+        let list = GetDlgItem(hwnd, ID_MONITOR_LIST);
+        SendMessageW(list, LB_RESETCONTENT as u32, 0, 0);
+        let monitors = win32::list_monitors();
+        let mut entries = Vec::new();
+        let mut primary_sel = 0usize;
+        for (i, m) in monitors.iter().enumerate() {
+            let label = format!(
+                "モニタ {} ({}x{}){}",
+                m.index,
+                m.rect.width(),
+                m.rect.height(),
+                if m.primary { "（プライマリ）" } else { "" }
+            );
+            SendMessageW(list, LB_ADDSTRING as u32, 0, wide(&label).as_ptr() as isize);
+            if m.primary {
+                primary_sel = i;
+            }
+            entries.push((m.index, m.rect));
+        }
+        *shared().picker_monitors.lock().unwrap() = entries;
+        if !monitors.is_empty() {
+            SendMessageW(list, LB_SETCURSEL as u32, primary_sel, 0);
+        }
+    }
+
     unsafe fn set_sharing_ui(hwnd: Hwnd, on: bool) {
-        for id in [ID_RADIO_SCREEN, ID_RADIO_WINDOW, ID_RADIO_REGION, ID_LIST, ID_REGION_SELECT, ID_START] {
+        for id in [ID_RADIO_SCREEN, ID_RADIO_WINDOW, ID_RADIO_REGION, ID_RADIO_MONITOR, ID_LIST, ID_MONITOR_LIST, ID_REGION_SELECT, ID_START] {
             EnableWindow(GetDlgItem(hwnd, id), if on { 0 } else { 1 });
         }
         EnableWindow(GetDlgItem(hwnd, ID_STOP), if on { 1 } else { 0 });
@@ -1077,10 +1142,10 @@ mod gui {
                 Some(h) if !win32::is_iconic(h) => win32::window_rect(h),
                 _ => None,
             }
-        } else if scope_now == "region" {
-            // 矩形モード: 枠は固定矩形そのもの (追随は不要だが、
+        } else if scope_now == "region" || scope_now == "monitor" {
+            // 矩形/モニタモード: 枠は固定矩形そのもの (追随は不要だが、
             // 同じタイマ基盤に載せて表示だけ合わせる)
-            *s.shared_region.lock().unwrap()
+            s.fixed_scope_rect()
         } else {
             let (sw, sh) = win32::screen_size();
             Some(win32::Rect { left: 0, top: 0, right: sw, bottom: sh })
@@ -1514,22 +1579,38 @@ mod gui {
             0x0006 => {
                 // WM_ACTIVATE: 他のアプリを開いて戻ってきたときに一覧を最新にする
                 let active = (w & 0xFFFF) != 0;
+                let not_sharing = !shared().sharing.load(std::sync::atomic::Ordering::Relaxed);
                 let window_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_WINDOW), BM_GETCHECK as u32, 0, 0) == 1;
-                if active && window_mode && !shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
+                let monitor_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_MONITOR), BM_GETCHECK as u32, 0, 0) == 1;
+                if active && not_sharing && window_mode {
                     refresh_window_list(hwnd);
+                }
+                if active && not_sharing && monitor_mode {
+                    refresh_monitor_list(hwnd);
                 }
                 0
             }
             WM_COMMAND => {
                 let id = (w & 0xFFFF) as i32;
                 match id {
-                    ID_RADIO_WINDOW | ID_RADIO_SCREEN | ID_RADIO_REGION => {
+                    ID_RADIO_WINDOW | ID_RADIO_SCREEN | ID_RADIO_REGION | ID_RADIO_MONITOR => {
                         let window_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_WINDOW), BM_GETCHECK as u32, 0, 0) == 1;
                         let region_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_REGION), BM_GETCHECK as u32, 0, 0) == 1;
-                        EnableWindow(GetDlgItem(hwnd, ID_LIST), if window_mode { 1 } else { 0 });
+                        let monitor_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_MONITOR), BM_GETCHECK as u32, 0, 0) == 1;
+                        // 窓リストとモニタリストは同じ場所に重ねてあり、
+                        // モードに合う方だけ見せる
+                        let list = GetDlgItem(hwnd, ID_LIST);
+                        ShowWindow(list, if window_mode { 5 } else { 0 });
+                        EnableWindow(list, if window_mode { 1 } else { 0 });
+                        let mlist = GetDlgItem(hwnd, ID_MONITOR_LIST);
+                        ShowWindow(mlist, if monitor_mode { 5 } else { 0 });
+                        EnableWindow(mlist, if monitor_mode { 1 } else { 0 });
                         EnableWindow(GetDlgItem(hwnd, ID_REGION_SELECT), if region_mode { 1 } else { 0 });
                         if window_mode {
                             refresh_window_list(hwnd);
+                        }
+                        if monitor_mode {
+                            refresh_monitor_list(hwnd);
                         }
                     }
                     ID_REGION_SELECT => {
@@ -1539,6 +1620,7 @@ mod gui {
                         let s = shared();
                         let window_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_WINDOW), BM_GETCHECK as u32, 0, 0) == 1;
                         let region_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_REGION), BM_GETCHECK as u32, 0, 0) == 1;
+                        let monitor_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_MONITOR), BM_GETCHECK as u32, 0, 0) == 1;
                         if window_mode {
                             let sel = SendMessageW(GetDlgItem(hwnd, ID_LIST), LB_GETCURSEL as u32, 0, 0);
                             let picked = if sel >= 0 {
@@ -1563,6 +1645,27 @@ mod gui {
                             }
                             *s.scope.lock().unwrap() = "region".to_string();
                             *s.shared_hwnd.lock().unwrap() = None;
+                        } else if monitor_mode {
+                            let sel = SendMessageW(GetDlgItem(hwnd, ID_MONITOR_LIST), LB_GETCURSEL as u32, 0, 0);
+                            let picked = if sel >= 0 {
+                                s.picker_monitors.lock().unwrap().get(sel as usize).copied()
+                            } else {
+                                None
+                            };
+                            match picked {
+                                Some((idx, rect)) => {
+                                    // モニタ矩形は開始時点で固定する
+                                    // (開始後の構成変更には追随しない)
+                                    *s.shared_monitor.lock().unwrap() = Some(rect);
+                                    *s.shared_monitor_index.lock().unwrap() = idx;
+                                    *s.scope.lock().unwrap() = "monitor".to_string();
+                                    *s.shared_hwnd.lock().unwrap() = None;
+                                }
+                                None => {
+                                    set_status(hwnd, "共有するモニタを選んでください");
+                                    return 0;
+                                }
+                            }
                         } else {
                             *s.scope.lock().unwrap() = "screen".to_string();
                             *s.shared_hwnd.lock().unwrap() = None;
@@ -1570,13 +1673,15 @@ mod gui {
                         s.sharing.store(true, std::sync::atomic::Ordering::SeqCst);
                         set_sharing_ui(hwnd, true);
                         let label = if window_mode {
-                            "共有中： ウィンドウのみ"
+                            "共有中： ウィンドウのみ".to_string()
                         } else if region_mode {
-                            "共有中： 自由（矩形）"
+                            "共有中： 自由（矩形）".to_string()
+                        } else if monitor_mode {
+                            format!("共有中： モニタ {}", *s.shared_monitor_index.lock().unwrap())
                         } else {
-                            "共有中： 画面全体"
+                            "共有中： 画面全体".to_string()
                         };
-                        set_status(hwnd, label);
+                        set_status(hwnd, &label);
                         if window_mode {
                             let title = s
                                 .shared_hwnd
@@ -1588,6 +1693,17 @@ mod gui {
                         } else if region_mode {
                             let r = s.shared_region.lock().unwrap().unwrap();
                             log_line(&format!("sharing started: region ({}, {}) {}x{}", r.left, r.top, r.width(), r.height()));
+                        } else if monitor_mode {
+                            let r = s.shared_monitor.lock().unwrap().unwrap();
+                            let idx = *s.shared_monitor_index.lock().unwrap();
+                            log_line(&format!(
+                                "sharing started: monitor {} ({}, {}) {}x{}",
+                                idx,
+                                r.left,
+                                r.top,
+                                r.width(),
+                                r.height()
+                            ));
                         } else {
                             log_line("sharing started: screen");
                         }
@@ -1727,19 +1843,26 @@ mod gui {
             );
             *FRAME_HWND.lock().unwrap() = fh;
             child(hwnd, "STATIC", "共有する範囲", 0, 16, 12, 200, 20, 0);
-            let r_screen = child(hwnd, "BUTTON", "画面全体", 0x00000009 | 0x00020000, 16, 36, 86, 22, ID_RADIO_SCREEN);
-            let _r_window = child(hwnd, "BUTTON", "ウィンドウのみ", 0x00000009, 108, 36, 118, 22, ID_RADIO_WINDOW);
-            let _r_region = child(hwnd, "BUTTON", "自由（矩形）", 0x00000009, 232, 36, 152, 22, ID_RADIO_REGION);
+            let r_screen = child(hwnd, "BUTTON", "画面全体", 0x00000009 | 0x00020000, 16, 36, 76, 22, ID_RADIO_SCREEN);
+            let _r_window = child(hwnd, "BUTTON", "ウィンドウのみ", 0x00000009, 96, 36, 104, 22, ID_RADIO_WINDOW);
+            let _r_region = child(hwnd, "BUTTON", "自由（矩形）", 0x00000009, 204, 36, 96, 22, ID_RADIO_REGION);
+            let _r_monitor = child(hwnd, "BUTTON", "モニタ", 0x00000009, 304, 36, 80, 22, ID_RADIO_MONITOR);
             let list = child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 66, 368, 150, ID_LIST);
+            // モニタリストは窓リストと同じ場所に重ね、モードで出し分ける
+            let mlist = child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 66, 368, 150, ID_MONITOR_LIST);
             let region_btn = child(hwnd, "BUTTON", "範囲を選ぶ", 0, 16, 226, 130, 28, ID_REGION_SELECT);
             child(hwnd, "STATIC", "範囲: 未選択", 0, 158, 230, 226, 20, ID_REGION_LABEL);
             child(hwnd, "BUTTON", "共有を開始", 0, 16, 264, 130, 30, ID_START);
             let stop = child(hwnd, "BUTTON", "共有を止める", 0, 158, 264, 130, 30, ID_STOP);
             child(hwnd, "STATIC", "待機中", 0, 16, 306, 368, 20, ID_STATUS);
             child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 16, 336, 230, 28, ID_PAIR);
-            // 初期選択は画面全体 (範囲はこの窓で毎回選ぶ)
+            // 初期選択は画面全体 (範囲はこの窓で毎回選ぶ)。
+            // 両リストとも、対応するモードを選ぶまで隠しておく
             SendMessageW(r_screen, BM_SETCHECK as u32, 1, 0);
+            ShowWindow(list, 0);
+            ShowWindow(mlist, 0);
             EnableWindow(list, 0);
+            EnableWindow(mlist, 0);
             EnableWindow(region_btn, 0);
             EnableWindow(stop, 0);
             refresh_pair_button(hwnd);
