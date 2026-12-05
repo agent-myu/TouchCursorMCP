@@ -4,6 +4,8 @@
 mod win32;
 
 use touchcursor_mcp::auth;
+use touchcursor_mcp::batch;
+use touchcursor_mcp::capture;
 use touchcursor_mcp::frame;
 use touchcursor_mcp::ime;
 
@@ -355,6 +357,42 @@ fn one_line(s: &str) -> String {
     s.replace('\r', "\\r").replace('\n', "\\n")
 }
 
+/// screenshot / screenshot_window の部分キャプチャ指定 {x, y, w, h} を、
+/// 基準矩形 (画面上の絶対座標) に対して解決する。{x, y} は基準矩形の
+/// 左上を原点とする相対座標。指定が全く無ければ基準矩形そのまま、
+/// 一部だけの指定は残りを基準矩形全体として補う (計算は lib の
+/// capture::clip_subrect)。基準矩形と重ならない・空になる指定はエラー
+fn sub_rect(args: &serde_json::Value, base: Rect) -> Result<Rect, String> {
+    let get = |k: &str| {
+        args.get(k)
+            .and_then(|v| v.as_i64())
+            .map(|v| v.clamp(i32::MIN as i64, i32::MAX as i64) as i32)
+    };
+    if ["x", "y", "w", "h"].iter().all(|k| args.get(k).is_none()) {
+        return Ok(base);
+    }
+    match capture::clip_subrect(
+        base.left,
+        base.top,
+        base.width(),
+        base.height(),
+        get("x"),
+        get("y"),
+        get("w"),
+        get("h"),
+    ) {
+        Some(r) => Ok(Rect {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        }),
+        None => Err(
+            "capture region {x, y, w, h} is empty or outside the capturable area".into(),
+        ),
+    }
+}
+
 fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_json::Value {
     let get_i = |key: &str| args.get(key).and_then(|v| v.as_i64()).map(|v| v as i32);
     // mouse_up は例外扱い: ブリッジが mouse_down で押したままの
@@ -414,6 +452,13 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
                 let (sw, sh) = win32::screen_size();
                 (Rect { left: 0, top: 0, right: sw, bottom: sh }, "screen".to_string())
             };
+            // 部分キャプチャ {x, y, w, h}: 原点はこのキャプチャ可能
+            // 範囲 (scope) の左上。範囲外は切り取られ、重ならなければ
+            // エラーになる
+            let target_rect = match sub_rect(args, target_rect) {
+                Ok(r) => r,
+                Err(e) => return err_logged(name, e),
+            };
             match win32::capture_rect(target_rect) {
                 Ok((rgb, w, h)) => {
                     let format = args.get("format").and_then(|v| v.as_str()).unwrap_or("jpeg");
@@ -423,7 +468,10 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
                             tool_image(
                                 bytes,
                                 &mime,
-                                serde_json::json!({"width": ow, "height": oh, "screen_width": w, "screen_height": h}),
+                                serde_json::json!({
+                                    "left": target_rect.left, "top": target_rect.top,
+                                    "width": ow, "height": oh, "screen_width": w, "screen_height": h
+                                }),
                             )
                         }
                         Err(e) => err_logged(name, e),
@@ -507,6 +555,21 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
                 }
             } else {
                 target.rect
+            };
+            // 部分キャプチャ {x, y, w, h}: 原点は対象ウィンドウの左上。
+            // まず窓基準で解決し、次にキャプチャ可能矩形 (scope との
+            // 交差) で切り取る。交差しなければエラー
+            let rect = match sub_rect(args, target.rect) {
+                Ok(r) => match r.intersect(&rect) {
+                    Some(r) => r,
+                    None => {
+                        return err_logged(
+                            name,
+                            "capture region {x, y, w, h} is outside the capturable area".into(),
+                        )
+                    }
+                },
+                Err(e) => return err_logged(name, e),
             };
             match win32::capture_rect(rect) {
                 Ok((rgb, w, h)) => {
@@ -757,6 +820,88 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
                 Err(e) => err_logged(name, e),
             }
         }
+        "batch" => {
+            // 入力系ツールだけを 1 回の呼び出しで順に実行する。
+            // 各 op の実行はこの call_tool 自身を再帰で通すので、共有
+            // ゲート・scope チェック・アクションログは単体呼び出しと
+            // 完全に同じ経路になる。認証はこの batch 呼び出し自体が
+            // 署名検証を通して届いている (op ごとの署名はない)
+            let Some(ops) = args.get("ops").and_then(|v| v.as_array()) else {
+                return err_logged(name, "ops is required (an array of {tool, args})".into());
+            };
+            let mut results: Vec<serde_json::Value> = Vec::new();
+            let mut stopped_at: Option<usize> = None;
+            for (i, op) in ops.iter().enumerate() {
+                let op_name = op.get("tool").and_then(|v| v.as_str()).unwrap_or("");
+                if stopped_at.is_some() {
+                    // 停止後の op は実行せず skipped として返す
+                    results.push(serde_json::json!({
+                        "index": i, "tool": op_name, "status": "skipped",
+                    }));
+                    continue;
+                }
+                // op の形と対象ツールは先に判定する。対象外のツールは
+                // その op のエラーとして扱い、そこで停止する
+                let failure: Option<String> = if op_name.is_empty() {
+                    Some("op must be an object with a \"tool\" name".into())
+                } else if !batch::is_batchable(op_name) {
+                    Some(format!("tool is not allowed in batch: {}", op_name))
+                } else {
+                    None
+                };
+                let (status, detail) = match failure {
+                    Some(msg) => {
+                        stopped_at = Some(i);
+                        ("error", msg)
+                    }
+                    None => {
+                        let op_args = op.get("args").cloned().unwrap_or(serde_json::json!({}));
+                        let r = call_tool(shared, op_name, &op_args);
+                        let text = r
+                            .get("content")
+                            .and_then(|c| c.get(0))
+                            .and_then(|c| c.get("text"))
+                            .and_then(|t| t.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        if r.get("isError").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            stopped_at = Some(i);
+                            ("error", text)
+                        } else {
+                            ("ok", text)
+                        }
+                    }
+                };
+                results.push(serde_json::json!({
+                    "index": i, "tool": op_name, "status": status, "detail": detail,
+                }));
+            }
+            let ok_count = results
+                .iter()
+                .filter(|r| r.get("status").and_then(|v| v.as_str()) == Some("ok"))
+                .count();
+            let payload = serde_json::json!({
+                "results": results,
+                "completed": ok_count,
+                "stopped_at": stopped_at,
+            });
+            match stopped_at {
+                None => {
+                    log_line(&format!("batch: {} ops, all ok", ops.len()));
+                    tool_text(payload.to_string())
+                }
+                Some(i) => {
+                    log_line(&format!(
+                        "batch: stopped at op {} ({} of {} ok)",
+                        i,
+                        ok_count,
+                        ops.len()
+                    ));
+                    // 全体の成否も isError で返す (明細は payload の JSON)
+                    tool_error(payload.to_string())
+                }
+            }
+        }
         _ => err_logged(name, format!("unknown tool: {}", name)),
     }
 }
@@ -767,12 +912,12 @@ fn tools_list() -> serde_json::Value {
     };
     serde_json::json!({
         "tools": [
-            {"name": "screenshot", "description": "Capture the whole screen (scaled). Returns an image.",
-             "inputSchema": s(serde_json::json!({"max_width": {"type": "integer"}, "format": {"type": "string", "enum": ["jpeg", "png"]}}), serde_json::json!([]))},
+            {"name": "screenshot", "description": "Capture the whole screen (scaled). Returns an image. Optional {x, y, w, h} captures only that sub-rectangle, relative to the top-left of the captured area (the sharing scope), clipped to it; the metadata reports the absolute left/top and size actually captured.",
+             "inputSchema": s(serde_json::json!({"max_width": {"type": "integer"}, "format": {"type": "string", "enum": ["jpeg", "png"]}, "x": {"type": "integer"}, "y": {"type": "integer"}, "w": {"type": "integer"}, "h": {"type": "integer"}}), serde_json::json!([]))},
             {"name": "list_windows", "description": "List visible top-level windows with titles and rectangles.",
              "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},
-            {"name": "screenshot_window", "description": "Capture one window by hwnd or title_contains. Returns an image.",
-             "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "max_width": {"type": "integer"}, "format": {"type": "string", "enum": ["jpeg", "png"]}}), serde_json::json!([]))},
+            {"name": "screenshot_window", "description": "Capture one window by hwnd or title_contains. Returns an image. Optional {x, y, w, h} captures only that sub-rectangle, relative to the window's top-left, clipped to the capturable area; the metadata reports the absolute left/top and size actually captured.",
+             "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "max_width": {"type": "integer"}, "format": {"type": "string", "enum": ["jpeg", "png"]}, "x": {"type": "integer"}, "y": {"type": "integer"}, "w": {"type": "integer"}, "h": {"type": "integer"}}), serde_json::json!([]))},
             {"name": "click", "description": "Click at screen coordinates.",
              "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}, "double": {"type": "boolean"}}), serde_json::json!(["x", "y"]))},
             {"name": "mouse_move", "description": "Move the cursor to screen coordinates.",
@@ -792,7 +937,9 @@ fn tools_list() -> serde_json::Value {
             {"name": "key", "description": "Press a key or combo like \"ctrl+l\", \"enter\", \"alt+tab\".",
              "inputSchema": s(serde_json::json!({"keys": {"type": "string"}}), serde_json::json!(["keys"]))},
             {"name": "ime_status", "description": "Read the foreground window's IME state: open/closed and the conversion mode (hiragana / katakana / alphanumeric), decoded from the raw IME_CMODE flags. Read-only; never changes the IME state. Returns mode \"unavailable\" with a note when the state cannot be read (e.g. the foreground window has no IME window).",
-             "inputSchema": s(serde_json::json!({}), serde_json::json!([]))}
+             "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},
+            {"name": "batch", "description": "Run several input tools in order as one call: {\"ops\": [{\"tool\": \"click\", \"args\": {...}}, ...]}. Only input tools are allowed (click, mouse_move, scroll, drag, mouse_down, mouse_up, key, type_text, activate_window). Each op goes through the normal dispatch (sharing gate, scope checks, action log). Stops at the first error; the result lists every op as ok / error / skipped.",
+             "inputSchema": s(serde_json::json!({"ops": {"type": "array", "items": {"type": "object", "properties": {"tool": {"type": "string"}, "args": {"type": "object"}}, "required": ["tool"]}}}), serde_json::json!(["ops"]))}
         ]
     })
 }
