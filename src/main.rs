@@ -2073,6 +2073,19 @@ mod gui {
     const TCM_GETCURSEL: usize = 0x130B;
     const TCM_INSERTITEMW: usize = 0x133E;
 
+    // ---------- テーマまわり (TC の設定ウィンドウと同じ方式) ----------
+    const WM_ERASEBKGND: u32 = 0x0014;
+    const WM_SETTINGCHANGE: u32 = 0x001A;
+    const WM_CTLCOLORLISTBOX: u32 = 0x0134;
+    const WM_CTLCOLOREDIT: u32 = 0x0133;
+    const WM_CTLCOLORBTN: u32 = 0x0135;
+    const WM_CTLCOLORSTATIC: u32 = 0x0138;
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+    const COLOR_WINDOW: i32 = 5;
+    const COLOR_WINDOWTEXT: i32 = 8;
+    const KEY_READ: u32 = 0x0002_0019;
+    const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
+
     #[repr(C)]
     struct WndClassW {
         style: u32,
@@ -2219,11 +2232,31 @@ mod gui {
         fn AdjustWindowRectEx(rect: *mut win32::Rect, style: u32, menu: i32, ex_style: u32) -> i32;
         fn GetModuleHandleW(name: *const u16) -> isize;
         fn CreateFontW(h: i32, w: i32, esc: i32, ori: i32, weight: i32, italic: u32, underline: u32, strike: u32, charset: u32, out: u32, clip: u32, quality: u32, pitch: u32, face: *const u16) -> isize;
+        fn GetSysColor(index: i32) -> u32;
+        fn SetBkColor(hdc: isize, color: u32) -> u32;
+        fn EnumChildWindows(hwnd: Hwnd, proc_: usize, lparam: isize) -> i32;
     }
 
     #[link(name = "comctl32")]
     extern "system" {
         fn InitCommonControlsEx(init: *const InitCommonControlsExT) -> i32;
+    }
+
+    #[link(name = "uxtheme")]
+    extern "system" {
+        fn SetWindowTheme(hwnd: Hwnd, sub_app: *const u16, sub_id: *const u16) -> i32;
+    }
+
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(hwnd: Hwnd, attr: u32, value: *const c_void, size: u32) -> i32;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegOpenKeyExW(key: isize, sub: *const u16, opt: u32, sam: u32, result: *mut isize) -> i32;
+        fn RegQueryValueExW(key: isize, name: *const u16, res: *mut u32, typ: *mut u32, data: *mut u8, len: *mut u32) -> i32;
+        fn RegCloseKey(key: isize) -> i32;
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -2247,6 +2280,12 @@ mod gui {
     static FRAME_COLOR_APPLIED: Mutex<Option<u32>> = Mutex::new(None);
     /// 色選択ダイアログのカスタム色パレット (ChooseColorW に渡す)
     static CUST_COLORS: Mutex<[u32; 16]> = Mutex::new([0; 16]);
+    /// テーマの背景ブラシと (背景色, 文字色)。picker_apply_theme が
+    /// 現在の OS テーマに合わせて差し替え、WM_ERASEBKGND と
+    /// WM_CTLCOLOR* がここを参照する (TC の SettingsUi の
+    /// bg_brush / bg_color / text_color に相当)
+    static THEME_BRUSH: Mutex<isize> = Mutex::new(0);
+    static THEME_COLORS: Mutex<(u32, u32)> = Mutex::new((0, 0));
     static DIALOG_HWND: Mutex<Hwnd> = Mutex::new(0);
     /// ダイアログが表示しているペアリングの id (別の要求に化けたら閉じる)
     static DIALOG_PAIRING_ID: Mutex<String> = Mutex::new(String::new());
@@ -2301,6 +2340,82 @@ mod gui {
             SendMessageW(hwnd, WM_SETFONT, *FONT.lock().unwrap() as usize, 1);
         }
         hwnd
+    }
+
+    /// Windows のアプリテーマがダークかどうか
+    /// (HKCU\...\Themes\Personalize の AppsUseLightTheme、0 = ダーク)。
+    /// 読めなければライト扱い。TC の設定ウィンドウと同じ読み方で、
+    /// 両窓のテーマ判定が食い違わないようにする
+    fn system_dark_mode() -> bool {
+        unsafe {
+            let mut key: isize = 0;
+            let sub = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+            if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_READ, &mut key) != 0 {
+                return false;
+            }
+            let name = wide("AppsUseLightTheme");
+            let mut typ: u32 = 0;
+            let mut data: u32 = 1;
+            let mut len: u32 = 4;
+            let rc = RegQueryValueExW(key, name.as_ptr(), std::ptr::null_mut(), &mut typ, &mut data as *mut u32 as *mut u8, &mut len);
+            RegCloseKey(key);
+            rc == 0 && data == 0
+        }
+    }
+
+    /// テーマ色 (COLORREF)。背景はラベル・窓地・入力欄で共用する
+    /// 単一色にし、コントロール種別ごとの色帯が出ないようにする
+    /// のが要 (TC の設定ウィンドウと同じ)
+    fn theme_colors(dark: bool) -> (u32, u32) {
+        if dark {
+            (0x0020_2020, 0x00FF_FFFF) // 背景 #202020 / 文字 白
+        } else {
+            unsafe { (GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT)) }
+        }
+    }
+
+    /// タイトルバーを OS テーマに合わせる (古い Windows では
+    /// 失敗するが無視)
+    fn set_dark_titlebar(hwnd: Hwnd, dark: bool) {
+        let v: i32 = if dark { 1 } else { 0 };
+        unsafe {
+            DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &v as *const i32 as *const c_void, 4);
+        }
+    }
+
+    /// EnumChildWindows のコールバック: 子コントロールを Vec に集める
+    unsafe extern "system" fn theme_collect_child(hwnd: Hwnd, lparam: isize) -> i32 {
+        let v = &mut *(lparam as *mut Vec<Hwnd>);
+        v.push(hwnd);
+        1
+    }
+
+    /// ピッカー全体へ現在のテーマを適用する (生成直後と OS の
+    /// テーマ変更時)。背景ブラシ・タイトルバー・各コントロールの
+    /// テーマをまとめて差し替える、TC の settings_apply_theme と
+    /// 同じ手順。TC はコントロールの HWND 一覧を保持しているが、
+    /// ピッカーは ID で引く作りなので、対象は子窓の列挙で集める
+    unsafe fn picker_apply_theme(hwnd: Hwnd) {
+        let dark = system_dark_mode();
+        let (bg, text) = theme_colors(dark);
+        set_dark_titlebar(hwnd, dark);
+        let new_brush = CreateSolidBrush(bg);
+        {
+            let mut b = THEME_BRUSH.lock().unwrap();
+            if *b != 0 {
+                DeleteObject(*b);
+            }
+            *b = new_brush;
+        }
+        *THEME_COLORS.lock().unwrap() = (bg, text);
+        let theme_name = if dark { wide("DarkMode_Explorer") } else { wide("") };
+        let mut all: Vec<Hwnd> = Vec::new();
+        EnumChildWindows(hwnd, theme_collect_child as *const () as usize, &mut all as *mut Vec<Hwnd> as isize);
+        for h in all {
+            SetWindowTheme(h, theme_name.as_ptr(), std::ptr::null());
+            InvalidateRect(h, std::ptr::null(), 1);
+        }
+        InvalidateRect(hwnd, std::ptr::null(), 1);
     }
 
     unsafe fn set_status(hwnd: Hwnd, text: &str) {
@@ -3314,6 +3429,46 @@ mod gui {
 
     unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
         match msg {
+            WM_ERASEBKGND => {
+                // 窓の地はテーマ背景の単一色で塗る (クラスブラシは
+                // 持たない作り。TC の設定ウィンドウと同じ)
+                let brush = *THEME_BRUSH.lock().unwrap();
+                if brush != 0 {
+                    let mut rc = win32::Rect::default();
+                    GetClientRect(hwnd, &mut rc);
+                    FillRect(w as isize, &rc, brush);
+                    1
+                } else {
+                    DefWindowProcW(hwnd, msg, w, l)
+                }
+            }
+            WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+                // ラベル類の背景はすべて窓の地と同じ色・ブラシで
+                // 答え、コントロール種別ごとの色帯が出ないように
+                // する (TC の設定ウィンドウと同じ。リストボックス
+                // 用の CTLCOLORLISTBOX は、ピッカーが一覧を持つ
+                // ための同方式の拡張)
+                let (bg, text) = *THEME_COLORS.lock().unwrap();
+                SetTextColor(w as isize, text);
+                SetBkColor(w as isize, bg);
+                *THEME_BRUSH.lock().unwrap()
+            }
+            WM_SETTINGCHANGE => {
+                // OS のテーマ変更に再起動なしで追随する
+                if l != 0 {
+                    let mut s = Vec::new();
+                    let mut p = l as *const u16;
+                    while *p != 0 && s.len() < 64 {
+                        s.push(*p);
+                        p = p.add(1);
+                    }
+                    if String::from_utf16_lossy(&s) == "ImmersiveColorSet" {
+                        picker_apply_theme(hwnd);
+                        return 0;
+                    }
+                }
+                DefWindowProcW(hwnd, msg, w, l)
+            }
             WM_APP_PAIRING => {
                 show_pair_dialog(hwnd);
                 0
@@ -3659,7 +3814,7 @@ mod gui {
                 instance: GetModuleHandleW(std::ptr::null()),
                 icon: 0,
                 cursor: 0,
-                background: 16, // COLOR_BTNFACE + 1
+                background: 0, // クラスブラシは持たない (地は WM_ERASEBKGND でテーマ色を塗る)
                 menu_name: std::ptr::null(),
                 class_name: class_name.as_ptr(),
             };
@@ -3695,8 +3850,8 @@ mod gui {
             // 窓サイズは「欲しいクライアント領域」から逆算する。
             // タイトルバーや枠の分を直書きで足すと、環境によっては
             // 高さが足りず最下段のコントロールが切れるため。
-            // クライアントは 400x488 (タブ 384x420 + タブ外の状態行
-            // 20 と上下の余白)
+            // クライアントは 400x488 (タブは上部の帯のみ + タブ外の
+            // 状態行 20 と上下の余白)
             let mut want = win32::Rect { left: 0, top: 0, right: px(400), bottom: px(488) };
             AdjustWindowRectEx(&mut want, 0x00C80000, 0, 0);
             let (win_w, win_h) = (want.right - want.left, want.bottom - want.top);
@@ -3809,12 +3964,18 @@ mod gui {
             // 上部のタブで「共有」と「ペアリング・鍵」を切り替える
             // (鍵まわりを同じ窓に積んだら縦に収まらなくなったため)。
             // コントロールは全部この窓の子で、タブ切替時は apply_tab が
-            // グループごとに表示/非表示する
+            // グループごとに表示/非表示する。
+            // タブは TC の設定ウィンドウと同じくツマミの帯だけを
+            // 本物のタブコントロールにし、中身は窓の地の上に直接
+            // 置く (タブのページ色とラベル色がずれて帯になるのを
+            // 避け、背景を窓の単一色で統一するため)。以前はページ
+            // 全面ぶんの高さ (420) があり、その下辺の枠線が枠設定
+            // の行 (y 418〜442) を横切って表示が崩れていた
             InitCommonControlsEx(&InitCommonControlsExT {
                 size: std::mem::size_of::<InitCommonControlsExT>() as u32,
                 icc: 0x00000008 | 0x00000010, // ICC_TAB_CLASSES | ICC_UPDOWN_CLASS
             });
-            let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 420, ID_TAB);
+            let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 34, ID_TAB);
             for (i, label) in ["共有", "ペアリング・鍵"].iter().enumerate() {
                 let mut text = wide(label);
                 let item = TcItemW {
@@ -3921,6 +4082,7 @@ mod gui {
             refresh_key_list(hwnd);
             apply_tab(hwnd); // 初期タブは「共有」: 鍵グループを隠す
             preselect_last_scope(hwnd); // 前回範囲を初期選択にする
+            picker_apply_theme(hwnd); // OS テーマを地・タイトルバー・全コントロールへ
             SetTimer(hwnd, 1, 1000, 0);
             SetTimer(hwnd, 2, 250, 0); // 赤枠とプレビュー枠の追随用
             ShowWindow(hwnd, 5);
