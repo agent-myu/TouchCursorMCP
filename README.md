@@ -11,6 +11,13 @@ the cursor and shows the state in its tray.
 
 See [SPEC.md](SPEC.md) for the design.
 
+## Agent skill
+
+The `skill/` folder holds the Muse skill (SKILL.md plus the signed
+client script) for operating a PC through this bridge. It is the master
+copy; the operator's installed copy under `~/workspace/custom-skills/`
+is refreshed from here.
+
 ## Quick start
 
 1. Run `TouchCursorMCP.exe` from TouchCursor. It writes a default

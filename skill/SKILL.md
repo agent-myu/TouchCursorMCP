@@ -1,0 +1,125 @@
+# Operate the user's Windows PC via TouchCursorMCP
+
+Use this when the user asks myu to look at or operate their Windows PC
+(the Surface Go 3) through the TouchCursorMCP bridge
+(repo: agent-myu/TouchCursorMCP; design notes in
+`~/workspace/goals/touch-cursor-rust-touch-app/files/TouchCursor-MCP構想.md`).
+
+## Preconditions
+
+- TouchCursorMCP.exe is running on the PC, with myu's public key in its
+  `authorized_keys` (my key: seed at `~/.ssh/mcp_ed25519_seed`,
+  public `01ptbTtuQb2B4JxpcTqAytFbGoAgYKaPzqcQdUDMzgE=`).
+  If the key is not registered yet, run the client's `pair` command:
+  the bridge shows a 6-digit code on the PC, the user compares it with
+  the code the client prints and clicks 許可 — no ini editing needed.
+- The bridge URL is reachable from this VM. Default is localhost, which
+  only works for tests on the PC itself. Real use needs the PC's
+  Tailscale/LAN address in `TCMCP_URL` — check `health` first and say
+  plainly when the bridge is unreachable instead of guessing.
+- While connected, TouchCursor shows "MCP中" and the user can take back
+  control at any moment from its tray ("MCPを終了"). The local user
+  always wins; never treat that as an error to retry around.
+
+## Pairing from this VM: read the code from a log file
+
+In this environment, a command's output reaches myu only when the
+process exits — so running `pair` in the foreground hides the 6-digit
+code until the pairing is already over. The PC dialog expires after
+120 s, and an expiry (or a denial) starts a 60 s cooldown before the
+next `pair_request` is accepted. One pairing was lost to exactly this
+on 2026-12-05.
+
+Procedure: start `pair` in the background with unbuffered output
+redirected to a log file, read the code from the log within seconds,
+and show it to the user immediately so they can compare it with the
+PC dialog and click 許可 in time:
+
+```text
+~/workspace/.venv-mcp/bin/python -u .../mcp_call.py pair '{"name":"myu"}' > /tmp/pair.log 2>&1   # background
+sleep 4; cat /tmp/pair.log   # → "pairing code: NNNNNN"
+```
+
+## Client
+
+Run with the venv python (PyNaCl is required for Ed25519 signing):
+
+```text
+~/workspace/.venv-mcp/bin/python ~/workspace/custom-skills/touchcursor-mcp/scripts/mcp_call.py [--url URL] <tool> [json-args]
+```
+
+Tools: `health` (no auth), `pair` (first-time key registration),
+`list_windows`, `screenshot`,
+`screenshot_window {"title_contains": "..."}` or `{"hwnd": N}`,
+`click {"x":..,"y":..,"button":"left|right|middle","double":false}`,
+`mouse_move`, `scroll {"x":..,"y":..,"notches":-3}`,
+`mouse_down {"x":..,"y":..,"button":"left|right|middle"}` /
+`mouse_up {"x":..,"y":..,"button":"left|right|middle"}` (press/release
+split for custom drags),
+`drag {"from_x":..,"from_y":..,"to_x":..,"to_y":..,"button":"left"}`
+(window moves, text selection, drag & drop; both ends must be inside
+the sharing scope),
+`activate_window {"title_contains": "..."}` or `{"hwnd": N}` (bring a
+window to the front, restoring it first if minimized; scope rules
+match screenshot_window),
+`type_text {"text":"..."}`, `key {"keys":"ctrl+l"}`.
+
+Screenshots are saved under `~/workspace/touchcursor-mcp-shots/` and the
+script prints the path — read that file to actually see the screen.
+
+In window-scope sharing, `list_windows` returns only the shared window
+(other windows' titles are not exposed to the operator),
+`screenshot_window` on any other window is refused, and capturing a
+minimized window returns an error instead of a black image.
+
+## Working loop
+
+Note on `type_text`: injected Unicode text can be re-interpreted by
+the receiving app's IME. Verified on 2026-12-05: in the new Windows
+Notepad with MS-IME in hiragana mode, katakana sent via `type_text`
+became an IME composition and landed as hiragana (the original
+katakana stayed as conversion candidate #1); with the IME in direct
+(英字) mode the same text landed unchanged, and in a console window
+(PowerShell) it always lands unchanged. If typed text comes out
+converted, check the target's IME mode first instead of resending.
+
+The IME behaviour is app-dependent (all verified 2026-12-05):
+- **Chrome**: the IMM layer is honoured. `ime_status` tracks the
+  user's toggle (open flips, conversion mode follows), and the
+  bridge's close-while-typing makes katakana land clean even with
+  the IME on, restoring the IME afterwards.
+- **New Notepad**: the IMM layer is ignored. `ime_status` does NOT
+  track the real TSF-side state (it read open/hiragana while the app
+  was in direct mode and typed katakana landed clean), and closing
+  the IME via IMM does not stop conversion. The only reliable check
+  there is behavioral: type one character and look at what landed.
+- **Consoles (PowerShell)**: text always lands unchanged.
+
+The reliable way to control the IME state is the toggle key itself:
+`key: "kanji"` (bridge v0.4.4+) sends the hankaku/zenkaku key through
+the real input path and flips the TSF-side state even in the new
+Notepad — verified both ways (tray indicator A <-> あ, and typing
+composing or not accordingly). Caveat: while an IME composition is
+active, the toggle key is consumed by the IME and does not flip the
+state — cancel (Escape) or commit the composition first.
+
+Captures are screen-region captures: you receive exactly what is
+visible inside the red frame on the PC, including any window that
+overlaps the target. A window covered by another window is never
+captured through the cover.
+
+1. `list_windows` first; prefer `screenshot_window` over full screens.
+2. Act in small steps (one click / one key / one type), then take a
+   fresh screenshot to verify the result before continuing.
+3. Coordinates are screen pixels of the original capture. If the image
+   was scaled (check the metadata text), scale coordinates back up.
+
+## Safety
+
+- Operate the PC only when the user asks. No background use.
+- Never type passwords, one-time codes, or payment details, and stop
+  and report if a UAC prompt, payment screen, or anything unexpected
+  appears (the secure desktop cannot be captured or driven anyway).
+- The bridge enforces the sharing scope from its ini (`scope=window`
+  restricts captures and clicks to one shared window). Respect refusals;
+  widening the scope is the user's change to make on the PC.
