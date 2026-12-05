@@ -66,7 +66,9 @@ addresses are reached from proxy-only environments.
 
 Tools: `health` (no auth), `pair` (first-time key registration),
 `list_windows`, `screenshot`,
-`screenshot_window {"title_contains": "..."}` or `{"hwnd": N}`,
+`screenshot_window {"title_contains": "..."}` or `{"hwnd": N}`
+(both captures accept an optional sub-rectangle — see below),
+`batch {"ops": [{"tool": "click", "args": {...}}, ...]}` (see below),
 `click {"x":..,"y":..,"button":"left|right|middle","double":false}`,
 `mouse_move`, `scroll {"x":..,"y":..,"notches":-3}`,
 `mouse_down {"x":..,"y":..,"button":"left|right|middle"}` /
@@ -82,6 +84,40 @@ match screenshot_window),
 
 Screenshots are saved under `~/workspace/touchcursor-mcp-shots/` and the
 script prints the path — read that file to actually see the screen.
+
+Partial captures: `screenshot` and `screenshot_window` accept optional
+`{"x": .., "y": .., "w": .., "h": ..}` (each element optional; omitted
+parts default to the full area). For `screenshot_window` the origin is
+the target window's top-left; for `screenshot` it is the top-left of
+the captured area (the sharing scope). The rectangle is clipped to
+what can actually be captured (the window, intersected with the
+sharing scope) and an error is returned if it does not overlap at all.
+This is the cheap way to re-read a small area (a dialog, a board, a
+counter) instead of re-shipping the whole window — worthwhile on slow
+links. Reading the response metadata: `left` / `top` are the absolute
+screen coordinates of the captured rectangle's top-left, `width` /
+`height` are the returned image's size (after any `max_width`
+scaling), and `screen_width` / `screen_height` (screenshot) or
+`window_width` / `window_height` (screenshot_window) are the captured
+size before scaling. To turn a point (px, py) in the returned image
+back into screen coordinates for a click:
+`x = left + px * screen_width / width`, `y = top + py * screen_height / height`
+(use window_width / window_height for screenshot_window).
+
+Batch: `batch {"ops": [{"tool": "click", "args": {"x": .., "y": ..}}, ...]}`
+runs input tools in order as a single signed call — one round trip
+instead of one per action. Only `click`, `mouse_move`, `scroll`,
+`drag`, `mouse_down`, `mouse_up`, `key`, `type_text` and
+`activate_window` may appear as ops; anything else makes that op an
+error. Ops run through the normal dispatch (sharing gate, scope
+checks, action log). The first failing op stops the batch: the result
+is `{"results": [{"index", "tool", "status": "ok"|"error"|"skipped",
+"detail"}], "completed": N, "stopped_at": I|null}`, unexecuted ops are
+reported as `skipped`, and the call itself is an error if it stopped
+early. Use it for bursts of actions that do not depend on fresh
+screenshots (e.g. a planned sequence of clicks); keep verifying with a
+capture after the batch, since a mid-batch failure leaves the rest
+unexecuted.
 
 In window-scope sharing, `list_windows` returns only the shared window
 (other windows' titles are not exposed to the operator),

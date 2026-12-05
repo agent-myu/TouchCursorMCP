@@ -18,8 +18,7 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
 - 窓はタブ構成：「共有」タブ（範囲の選択、共有を開始／止める）と
   「ペアリング・鍵」タブ（ペアリング受付、登録済み鍵の一覧と
   削除）。状態表示（共有中かどうか、鍵削除などの操作フィード
-  バック）はタブの外、窓の下部に固定し、どちらのタブでも常に見える
-- 範囲は共有の設定ウィンドウで毎回選ぶ（初期選択は画面全体。ini に scope は無い）
+  バック）はタブの外、窓の下部に固定し、どちらのタブでも常に見える- 範囲は共有の設定ウィンドウで毎回選ぶ（初期選択は画面全体。ini に scope は無い）
 
 ## 起動の流れ
 - ini (TouchCursorMCP.ini) はブリッジ自身の記録で、無ければ既定を
@@ -97,8 +96,15 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
 - 状態確認は `pair_status`（pairing_id を渡す）：
   pending / approved / denied / expired
 
-## ツール (13 個)
-- screenshot … 全画面。max_width で縮小、形式は jpeg/png
+## ツール (14 個)
+- screenshot … 全画面。max_width で縮小、形式は jpeg/png。
+  部分キャプチャ {x, y, w, h} (任意) を付けると、キャプチャ可能
+  範囲 (scope) の左上を原点とする相対矩形だけを撮る。指定は
+  キャプチャ可能範囲との交差にクリップされ、全く重ならなければ
+  エラー。一部だけの指定は、残りを範囲全体として補う。
+  応答メタデータには実際に取得した矩形の絶対原点 (left / top) と
+  大きさ (width / height は返却画像の寸法、screen_width /
+  screen_height は縮小前の取得寸法) が入る
 - list_windows … 見えているトップレベルウィンドウの題名と矩形。
   最小化されている窓には minimized フラグが付く。窓モードでは
   共有窓だけを返し、矩形モードとモニタモードでは共有矩形と
@@ -110,6 +116,12 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   画像ではなくエラーを返す。
   矩形モードとモニタモードでは窓と共有矩形の交差部分だけを
   撮って返す （交差しなければエラー）
+  部分キャプチャ {x, y, w, h} (任意) を付けると、対象ウィンドウの
+  左上を原点とする相対矩形だけを撮る。指定はまず窓の矩形で、
+  次にキャプチャ可能範囲 (scope との交差) でクリップされ、
+  重ならなければエラー。応答メタデータの left / top /
+  window_width / window_height は、実際に取得した矩形の絶対原点と
+  大きさになる
 - click / mouse_move / scroll … スクリーン座標で注入
 - mouse_down / mouse_up … ボタンの押下だけ／離すだけを分けて送る
   (押したままの移動と組み合わせて使う)。mouse_down で押した
@@ -165,6 +177,20 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   `{"open": null, "mode": "unavailable", "note": "..."}`
   のように状態として返す。他のツールと同様、共有を開始して
   いない間は拒否される
+- batch … {"ops": [{"tool": "click", "args": {...}}, ...]} で、
+  入力系ツールだけを 1 回の呼び出しで順に実行する。対象は
+  click / mouse_move / scroll / drag / mouse_down / mouse_up /
+  key / type_text / activate_window の 9 つで、それ以外
+  (キャプチャ系・list_windows・ime_status・batch 自身を含む) が
+  op に含まれていたら、その op をエラーとして扱う。各 op の実行
+  は通常のディスパッチ (call_tool) をそのまま通るので、共有
+  ゲート・scope チェック・アクションログは単体呼び出しと完全に
+  同じ (認証は batch 呼び出し自体の署名で担保され、op ごとの
+  署名はない)。エラーが出たらそこで停止し、残りの op は実行
+  せず "skipped" として返す。応答は
+  {"results": [{"index", "tool", "status": "ok"|"error"|"skipped",
+  "detail"}], "completed": 成功数, "stopped_at": 停止位置か null}
+  の JSON で、途中で止まった場合はツール全体も isError になる
 - 入力注入 (SendInput) は、実際に挿入されたイベント数を確認
   する。部分挿入なら残りを bounded にリトライ (最大 3 回、
   5ms 間隔) し、それでも全部入らなければツールはエラーになる
@@ -255,7 +281,9 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   (送ったキー表記そのまま)、type_text (内容を全文。監査のため
   一旦全部出すのが持ち主の決定。対象窓の IME 状態を
   `(ime: open/hiragana)` の形で併記する)、ime_status
-  (読み取った IME 状態)
+  (読み取った IME 状態)。batch の op は単体呼び出しと同じ行が
+  そのまま出て、batch 自体は最後にサマリ行 (`batch: N ops, all ok`
+  / `batch: stopped at op I (M of N ok)`) を 1 行出す
 - イベントも出す：ペアリングの要求 (接続元 IP と鍵の
   フィンガープリントつき) /許可/拒否/期限切れ、クールダウンの
   開始とその間の要求の拒否、登録鍵の削除、共有の
