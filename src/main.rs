@@ -4,6 +4,7 @@
 mod win32;
 
 use touchcursor_mcp::auth;
+use touchcursor_mcp::ime;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -629,15 +630,56 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
             let Some(text) = args.get("text").and_then(|v| v.as_str()) else {
                 return err_logged(name, "text is required".into());
             };
+            // 対象窓の IME 状態を先に読み、成功時のログに併記する
+            // (読み取りのみ。v0.4.2 の一時クローズの挙動は変えない)
+            let st = win32::ime_status();
+            let ime_label = ime::describe(st.open, st.conversion_mode);
             // IME の一時クローズにまつわる注意はアクションログへ出す
             match win32::type_text(text, &|msg| log_line(msg)) {
                 Ok(()) => {
                     // 内容は全文出す (持ち主の決定: 監査のため一旦全部出す)
-                    log_line(&format!("type_text: \"{}\"", one_line(text)));
+                    log_line(&format!(
+                        "type_text: \"{}\" (ime: {})",
+                        one_line(text),
+                        ime_label
+                    ));
                     tool_text("typed".into())
                 }
                 Err(e) => err_logged(name, e),
             }
+        }
+        "ime_status" => {
+            // 読み取り専用: 対象窓の IME の状態 (開閉と変換モード)
+            // を返すだけで、状態は一切変更しない。読めない場合
+            // (IME 窓が無いコンソール窓など) はエラーにせず、
+            // mode: "unavailable" と note で状態として返す
+            let st = win32::ime_status();
+            let value = match st.conversion_mode {
+                Some(cm) => {
+                    let d = ime::decode_conversion_mode(cm);
+                    serde_json::json!({
+                        "open": st.open,
+                        "conversion_mode": cm,
+                        "native": d.native,
+                        "katakana": d.katakana,
+                        "fullshape": d.fullshape,
+                        "mode": d.mode_name(),
+                    })
+                }
+                None => serde_json::json!({
+                    "open": st.open,
+                    "mode": "unavailable",
+                    "note": st
+                        .note
+                        .clone()
+                        .unwrap_or_else(|| "IME state unavailable".into()),
+                }),
+            };
+            log_line(&format!(
+                "ime_status: {}",
+                ime::describe(st.open, st.conversion_mode)
+            ));
+            tool_text(value.to_string())
         }
         "key" => {
             let Some(keys) = args.get("keys").and_then(|v| v.as_str()) else {
@@ -684,7 +726,9 @@ fn tools_list() -> serde_json::Value {
             {"name": "type_text", "description": "Type a Unicode string. While typing, the target window's IME is closed (and restored afterwards), so the text lands exactly as given instead of being caught by IME conversion.",
              "inputSchema": s(serde_json::json!({"text": {"type": "string"}}), serde_json::json!(["text"]))},
             {"name": "key", "description": "Press a key or combo like \"ctrl+l\", \"enter\", \"alt+tab\".",
-             "inputSchema": s(serde_json::json!({"keys": {"type": "string"}}), serde_json::json!(["keys"]))}
+             "inputSchema": s(serde_json::json!({"keys": {"type": "string"}}), serde_json::json!(["keys"]))},
+            {"name": "ime_status", "description": "Read the foreground window's IME state: open/closed and the conversion mode (hiragana / katakana / alphanumeric), decoded from the raw IME_CMODE flags. Read-only; never changes the IME state. Returns mode \"unavailable\" with a note when the state cannot be read (e.g. the foreground window has no IME window).",
+             "inputSchema": s(serde_json::json!({}), serde_json::json!([]))}
         ]
     })
 }

@@ -1,4 +1,4 @@
-# TouchCursorMCP 仕様 (v0.4.2)
+# TouchCursorMCP 仕様 (v0.4.3)
 
 TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を画面を見ながら
 操作するための橋。設計の経緯は TouchCursor ゴール側の
@@ -97,7 +97,7 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
 - 状態確認は `pair_status`（pairing_id を渡す）：
   pending / approved / denied / expired
 
-## ツール
+## ツール (13 個)
 - screenshot … 全画面。max_width で縮小、形式は jpeg/png
 - list_windows … 見えているトップレベルウィンドウの題名と矩形。
   最小化されている窓には minimized フラグが付く。窓モードでは
@@ -140,8 +140,25 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   IMC_SETOPENSTATUS) で行う。状態の取得・変更に失敗しても注入は
   続行し、失敗の旨はアクションログに残る。なお、変換中の文字列
   がある窓で IME を閉じると、その変換が確定または取り消される
-  ことがある (IME を閉じる操作の性質上、避けられない)
+  ことがある (IME を閉じる操作の性質上、避けられない)。
+  アクションログには、打つ直前に対象窓から読み取った IME 状態
+  (開閉＋変換モード) を `(ime: open/hiragana)` の形で併記する
+  (状態の読み取りのみで、上記の一時クローズの挙動は変えない)
 - key … "ctrl+l" "enter" "alt+tab" のようなキー指定
+- ime_status … フォアグラウンド窓の IME の状態 (開閉と変換
+  モード) を読み取って返す。**読み取り専用で、IME の状態は
+  一切変更しない**。フォアグラウンド窓の IME 窓へ
+  WM_IME_CONTROL (IMC_GETOPENSTATUS / IMC_GETCONVERSIONMODE)
+  を SendMessageTimeoutW (2 秒) で送って読む。応答は
+  `{"open": true, "conversion_mode": 25, "native": true,
+  "katakana": false, "fullshape": true, "mode": "hiragana"}`
+  の形で、conversion_mode は生の IME_CMODE フラグ、mode は
+  フラグから復号した代表値 (hiragana / katakana /
+  alphanumeric)。IME 窓が無い窓 (コンソール窓など) や
+  IME 窓が応答しない場合はエラーにせず、
+  `{"open": null, "mode": "unavailable", "note": "..."}`
+  のように状態として返す。他のツールと同様、共有を開始して
+  いない間は拒否される
 - 入力注入 (SendInput) は、実際に挿入されたイベント数を確認
   する。部分挿入なら残りを bounded にリトライ (最大 3 回、
   5ms 間隔) し、それでも全部入らなければツールはエラーになる
@@ -210,7 +227,9 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   サイズ)、list_windows、click、mouse_move、mouse_down /
   mouse_up、drag、activate_window、scroll、key
   (送ったキー表記そのまま)、type_text (内容を全文。監査のため
-  一旦全部出すのが持ち主の決定)
+  一旦全部出すのが持ち主の決定。対象窓の IME 状態を
+  `(ime: open/hiragana)` の形で併記する)、ime_status
+  (読み取った IME 状態)
 - イベントも出す：ペアリングの要求 (接続元 IP と鍵の
   フィンガープリントつき) /許可/拒否/期限切れ、クールダウンの
   開始とその間の要求の拒否、登録鍵の削除、共有の

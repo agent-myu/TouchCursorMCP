@@ -466,6 +466,7 @@ fn key_event(vk: u16, scan: u16, up: bool, unicode: bool) -> Input {
 // ---------- IME の一時クローズ (type_text 用) ----------
 
 const WM_IME_CONTROL: u32 = 0x0283;
+const IMC_GETCONVERSIONMODE: usize = 0x0001;
 const IMC_GETOPENSTATUS: usize = 0x0005;
 const IMC_SETOPENSTATUS: usize = 0x0006;
 const SMTO_ABORTIFHUNG: u32 = 0x0002;
@@ -502,6 +503,45 @@ fn foreground_ime_wnd() -> Hwnd {
             return 0;
         }
         ImmGetDefaultIMEWnd(fg)
+    }
+}
+
+/// IME の状態の読み取り結果 (スナップショット)。読めなかった
+/// 項目は None で、note に理由が入る。これは読み取り専用で、
+/// IME の状態は一切変更しない (v0.4.3)
+pub struct ImeStatus {
+    /// IME が開いているか (IMC_GETOPENSTATUS)
+    pub open: Option<bool>,
+    /// 変換モードの生フラグ (IME_CMODE_*、IMC_GETCONVERSIONMODE)
+    pub conversion_mode: Option<u32>,
+    /// 読めなかった理由 (全部読めた場合は None)
+    pub note: Option<String>,
+}
+
+/// フォアグラウンド窓の IME の状態を読む。IME 窓が無い窓
+/// (コンソール窓など) や、IME 窓が応答しない場合は、エラーに
+/// せず「読めなかった」として返す
+pub fn ime_status() -> ImeStatus {
+    let ime_wnd = foreground_ime_wnd();
+    if ime_wnd == 0 {
+        return ImeStatus {
+            open: None,
+            conversion_mode: None,
+            note: Some("no IME window for the foreground window".into()),
+        };
+    }
+    let open = ime_control(ime_wnd, IMC_GETOPENSTATUS, 0).map(|v| v != 0);
+    let conversion_mode =
+        ime_control(ime_wnd, IMC_GETCONVERSIONMODE, 0).map(|v| v as u32);
+    let note = if open.is_none() || conversion_mode.is_none() {
+        Some("the IME window did not respond".into())
+    } else {
+        None
+    };
+    ImeStatus {
+        open,
+        conversion_mode,
+        note,
     }
 }
 
