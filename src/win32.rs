@@ -82,11 +82,47 @@ extern "system" {
     fn GetWindowLongW(hwnd: Hwnd, index: i32) -> i32;
     fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
     fn SendInput(count: u32, inputs: *const Input, size: i32) -> u32;
+    fn SetProcessDpiAwarenessContext(ctx: isize) -> i32;
 }
 
 #[link(name = "dwmapi")]
 extern "system" {
     fn DwmGetWindowAttribute(hwnd: Hwnd, attr: u32, value: *mut c_void, size: u32) -> i32;
+}
+
+// ---------- DPI / 時刻 ----------
+
+/// プロセスを Per-Monitor V2 の DPI 対応にする。スケーリング環境でも
+/// GetWindowRect / BitBlt / SendInput の座標が仮想化されず、実ピクセルで
+/// 一致するようにする。窓を作る前に (main の最初で) 呼ぶこと。
+/// 既に設定済みなどの理由で失敗しても致命的ではないので結果は見ない
+pub fn enable_dpi_awareness() {
+    // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(-4);
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct SystemTime {
+    year: u16,
+    month: u16,
+    day_of_week: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    millis: u16,
+}
+
+/// ローカル時刻 "HH:MM:SS" (アクションログの時刻印用)
+pub fn local_time_hms() -> String {
+    unsafe {
+        let mut t = SystemTime::default();
+        GetLocalTime(&mut t);
+        format!("{:02}:{:02}:{:02}", t.hour, t.minute, t.second)
+    }
 }
 
 // ---------- 入力注入 ----------
@@ -306,6 +342,8 @@ pub struct WindowInfo {
     pub hwnd: i64,
     pub title: String,
     pub rect: Rect,
+    /// 最小化されているか (矩形は画面外ダミーで、撮ると真っ黒になる)
+    pub minimized: bool,
 }
 
 static mut WINDOWS: Vec<WindowInfo> = Vec::new();
@@ -353,6 +391,7 @@ extern "system" fn enum_cb(hwnd: Hwnd, _param: isize) -> i32 {
             hwnd: hwnd as i64,
             title: String::from_utf16_lossy(&buf[..got as usize]),
             rect,
+            minimized: IsIconic(hwnd) != 0,
         });
         1
     }
@@ -370,6 +409,28 @@ pub fn window_rect(hwnd: i64) -> Option<Rect> {
             return None;
         }
         Some(rect)
+    }
+}
+
+/// 窓が最小化されているか
+pub fn is_iconic(hwnd: i64) -> bool {
+    unsafe { IsIconic(hwnd as Hwnd) != 0 }
+}
+
+/// hwnd のタイトル (取れなければ None)。ログ表示用
+pub fn window_title(hwnd: i64) -> Option<String> {
+    unsafe {
+        let h = hwnd as Hwnd;
+        let len = GetWindowTextLengthW(h);
+        if len <= 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; len as usize + 1];
+        let got = GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32);
+        if got <= 0 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&buf[..got as usize]))
     }
 }
 
@@ -477,6 +538,7 @@ extern "system" {
     fn GetCurrentProcessId() -> u32;
     fn CloseHandle(handle: isize) -> i32;
     fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, typ: u32) -> i32;
+    fn GetLocalTime(t: *mut SystemTime);
 }
 
 fn wide_z(s: &str) -> Vec<u16> {

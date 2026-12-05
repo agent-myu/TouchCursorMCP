@@ -216,50 +216,89 @@ fn check_point_scope(shared: &Shared, x: i32, y: i32) -> Result<(), String> {
     }
 }
 
+// ---------- アクションログ (コンソール) ----------
+
+/// 時刻 (ローカル) つきでコンソールに 1 行出す。持ち主が自分の PC で
+/// 「何をされたか」を後から追えるようにするための監査ログ (v0.2.1)。
+/// HTTP の命令口は stdout ではないので println で問題ない
+fn log_line(msg: &str) {
+    println!("[{}] {}", win32::local_time_hms(), msg);
+}
+
+/// ログに残してからツールエラーを返す (call_tool の失敗経路用)
+fn err_logged(tool: &str, msg: String) -> serde_json::Value {
+    log_line(&format!("{} -> error: {}", tool, msg));
+    tool_error(msg)
+}
+
+/// ログを 1 行に収めるため改行をエスケープする (type_text 用)
+fn one_line(s: &str) -> String {
+    s.replace('\r', "\\r").replace('\n', "\\n")
+}
+
 fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_json::Value {
     if !shared.sharing.load(std::sync::atomic::Ordering::SeqCst) {
-        return tool_error("not sharing: start sharing from the TouchCursorMCP window first".into());
+        return err_logged(name, "not sharing: start sharing from the TouchCursorMCP window first".into());
     }
     let scope = shared.scope.lock().unwrap().clone();
     let get_i = |key: &str| args.get(key).and_then(|v| v.as_i64()).map(|v| v as i32);
     match name {
         "screenshot" => {
-            let target_rect = if scope == "window" {
+            let (target_rect, label) = if scope == "window" {
+                let hwnd = *shared.shared_hwnd.lock().unwrap();
+                let Some(h) = hwnd else {
+                    return err_logged(name, "scope=window: the shared window is gone".into());
+                };
+                if win32::is_iconic(h) {
+                    return err_logged(name, "scope=window: the shared window is minimized".into());
+                }
                 match shared.shared_rect() {
-                    Some(r) => r,
-                    None => return tool_error("scope=window: the shared window is gone".into()),
+                    Some(r) => (r, win32::window_title(h).unwrap_or_default()),
+                    None => return err_logged(name, "scope=window: the shared window is gone".into()),
                 }
             } else {
                 let (sw, sh) = win32::screen_size();
-                Rect { left: 0, top: 0, right: sw, bottom: sh }
+                (Rect { left: 0, top: 0, right: sw, bottom: sh }, "screen".to_string())
             };
             match win32::capture_rect(target_rect) {
                 Ok((rgb, w, h)) => {
                     let format = args.get("format").and_then(|v| v.as_str()).unwrap_or("jpeg");
                     match encode_capture(rgb, w, h, get_i("max_width").or(Some(1280)), format) {
-                        Ok((bytes, mime, ow, oh)) => tool_image(
-                            bytes,
-                            &mime,
-                            serde_json::json!({"width": ow, "height": oh, "screen_width": w, "screen_height": h}),
-                        ),
-                        Err(e) => tool_error(e),
+                        Ok((bytes, mime, ow, oh)) => {
+                            log_line(&format!("screenshot: \"{}\" {}x{}", label, w, h));
+                            tool_image(
+                                bytes,
+                                &mime,
+                                serde_json::json!({"width": ow, "height": oh, "screen_width": w, "screen_height": h}),
+                            )
+                        }
+                        Err(e) => err_logged(name, e),
                     }
                 }
-                Err(e) => tool_error(e),
+                Err(e) => err_logged(name, e),
             }
         }
         "list_windows" => {
-            let wins: Vec<serde_json::Value> = win32::list_windows()
+            let mut wins = win32::list_windows();
+            if scope == "window" {
+                // 窓モードでは共有窓だけを返す。他の窓の題名は持ち主の
+                // プライバシーなので、共有していない窓は操作側に渡さない
+                let hwnd = *shared.shared_hwnd.lock().unwrap();
+                wins.retain(|w| Some(w.hwnd) == hwnd);
+            }
+            log_line(&format!("list_windows: {} window(s)", wins.len()));
+            let wins_json: Vec<serde_json::Value> = wins
                 .iter()
                 .map(|w| {
                     serde_json::json!({
                         "hwnd": w.hwnd, "title": w.title,
                         "left": w.rect.left, "top": w.rect.top,
-                        "right": w.rect.right, "bottom": w.rect.bottom
+                        "right": w.rect.right, "bottom": w.rect.bottom,
+                        "minimized": w.minimized
                     })
                 })
                 .collect();
-            tool_text(serde_json::json!({"windows": wins}).to_string())
+            tool_text(serde_json::json!({"windows": wins_json}).to_string())
         }
         "screenshot_window" => {
             let wins = win32::list_windows();
@@ -271,81 +310,99 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
                 None
             };
             let Some(target) = target else {
-                return tool_error("window not found".into());
+                return err_logged(name, "window not found".into());
             };
             if scope == "window" && Some(target.hwnd) != *shared.shared_hwnd.lock().unwrap() {
-                return tool_error("scope=window: only the shared window can be captured".into());
+                return err_logged(name, "scope=window: only the shared window can be captured".into());
+            }
+            if win32::is_iconic(target.hwnd) {
+                return err_logged(
+                    name,
+                    format!("window is minimized: \"{}\" - restore it before capturing", target.title),
+                );
             }
             let rect = target.rect;
             match win32::capture_rect(rect) {
                 Ok((rgb, w, h)) => {
                     let format = args.get("format").and_then(|v| v.as_str()).unwrap_or("jpeg");
                     match encode_capture(rgb, w, h, get_i("max_width"), format) {
-                        Ok((bytes, mime, ow, oh)) => tool_image(
-                            bytes,
-                            &mime,
-                            serde_json::json!({
-                                "hwnd": target.hwnd, "title": target.title,
-                                "left": rect.left, "top": rect.top,
-                                "width": ow, "height": oh,
-                                "window_width": w, "window_height": h
-                            }),
-                        ),
-                        Err(e) => tool_error(e),
+                        Ok((bytes, mime, ow, oh)) => {
+                            log_line(&format!("screenshot_window: \"{}\" {}x{}", target.title, w, h));
+                            tool_image(
+                                bytes,
+                                &mime,
+                                serde_json::json!({
+                                    "hwnd": target.hwnd, "title": target.title,
+                                    "left": rect.left, "top": rect.top,
+                                    "width": ow, "height": oh,
+                                    "window_width": w, "window_height": h
+                                }),
+                            )
+                        }
+                        Err(e) => err_logged(name, e),
                     }
                 }
-                Err(e) => tool_error(e),
+                Err(e) => err_logged(name, e),
             }
         }
         "click" => {
             let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
-                return tool_error("x and y are required".into());
+                return err_logged(name, "x and y are required".into());
             };
             if let Err(e) = check_point_scope(shared, x, y) {
-                return tool_error(e);
+                return err_logged(name, e);
             }
             let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
             let double = args.get("double").and_then(|v| v.as_bool()).unwrap_or(false);
             win32::click(x, y, button, double);
+            log_line(&format!("click: ({}, {}) {}{}", x, y, button, if double { " double" } else { "" }));
             tool_text("clicked".into())
         }
         "mouse_move" => {
             let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
-                return tool_error("x and y are required".into());
+                return err_logged(name, "x and y are required".into());
             };
             if let Err(e) = check_point_scope(shared, x, y) {
-                return tool_error(e);
+                return err_logged(name, e);
             }
             win32::mouse_move(x, y);
+            log_line(&format!("mouse_move: ({}, {})", x, y));
             tool_text("moved".into())
         }
         "scroll" => {
             let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
-                return tool_error("x and y are required".into());
+                return err_logged(name, "x and y are required".into());
             };
             if let Err(e) = check_point_scope(shared, x, y) {
-                return tool_error(e);
+                return err_logged(name, e);
             }
-            win32::scroll(x, y, get_i("notches").unwrap_or(-3));
+            let notches = get_i("notches").unwrap_or(-3);
+            win32::scroll(x, y, notches);
+            log_line(&format!("scroll: ({}, {}) notches={}", x, y, notches));
             tool_text("scrolled".into())
         }
         "type_text" => {
             let Some(text) = args.get("text").and_then(|v| v.as_str()) else {
-                return tool_error("text is required".into());
+                return err_logged(name, "text is required".into());
             };
             win32::type_text(text);
+            // 内容は全文出す (持ち主の決定: 監査のため一旦全部出す)
+            log_line(&format!("type_text: \"{}\"", one_line(text)));
             tool_text("typed".into())
         }
         "key" => {
             let Some(keys) = args.get("keys").and_then(|v| v.as_str()) else {
-                return tool_error("keys is required".into());
+                return err_logged(name, "keys is required".into());
             };
             match win32::key_combo(keys) {
-                Ok(()) => tool_text("key sent".into()),
-                Err(e) => tool_error(e),
+                Ok(()) => {
+                    log_line(&format!("key: {}", keys));
+                    tool_text("key sent".into())
+                }
+                Err(e) => err_logged(name, e),
             }
         }
-        _ => tool_error(format!("unknown tool: {}", name)),
+        _ => err_logged(name, format!("unknown tool: {}", name)),
     }
 }
 
@@ -443,7 +500,7 @@ fn pair_request_rpc(shared: &Shared, req: &serde_json::Value) -> serde_json::Val
         // 終わった記録はここで掃除して新しい要求に置き換える
         *g = Some(Pairing {
             id: pairing_id.clone(),
-            name,
+            name: name.clone(),
             key,
             code: code.clone(),
             server_nonce,
@@ -452,6 +509,7 @@ fn pair_request_rpc(shared: &Shared, req: &serde_json::Value) -> serde_json::Val
             finished_at: None,
         });
     }
+    log_line(&format!("pairing request from \"{}\"", name));
     // ダイアログ表示は GUI スレッドへ依頼する (HTTP はブロックしない)
     gui::notify_pairing();
     rpc_result(
@@ -487,6 +545,7 @@ fn pair_status_rpc(shared: &Shared, req: &serde_json::Value) -> serde_json::Valu
     if p.status == PairStatus::Pending && std::time::Instant::now() > p.expires_at {
         p.status = PairStatus::Expired;
         p.finished_at = Some(std::time::Instant::now());
+        log_line("pairing expired (no response within 120s)");
     }
     let status = match p.status {
         PairStatus::Pending => "pending",
@@ -620,7 +679,7 @@ fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream) {
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     let ts: i64 = header("x-timestamp").parse().unwrap_or(0);
-    if !auth::verify(
+    let verified = auth::verify(
         &keys,
         &header("x-key-id"),
         &header("x-signature"),
@@ -629,7 +688,23 @@ fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream) {
         &path,
         &body,
         now,
-    ) {
+    );
+    if !verified {
+        // 認証失敗は監査ログに残す (未知の鍵か、署名/時刻の不一致か)
+        let presented: Option<[u8; 32]> = STANDARD
+            .decode(header("x-key-id").trim())
+            .ok()
+            .and_then(|raw| raw.try_into().ok());
+        let known = presented
+            .map(|b| keys.iter().any(|k| k.to_bytes() == b))
+            .unwrap_or(false);
+        let why = if known {
+            "signature mismatch or stale timestamp"
+        } else {
+            "unknown key"
+        };
+        let kid_prefix: String = header("x-key-id").chars().take(8).collect();
+        log_line(&format!("auth failed: {} (key-id {}...)", why, kid_prefix));
         respond(&mut stream, "401 Unauthorized", b"unauthorized", "text/plain");
         return;
     }
@@ -660,6 +735,9 @@ fn run_server(shared: Arc<Shared>) {
 }
 
 fn main() {
+    // 窓を作る前に DPI 対応を宣言する (Per-Monitor V2)。スケーリング
+    // 環境で座標が仮想化され、キャプチャ矩形が実画面とずれるのを防ぐ
+    win32::enable_dpi_awareness();
     // ini が無ければ load_config が既定を書く (ブリッジ自身の記録)。
     // 初回でもそのまま起動し、鍵は窓でのペアリング承認で登録する
     let loaded = load_config();
@@ -712,7 +790,7 @@ fn main() {
 // ---------- 共有ピッカー窓 ----------
 
 mod gui {
-    use super::{persist_keys, win32, PairStatus, Shared};
+    use super::{log_line, persist_keys, win32, PairStatus, Shared};
     use std::ffi::c_void;
     use std::sync::{Arc, Mutex};
 
@@ -786,6 +864,12 @@ mod gui {
         fn DestroyWindow(hwnd: Hwnd) -> i32;
         fn PostMessageW(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> i32;
         fn SetTimer(hwnd: Hwnd, id: usize, elapse: u32, proc_: usize) -> usize;
+        fn SetWindowPos(hwnd: Hwnd, after: Hwnd, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
+        fn SetWindowRgn(hwnd: Hwnd, rgn: isize, redraw: i32) -> i32;
+        fn CreateRectRgn(x1: i32, y1: i32, x2: i32, y2: i32) -> isize;
+        fn CombineRgn(dst: isize, src1: isize, src2: isize, mode: i32) -> i32;
+        fn CreateSolidBrush(color: u32) -> isize;
+        fn DeleteObject(obj: isize) -> i32;
         fn GetDpiForSystem() -> u32;
         fn GetModuleHandleW(name: *const u16) -> isize;
         fn CreateFontW(h: i32, w: i32, esc: i32, ori: i32, weight: i32, italic: u32, underline: u32, strike: u32, charset: u32, out: u32, clip: u32, quality: u32, pitch: u32, face: *const u16) -> isize;
@@ -799,6 +883,9 @@ mod gui {
     static FONT: Mutex<isize> = Mutex::new(0);
     static BIG_FONT: Mutex<isize> = Mutex::new(0);
     static MAIN_HWND: Mutex<Hwnd> = Mutex::new(0);
+    static FRAME_HWND: Mutex<Hwnd> = Mutex::new(0);
+    /// 共有範囲を示す赤枠の太さ (物理ピクセル)
+    const FRAME_THICK: i32 = 4;
     static DIALOG_HWND: Mutex<Hwnd> = Mutex::new(0);
     /// ダイアログが表示しているペアリングの id (別の要求に化けたら閉じる)
     static DIALOG_PAIRING_ID: Mutex<String> = Mutex::new(String::new());
@@ -857,7 +944,14 @@ mod gui {
         let wins = win32::list_windows();
         let mut hwnds = Vec::new();
         for w in &wins {
-            SendMessageW(list, LB_ADDSTRING as u32, 0, wide(&w.title).as_ptr() as isize);
+            // 最小化窓は矩形が画面外ダミーで撮ると真っ黒になるので、
+            // 持ち主が選ぶ前に分かるよう印を付ける
+            let label = if w.minimized {
+                format!("{}（最小化）", w.title)
+            } else {
+                w.title.clone()
+            };
+            SendMessageW(list, LB_ADDSTRING as u32, 0, wide(&label).as_ptr() as isize);
             hwnds.push(w.hwnd);
         }
         *shared().picker_windows.lock().unwrap() = hwnds;
@@ -868,6 +962,57 @@ mod gui {
             EnableWindow(GetDlgItem(hwnd, id), if on { 0 } else { 1 });
         }
         EnableWindow(GetDlgItem(hwnd, ID_STOP), if on { 1 } else { 0 });
+    }
+
+    // ---------- 共有範囲の赤枠オーバーレイ ----------
+
+    unsafe extern "system" fn frame_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
+        // 塗りはクラスブラシ (赤) が担う。中身はリージョンで枠だけに
+        // 抜いてあるので、DefWindowProc の背景消去だけで枠が描かれる
+        DefWindowProcW(hwnd, msg, w, l)
+    }
+
+    /// 赤枠を現在の共有状態に合わせる (250ms タイマから定期的に呼ばれる)。
+    /// 共有窓の移動・リサイズに追随し、共有していないときと共有窓が
+    /// 最小化されているときは隠す (最小化中はそもそも何も撮れない)
+    unsafe fn update_frame() {
+        let fh = *FRAME_HWND.lock().unwrap();
+        if fh == 0 {
+            return;
+        }
+        let s = shared();
+        let target: Option<win32::Rect> = if !s.sharing.load(std::sync::atomic::Ordering::Relaxed) {
+            None
+        } else if *s.scope.lock().unwrap() == "window" {
+            match *s.shared_hwnd.lock().unwrap() {
+                Some(h) if !win32::is_iconic(h) => win32::window_rect(h),
+                _ => None,
+            }
+        } else {
+            let (sw, sh) = win32::screen_size();
+            Some(win32::Rect { left: 0, top: 0, right: sw, bottom: sh })
+        };
+        match target {
+            None => {
+                ShowWindow(fh, 0); // SW_HIDE
+            }
+            Some(r) => {
+                let (w, h) = (r.width(), r.height());
+                if w > 0 && h > 0 {
+                    // 窓のリージョンを「外枠 − 内側」にして中身を抜く。
+                    // リージョンの所有権は SetWindowRgn に移る
+                    let outer = CreateRectRgn(0, 0, w, h);
+                    if w > FRAME_THICK * 2 && h > FRAME_THICK * 2 {
+                        let inner = CreateRectRgn(FRAME_THICK, FRAME_THICK, w - FRAME_THICK, h - FRAME_THICK);
+                        CombineRgn(outer, outer, inner, 3); // RGN_DIFF
+                        DeleteObject(inner);
+                    }
+                    SetWindowRgn(fh, outer, 1);
+                    // HWND_TOPMOST = -1 / SWP_NOACTIVATE | SWP_SHOWWINDOW
+                    SetWindowPos(fh, -1, r.left, r.top, w, h, 0x0010 | 0x0040);
+                }
+            }
+        }
     }
 
     // ---------- ペアリング ----------
@@ -923,7 +1068,7 @@ mod gui {
             }
             persist_keys(&keys);
             *s.pairing_armed_until.lock().unwrap() = None;
-            println!("[TouchCursorMCP] pairing approved - key registered ({} key(s) total)", keys.len());
+            log_line(&format!("pairing approved - key registered ({} key(s) total)", keys.len()));
         }
     }
 
@@ -935,6 +1080,9 @@ mod gui {
             if p.status == PairStatus::Pending {
                 p.status = status;
                 p.finished_at = Some(std::time::Instant::now());
+                if status == PairStatus::Denied {
+                    log_line("pairing denied");
+                }
             }
         }
     }
@@ -1030,6 +1178,7 @@ mod gui {
                         if std::time::Instant::now() > p.expires_at {
                             p.status = PairStatus::Expired;
                             p.finished_at = Some(std::time::Instant::now());
+                            log_line("pairing expired (dialog timeout)");
                             close = true;
                         }
                     }
@@ -1062,15 +1211,20 @@ mod gui {
                 0
             }
             WM_TIMER => {
-                refresh_pair_button(hwnd);
-                // 通知を取りこぼしても、保留中の要求があればダイアログを出す
-                let pending = {
-                    let s = shared();
-                    let g = s.pairing.lock().unwrap();
-                    g.as_ref().map(|p| p.status == PairStatus::Pending).unwrap_or(false)
-                };
-                if pending {
-                    show_pair_dialog(hwnd);
+                if w == 2 {
+                    // 赤枠オーバーレイの追随 (250ms 間隔)
+                    update_frame();
+                } else {
+                    refresh_pair_button(hwnd);
+                    // 通知を取りこぼしても、保留中の要求があればダイアログを出す
+                    let pending = {
+                        let s = shared();
+                        let g = s.pairing.lock().unwrap();
+                        g.as_ref().map(|p| p.status == PairStatus::Pending).unwrap_or(false)
+                    };
+                    if pending {
+                        show_pair_dialog(hwnd);
+                    }
                 }
                 0
             }
@@ -1121,12 +1275,26 @@ mod gui {
                         set_sharing_ui(hwnd, true);
                         let label = if window_mode { "共有中： ウィンドウのみ" } else { "共有中： 画面全体" };
                         set_status(hwnd, label);
+                        if window_mode {
+                            let title = s
+                                .shared_hwnd
+                                .lock()
+                                .unwrap()
+                                .and_then(win32::window_title)
+                                .unwrap_or_default();
+                            log_line(&format!("sharing started: window \"{}\"", title));
+                        } else {
+                            log_line("sharing started: screen");
+                        }
+                        update_frame();
                     }
                     ID_STOP => {
                         let s = shared();
                         s.sharing.store(false, std::sync::atomic::Ordering::SeqCst);
                         set_sharing_ui(hwnd, false);
                         set_status(hwnd, "停止しました");
+                        log_line("sharing stopped");
+                        update_frame();
                     }
                     ID_PAIR => {
                         // 追加のクライアント向けに 120 秒だけ受付を開く
@@ -1206,6 +1374,39 @@ mod gui {
                 return;
             }
             *MAIN_HWND.lock().unwrap() = hwnd;
+            // 共有範囲を示す赤枠オーバーレイ。クリック透過＋最前面で、
+            // 中身はリージョンで枠だけに抜く。自プロセスの窓なので
+            // 窓列挙 (自窓除外) には混ざらない。位置と表示は
+            // update_frame が 250ms タイマで追随させる
+            let frame_class_name = wide("TouchCursorMCPFrame");
+            let frame_cls = WndClassW {
+                style: 0,
+                wnd_proc: frame_proc as *const () as usize,
+                cls_extra: 0,
+                wnd_extra: 0,
+                instance: GetModuleHandleW(std::ptr::null()),
+                icon: 0,
+                cursor: 0,
+                background: CreateSolidBrush(0x000000FF), // 赤 (COLORREF は BGR)
+                menu_name: std::ptr::null(),
+                class_name: frame_class_name.as_ptr(),
+            };
+            RegisterClassW(&frame_cls);
+            let fh = CreateWindowExW(
+                0x00000008 | 0x00000020 | 0x08000000 | 0x00000080, // WS_EX_TOPMOST | TRANSPARENT | NOACTIVATE | TOOLWINDOW
+                frame_class_name.as_ptr(),
+                wide("").as_ptr(),
+                0x80000000, // WS_POPUP
+                0,
+                0,
+                100,
+                100,
+                0,
+                0,
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null_mut(),
+            );
+            *FRAME_HWND.lock().unwrap() = fh;
             child(hwnd, "STATIC", "共有する範囲", 0, 16, 12, 200, 20, 0);
             let r_screen = child(hwnd, "BUTTON", "画面全体", 0x00000009 | 0x00020000, 16, 36, 110, 22, ID_RADIO_SCREEN);
             let _r_window = child(hwnd, "BUTTON", "ウィンドウのみ", 0x00000009, 140, 36, 130, 22, ID_RADIO_WINDOW);
@@ -1220,6 +1421,7 @@ mod gui {
             EnableWindow(stop, 0);
             refresh_pair_button(hwnd);
             SetTimer(hwnd, 1, 1000, 0);
+            SetTimer(hwnd, 2, 250, 0); // 赤枠の追随用
             ShowWindow(hwnd, 5);
             UpdateWindow(hwnd);
             let mut msg = Msg::default();
