@@ -37,6 +37,14 @@ pub fn parse_one_key(text: &str) -> Option<VerifyingKey> {
     parse_keys(text).into_iter().next()
 }
 
+/// 公開鍵のフィンガープリント (SHA-256 の先頭 8 バイトを hex 化した
+/// 16 文字)。ペアリングダイアログや登録鍵一覧で、持ち主が「どの鍵か」を
+/// 人の目で見分けるための短い識別子
+pub fn fingerprint(key: &VerifyingKey) -> String {
+    let digest = Sha256::digest(key.to_bytes());
+    digest[..8].iter().map(|b| format!("{:02x}", b)).collect()
+}
+
 /// ペアリングコード (Bluetooth の numeric comparison と同じ発想)。
 /// SHA-256(クライアント公開鍵 || クライアント nonce || サーバ nonce) の
 /// 先頭 4 バイトをビッグエンディアンの u32 とし、1,000,000 で割った余りを
@@ -253,6 +261,18 @@ mod tests {
         // 入力が変わればコードも変わる (順序も効く)
         assert_ne!(pairing_code(&pub_bytes, &[2u8; 16], &[1u8; 16]), code);
         assert_eq!(code.len(), 6);
+    }
+
+    #[test]
+    fn fingerprint_is_stable_hex16() {
+        let signing = SigningKey::from_bytes(&[7u8; 32]);
+        let fp = fingerprint(&signing.verifying_key());
+        assert_eq!(fp.len(), 16);
+        assert!(fp.chars().all(|c| c.is_ascii_hexdigit()));
+        // 同じ鍵なら同じ値、違う鍵なら違う値
+        assert_eq!(fp, fingerprint(&signing.verifying_key()));
+        let other = SigningKey::from_bytes(&[8u8; 32]);
+        assert_ne!(fp, fingerprint(&other.verifying_key()));
     }
 
     #[test]

@@ -49,6 +49,16 @@ struct Point {
 }
 
 #[repr(C)]
+struct WindowPlacement {
+    length: u32,
+    flags: u32,
+    show_cmd: u32,
+    pt_min: Point,
+    pt_max: Point,
+    rc_normal: Rect,
+}
+
+#[repr(C)]
 struct BitmapInfoHeader {
     size: u32,
     width: i32,
@@ -97,6 +107,10 @@ extern "system" {
     fn GetWindowRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
     fn GetWindowLongW(hwnd: Hwnd, index: i32) -> i32;
     fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
+    fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
+    fn SetForegroundWindow(hwnd: Hwnd) -> i32;
+    fn BringWindowToTop(hwnd: Hwnd) -> i32;
+    fn GetWindowPlacement(hwnd: Hwnd, placement: *mut WindowPlacement) -> i32;
     fn SendInput(count: u32, inputs: *const Input, size: i32) -> u32;
     fn SetProcessDpiAwarenessContext(ctx: isize) -> i32;
 }
@@ -304,12 +318,17 @@ pub fn mouse_move(x: i32, y: i32) {
     send(&[mouse(MOUSEEVENTF_MOVE, x, y, 0)]);
 }
 
-pub fn click(x: i32, y: i32, button: &str, double: bool) {
-    let (down, up) = match button {
+/// ボタン名から (押下, 離す) のマウスイベントフラグを引く
+fn button_flags(button: &str) -> (u32, u32) {
+    match button {
         "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
         "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
         _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
-    };
+    }
+}
+
+pub fn click(x: i32, y: i32, button: &str, double: bool) {
+    let (down, up) = button_flags(button);
     let once = [
         mouse(MOUSEEVENTF_MOVE, x, y, 0),
         mouse(down, x, y, 0),
@@ -320,6 +339,34 @@ pub fn click(x: i32, y: i32, button: &str, double: bool) {
         std::thread::sleep(std::time::Duration::from_millis(60));
         send(&once);
     }
+}
+
+/// ボタンを押したままにする (離すのは mouse_up)
+pub fn mouse_down(x: i32, y: i32, button: &str) {
+    let (down, _) = button_flags(button);
+    send(&[mouse(MOUSEEVENTF_MOVE, x, y, 0), mouse(down, x, y, 0)]);
+}
+
+/// mouse_down で押したボタンを離す
+pub fn mouse_up(x: i32, y: i32, button: &str) {
+    let (_, up) = button_flags(button);
+    send(&[mouse(MOUSEEVENTF_MOVE, x, y, 0), mouse(up, x, y, 0)]);
+}
+
+/// ドラッグ: 始点で押して、途中を刻みながら終点まで動かして離す。
+/// 窓の移動・テキスト選択・ドラッグ&ドロップに使う
+pub fn drag(x1: i32, y1: i32, x2: i32, y2: i32, button: &str) {
+    let (down, up) = button_flags(button);
+    send(&[mouse(MOUSEEVENTF_MOVE, x1, y1, 0), mouse(down, x1, y1, 0)]);
+    let dist = ((x2 - x1).abs()).max((y2 - y1).abs());
+    let steps = (dist / 24).clamp(4, 32);
+    for i in 1..=steps {
+        let x = x1 + (x2 - x1) * i / steps;
+        let y = y1 + (y2 - y1) * i / steps;
+        std::thread::sleep(std::time::Duration::from_millis(12));
+        send(&[mouse(MOUSEEVENTF_MOVE, x, y, 0)]);
+    }
+    send(&[mouse(up, x2, y2, 0)]);
 }
 
 pub fn scroll(x: i32, y: i32, notches: i32) {
@@ -505,6 +552,51 @@ pub fn window_rect(hwnd: i64) -> Option<Rect> {
 /// 窓が最小化されているか
 pub fn is_iconic(hwnd: i64) -> bool {
     unsafe { IsIconic(hwnd as Hwnd) != 0 }
+}
+
+/// 窓の「通常時」の矩形 (最小化されていても復元後の位置を返す)。
+/// 最小化窓に対する scope 判定 (復元したら共有矩形と重なるか) に使う
+pub fn window_normal_rect(hwnd: i64) -> Option<Rect> {
+    unsafe {
+        let mut placement = WindowPlacement {
+            length: std::mem::size_of::<WindowPlacement>() as u32,
+            flags: 0,
+            show_cmd: 0,
+            pt_min: Point::default(),
+            pt_max: Point::default(),
+            rc_normal: Rect::default(),
+        };
+        if GetWindowPlacement(hwnd as Hwnd, &mut placement) == 0 {
+            return None;
+        }
+        let r = placement.rc_normal;
+        if r.width() <= 0 || r.height() <= 0 {
+            return None;
+        }
+        Some(r)
+    }
+}
+
+/// 窓を前面に出す。最小化されていたら復元してから前面へ。
+/// 窓が存在すれば true (SetForegroundWindow はフォアグラウンド
+/// ロックで失敗することがあるが、その場合も窓は復元・最前面化
+/// されるので成否は窓の有無で見る)
+pub fn activate_window(hwnd: i64) -> bool {
+    unsafe {
+        let h = hwnd as Hwnd;
+        let mut rect = Rect::default();
+        if GetWindowRect(h, &mut rect) == 0 {
+            return false;
+        }
+        if IsIconic(h) != 0 {
+            ShowWindow(h, 9); // SW_RESTORE
+        } else {
+            ShowWindow(h, 5); // SW_SHOW
+        }
+        BringWindowToTop(h);
+        SetForegroundWindow(h);
+        true
+    }
 }
 
 /// hwnd のタイトル (取れなければ None)。ログ表示用

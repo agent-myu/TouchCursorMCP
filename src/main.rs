@@ -143,6 +143,8 @@ struct Pairing {
     id: String,
     /// 接続を求めているクライアントの表示名
     name: String,
+    /// 接続元 IP アドレス (ダイアログに表示する)
+    peer: String,
     /// 正規化済みのクライアント公開鍵
     key: ed25519_dalek::VerifyingKey,
     /// 両側で見比べる 6 桁コード
@@ -182,6 +184,12 @@ struct Shared {
     pairing: Mutex<Option<Pairing>>,
     /// 窓から「ペアリングを受け付ける」を押したときの受付期限
     pairing_armed_until: Mutex<Option<std::time::Instant>>,
+    /// ペアリングの拒否・期限切れ後のクールダウン期限。この間は
+    /// pair_request を受け付けない (ダイアログ連打・なりすまし対策)
+    pairing_cooldown_until: Mutex<Option<std::time::Instant>>,
+    /// 検証済み署名の記録 (key_id + 署名値, 受付時刻)。同一署名の
+    /// 再送 (リプレイ) を拒否するための短期キャッシュ
+    seen_signatures: Mutex<Vec<(String, std::time::Instant)>>,
 }
 
 impl Shared {
@@ -451,6 +459,96 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
             log_line(&format!("scroll: ({}, {}) notches={}", x, y, notches));
             tool_text("scrolled".into())
         }
+        "mouse_down" => {
+            let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
+                return err_logged(name, "x and y are required".into());
+            };
+            if let Err(e) = check_point_scope(shared, x, y) {
+                return err_logged(name, e);
+            }
+            let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
+            win32::mouse_down(x, y, button);
+            log_line(&format!("mouse_down: ({}, {}) {}", x, y, button));
+            tool_text("pressed".into())
+        }
+        "mouse_up" => {
+            let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
+                return err_logged(name, "x and y are required".into());
+            };
+            if let Err(e) = check_point_scope(shared, x, y) {
+                return err_logged(name, e);
+            }
+            let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
+            win32::mouse_up(x, y, button);
+            log_line(&format!("mouse_up: ({}, {}) {}", x, y, button));
+            tool_text("released".into())
+        }
+        "drag" => {
+            let (Some(fx), Some(fy), Some(tx), Some(ty)) = (
+                get_i("from_x"),
+                get_i("from_y"),
+                get_i("to_x"),
+                get_i("to_y"),
+            ) else {
+                return err_logged(name, "from_x, from_y, to_x and to_y are required".into());
+            };
+            // 両端とも共有範囲の中だけを許可する
+            if let Err(e) = check_point_scope(shared, fx, fy) {
+                return err_logged(name, e);
+            }
+            if let Err(e) = check_point_scope(shared, tx, ty) {
+                return err_logged(name, e);
+            }
+            let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
+            win32::drag(fx, fy, tx, ty, button);
+            log_line(&format!("drag: ({}, {}) -> ({}, {}) {}", fx, fy, tx, ty, button));
+            tool_text("dragged".into())
+        }
+        "activate_window" => {
+            let wins = win32::list_windows();
+            let target = if let Some(hwnd) = args.get("hwnd").and_then(|v| v.as_i64()) {
+                wins.iter().find(|w| w.hwnd == hwnd)
+            } else if let Some(title) = args.get("title_contains").and_then(|v| v.as_str()) {
+                wins.iter().find(|w| w.title.contains(title))
+            } else {
+                None
+            };
+            let Some(target) = target else {
+                return err_logged(name, "window not found".into());
+            };
+            // scope 規則は screenshot_window と同じ: 窓モードは共有窓
+            // のみ、矩形/モニタモードは共有矩形と交差する窓のみ
+            if scope == "window" && Some(target.hwnd) != *shared.shared_hwnd.lock().unwrap() {
+                return err_logged(name, "scope=window: only the shared window can be activated".into());
+            }
+            if scope == "region" || scope == "monitor" {
+                let Some(region) = shared.fixed_scope_rect() else {
+                    return err_logged(name, format!("scope={}: no {} selected", scope, scope));
+                };
+                // 最小化窓は復元後の矩形で判定する (今の矩形は画面外
+                // ダミーなので、そのままでは交差を測れない)
+                let check_rect = if target.minimized {
+                    win32::window_normal_rect(target.hwnd).unwrap_or(target.rect)
+                } else {
+                    target.rect
+                };
+                if check_rect.intersect(&region).is_none() {
+                    return err_logged(
+                        name,
+                        format!(
+                            "scope={}: window is outside the shared {}: \"{}\"",
+                            scope, scope, target.title
+                        ),
+                    );
+                }
+            }
+            if win32::activate_window(target.hwnd) {
+                log_line(&format!("activate_window: \"{}\"", target.title));
+                tool_text("activated".into())
+            } else {
+                err_logged(name, format!("window is gone: \"{}\"", target.title))
+            }
+        }
         "type_text" => {
             let Some(text) = args.get("text").and_then(|v| v.as_str()) else {
                 return err_logged(name, "text is required".into());
@@ -492,6 +590,14 @@ fn tools_list() -> serde_json::Value {
              "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}, "double": {"type": "boolean"}}), serde_json::json!(["x", "y"]))},
             {"name": "mouse_move", "description": "Move the cursor to screen coordinates.",
              "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}}), serde_json::json!(["x", "y"]))},
+            {"name": "mouse_down", "description": "Press and hold a mouse button at screen coordinates (release with mouse_up).",
+             "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}}), serde_json::json!(["x", "y"]))},
+            {"name": "mouse_up", "description": "Release a mouse button held down by mouse_down, at screen coordinates.",
+             "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}}), serde_json::json!(["x", "y"]))},
+            {"name": "drag", "description": "Drag from one point to another (press, move in steps, release). For moving windows, selecting text, drag & drop.",
+             "inputSchema": s(serde_json::json!({"from_x": {"type": "integer"}, "from_y": {"type": "integer"}, "to_x": {"type": "integer"}, "to_y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}}), serde_json::json!(["from_x", "from_y", "to_x", "to_y"]))},
+            {"name": "activate_window", "description": "Bring a window to the front by hwnd or title_contains (restores it first if minimized). Subject to the sharing scope.",
+             "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!([]))},
             {"name": "scroll", "description": "Scroll the wheel at screen coordinates (notches, negative = down).",
              "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "notches": {"type": "integer"}}), serde_json::json!(["x", "y"]))},
             {"name": "type_text", "description": "Type a Unicode string.",
@@ -527,9 +633,47 @@ fn pairing_available(shared: &Shared) -> bool {
         .unwrap_or(false)
 }
 
-fn pair_request_rpc(shared: &Shared, req: &serde_json::Value) -> serde_json::Value {
+/// ペアリングが拒否・期限切れになったらクールダウンを開始する。
+/// この間 pair_request は受け付けない (ダイアログの連打や、名前を
+/// 変えての再試行を抑える)
+fn begin_pairing_cooldown(shared: &Shared) {
+    *shared.pairing_cooldown_until.lock().unwrap() =
+        Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+    log_line("pairing cooldown: requests refused for 60s (after denial/expiry)");
+}
+
+/// クールダウン中かどうか
+fn pairing_in_cooldown(shared: &Shared) -> bool {
+    shared
+        .pairing_cooldown_until
+        .lock()
+        .unwrap()
+        .map(|t| std::time::Instant::now() < t)
+        .unwrap_or(false)
+}
+
+/// 署名リプレイ対策: 検証済みの (key_id, 署名) の組を記録し、
+/// 同じ組が再び来たら false を返す。記録は署名の有効窓 (±120 秒) を
+/// 十分に覆う 300 秒保持し、古いものはその場で掃除する
+fn check_and_record_signature(shared: &Shared, key_id: &str, signature: &str) -> bool {
+    let entry = format!("{}\n{}", key_id.trim(), signature.trim());
+    let now = std::time::Instant::now();
+    let mut seen = shared.seen_signatures.lock().unwrap();
+    seen.retain(|(_, at)| now.duration_since(*at) < std::time::Duration::from_secs(300));
+    if seen.iter().any(|(e, _)| *e == entry) {
+        return false;
+    }
+    seen.push((entry, now));
+    true
+}
+
+fn pair_request_rpc(shared: &Shared, req: &serde_json::Value, peer: &str) -> serde_json::Value {
     let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
     let params = req.get("params").cloned().unwrap_or(serde_json::json!({}));
+    if pairing_in_cooldown(shared) {
+        log_line(&format!("pairing request refused (cooldown) from {}", peer));
+        return rpc_error(id, -32000, "pairing is in cooldown after a denial or expiry: try again in a minute");
+    }
     if !pairing_available(shared) {
         return rpc_error(id, -32000, "pairing is not available: register a key first, or arm pairing from the TouchCursorMCP window");
     }
@@ -560,26 +704,47 @@ fn pair_request_rpc(shared: &Shared, req: &serde_json::Value) -> serde_json::Val
     }
     let pairing_id: String = id_bytes.iter().map(|b| format!("{:02x}", b)).collect();
     let code = auth::pairing_code(&key.to_bytes(), &client_nonce, &server_nonce);
+    let mut stale_expired = false;
     {
         let mut g = shared.pairing.lock().unwrap();
-        if let Some(p) = g.as_ref() {
-            if p.status == PairStatus::Pending && std::time::Instant::now() <= p.expires_at {
-                return rpc_error(id, -32001, "pairing already in progress");
+        if let Some(p) = g.as_mut() {
+            if p.status == PairStatus::Pending {
+                if std::time::Instant::now() <= p.expires_at {
+                    return rpc_error(id, -32001, "pairing already in progress");
+                }
+                // 前の要求が期限切れのまま残っていた: 期限切れとして
+                // 確定させ、クールダウンに入る (この要求は受けない)
+                p.status = PairStatus::Expired;
+                p.finished_at = Some(std::time::Instant::now());
+                stale_expired = true;
             }
         }
-        // 終わった記録はここで掃除して新しい要求に置き換える
-        *g = Some(Pairing {
-            id: pairing_id.clone(),
-            name: name.clone(),
-            key,
-            code: code.clone(),
-            server_nonce,
-            expires_at: std::time::Instant::now() + std::time::Duration::from_secs(120),
-            status: PairStatus::Pending,
-            finished_at: None,
-        });
+        if !stale_expired {
+            // 終わった記録はここで掃除して新しい要求に置き換える
+            *g = Some(Pairing {
+                id: pairing_id.clone(),
+                name: name.clone(),
+                peer: peer.to_string(),
+                key,
+                code: code.clone(),
+                server_nonce,
+                expires_at: std::time::Instant::now() + std::time::Duration::from_secs(120),
+                status: PairStatus::Pending,
+                finished_at: None,
+            });
+        }
     }
-    log_line(&format!("pairing request from \"{}\"", name));
+    if stale_expired {
+        log_line("pairing expired (no response within 120s)");
+        begin_pairing_cooldown(shared);
+        return rpc_error(id, -32000, "pairing is in cooldown after a denial or expiry: try again in a minute");
+    }
+    log_line(&format!(
+        "pairing request from \"{}\" ({}, key {})",
+        name,
+        peer,
+        auth::fingerprint(&key)
+    ));
     // ダイアログ表示は GUI スレッドへ依頼する (HTTP はブロックしない)
     gui::notify_pairing();
     rpc_result(
@@ -612,10 +777,11 @@ fn pair_status_rpc(shared: &Shared, req: &serde_json::Value) -> serde_json::Valu
     if p.id != want {
         return rpc_error(id, -32602, "unknown pairing_id");
     }
+    let mut just_expired = false;
     if p.status == PairStatus::Pending && std::time::Instant::now() > p.expires_at {
         p.status = PairStatus::Expired;
         p.finished_at = Some(std::time::Instant::now());
-        log_line("pairing expired (no response within 120s)");
+        just_expired = true;
     }
     let status = match p.status {
         PairStatus::Pending => "pending",
@@ -623,6 +789,11 @@ fn pair_status_rpc(shared: &Shared, req: &serde_json::Value) -> serde_json::Valu
         PairStatus::Denied => "denied",
         PairStatus::Expired => "expired",
     };
+    drop(g);
+    if just_expired {
+        log_line("pairing expired (no response within 120s)");
+        begin_pairing_cooldown(shared);
+    }
     rpc_result(id, serde_json::json!({"status": status}))
 }
 
@@ -670,7 +841,16 @@ fn respond(stream: &mut TcpStream, status: &str, body: &[u8], content_type: &str
     let _ = stream.flush();
 }
 
+/// 本文サイズの上限。これを超える Content-Length は、認証の前に
+/// 本文を読まずに切る (巨大な長さを宣言してメモリを食わせる
+/// 未認証 DoS への対策)。通常の JSON-RPC は数 KB しかない
+const MAX_BODY_BYTES: usize = 1024 * 1024;
+
 fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream) {
+    let peer = stream
+        .peer_addr()
+        .map(|a| a.ip().to_string())
+        .unwrap_or_default();
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut request_line = String::new();
     if reader.read_line(&mut request_line).is_err() {
@@ -701,6 +881,24 @@ fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream) {
             Err(_) => return,
         }
     }
+    if method == "GET" && path == "/health" {
+        respond(&mut stream, "200 OK", b"{\"ok\":true}", "application/json");
+        return;
+    }
+    if !(method == "POST" && path == "/mcp") {
+        respond(&mut stream, "404 Not Found", b"not found", "text/plain");
+        return;
+    }
+    // 本文の上限チェックは認証より前 (そもそも読まない)。上限を
+    // 超えたら本文を読まずに切断する
+    if content_length > MAX_BODY_BYTES {
+        log_line(&format!(
+            "request refused: body too large ({} bytes, limit {}) from {}",
+            content_length, MAX_BODY_BYTES, peer
+        ));
+        respond(&mut stream, "413 Payload Too Large", b"body too large", "text/plain");
+        return;
+    }
     let mut body = vec![0u8; content_length];
     if content_length > 0 && reader.read_exact(&mut body).is_err() {
         return;
@@ -712,15 +910,6 @@ fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream) {
             .map(|(_, v)| v.clone())
             .unwrap_or_default()
     };
-
-    if method == "GET" && path == "/health" {
-        respond(&mut stream, "200 OK", b"{\"ok\":true}", "application/json");
-        return;
-    }
-    if !(method == "POST" && path == "/mcp") {
-        respond(&mut stream, "404 Not Found", b"not found", "text/plain");
-        return;
-    }
     let Ok(req) = serde_json::from_slice::<serde_json::Value>(&body) else {
         respond(&mut stream, "400 Bad Request", b"bad json", "text/plain");
         return;
@@ -730,7 +919,7 @@ fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream) {
     let rpc_method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
     if rpc_method == "pair_request" || rpc_method == "pair_status" {
         let res = if rpc_method == "pair_request" {
-            pair_request_rpc(&shared, &req)
+            pair_request_rpc(&shared, &req, &peer)
         } else {
             pair_status_rpc(&shared, &req)
         };
@@ -778,6 +967,12 @@ fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream) {
         respond(&mut stream, "401 Unauthorized", b"unauthorized", "text/plain");
         return;
     }
+    // 署名リプレイ対策: 検証に通っても、同一署名の再送は拒否する
+    if !check_and_record_signature(&shared, &header("x-key-id"), &header("x-signature")) {
+        log_line(&format!("auth failed: replayed signature rejected (from {})", peer));
+        respond(&mut stream, "401 Unauthorized", b"replayed signature", "text/plain");
+        return;
+    }
     match handle_rpc(&shared, &req) {
         Some(res) => {
             let bytes = serde_json::to_vec(&res).unwrap_or_default();
@@ -796,6 +991,10 @@ fn run_server(shared: Arc<Shared>) {
     for stream in listener.incoming() {
         match stream {
             Ok(s) => {
+                // 読み取りタイムアウト: ヘッダや本文を送り切らない
+                // 接続がスレッドを掴んだままにならないようにする。
+                // /health やペアリングも含め全経路で効く
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(10)));
                 let shared = Arc::clone(&shared);
                 std::thread::spawn(move || handle_conn(shared, s));
             }
@@ -853,6 +1052,8 @@ fn main() {
         picker_monitors: Mutex::new(Vec::new()),
         pairing: Mutex::new(None),
         pairing_armed_until: Mutex::new(None),
+        pairing_cooldown_until: Mutex::new(None),
+        seen_signatures: Mutex::new(Vec::new()),
     });
     {
         let s = Arc::clone(&shared);
@@ -864,7 +1065,7 @@ fn main() {
 // ---------- 共有ピッカー窓 ----------
 
 mod gui {
-    use super::{log_line, persist_keys, win32, PairStatus, Shared};
+    use super::{auth, begin_pairing_cooldown, log_line, persist_keys, win32, PairStatus, Shared};
     use std::ffi::c_void;
     use std::sync::{Arc, Mutex};
 
@@ -903,6 +1104,8 @@ mod gui {
     const ID_REGION_LABEL: i32 = 210;
     const ID_RADIO_MONITOR: i32 = 211;
     const ID_MONITOR_LIST: i32 = 212;
+    const ID_KEY_LIST: i32 = 213;
+    const ID_KEY_DELETE: i32 = 214;
     const ID_PAIR_OK: i32 = 301;
     const ID_PAIR_NO: i32 = 302;
 
@@ -985,6 +1188,9 @@ mod gui {
         fn CreateRectRgn(x1: i32, y1: i32, x2: i32, y2: i32) -> isize;
         fn CombineRgn(dst: isize, src1: isize, src2: isize, mode: i32) -> i32;
         fn CreateSolidBrush(color: u32) -> isize;
+        fn CreatePen(style: i32, width: i32, color: u32) -> isize;
+        fn GetStockObject(obj: i32) -> isize;
+        fn Rectangle(hdc: isize, left: i32, top: i32, right: i32, bottom: i32) -> i32;
         fn DeleteObject(obj: isize) -> i32;
         fn GetDpiForSystem() -> u32;
         fn GetModuleHandleW(name: *const u16) -> isize;
@@ -1000,6 +1206,10 @@ mod gui {
     static BIG_FONT: Mutex<isize> = Mutex::new(0);
     static MAIN_HWND: Mutex<Hwnd> = Mutex::new(0);
     static FRAME_HWND: Mutex<Hwnd> = Mutex::new(0);
+    static PREVIEW_HWND: Mutex<Hwnd> = Mutex::new(0);
+    /// 鍵一覧の表示が追いついている登録鍵数 (変化したときだけ
+    /// 一覧を作り直すために使う)
+    static KEY_LIST_COUNT: Mutex<usize> = Mutex::new(usize::MAX);
     /// 共有範囲を示す赤枠の太さ (物理ピクセル)
     const FRAME_THICK: i32 = 4;
     static DIALOG_HWND: Mutex<Hwnd> = Mutex::new(0);
@@ -1169,6 +1379,101 @@ mod gui {
                     // HWND_TOPMOST = -1 / SWP_NOACTIVATE | SWP_SHOWWINDOW
                     SetWindowPos(fh, -1, r.left, r.top, w, h, 0x0010 | 0x0040);
                 }
+            }
+        }
+    }
+
+    // ---------- 未共有時のプレビュー枠 (ドット線) ----------
+
+    unsafe extern "system" fn preview_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
+        match msg {
+            WM_PAINT => {
+                // 背景はクラスのマゼンタブラシで消去され、カラーキーで
+                // 透明になる。ここではドット線の矩形だけを描く
+                let mut ps = PaintStruct::default();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                if hdc != 0 {
+                    let mut client = win32::Rect::default();
+                    GetClientRect(hwnd, &mut client);
+                    let pen = CreatePen(2, 1, 0x00808080); // PS_DOT, グレー
+                    let old_pen = SelectObject(hdc, pen);
+                    let old_brush = SelectObject(hdc, GetStockObject(5)); // NULL_BRUSH
+                    SetBkMode(hdc, 1); // TRANSPARENT: ドットの隙間を塗らない
+                    Rectangle(hdc, 0, 0, client.right, client.bottom);
+                    SelectObject(hdc, old_pen);
+                    SelectObject(hdc, old_brush);
+                    DeleteObject(pen);
+                    EndPaint(hwnd, &ps);
+                }
+                0
+            }
+            WM_DESTROY => {
+                *PREVIEW_HWND.lock().unwrap() = 0;
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, w, l),
+        }
+    }
+
+    /// プレビュー枠を、ピッカーで選択中の候補に合わせる (250ms タイマ
+    /// から update_frame と一緒に呼ばれる)。共有中は実線の赤枠が
+    /// 出るのでプレビューは隠す。矩形選択オーバーレイの表示中も隠す。
+    /// 候補はモードごとに: 窓リストの選択行 / モニタの選択 /
+    /// 選択済みの自由矩形 / 画面全体 (プライマリ画面)
+    unsafe fn update_preview() {
+        let ph = *PREVIEW_HWND.lock().unwrap();
+        if ph == 0 {
+            return;
+        }
+        let s = shared();
+        let main = *MAIN_HWND.lock().unwrap();
+        let target: Option<win32::Rect> = if main == 0
+            || s.sharing.load(std::sync::atomic::Ordering::Relaxed)
+            || *REGION_HWND.lock().unwrap() != 0
+        {
+            None
+        } else {
+            let checked = |id: i32| {
+                SendMessageW(GetDlgItem(main, id), BM_GETCHECK as u32, 0, 0) == 1
+            };
+            if checked(ID_RADIO_WINDOW) {
+                let sel = SendMessageW(GetDlgItem(main, ID_LIST), LB_GETCURSEL as u32, 0, 0);
+                let picked = if sel >= 0 {
+                    s.picker_windows.lock().unwrap().get(sel as usize).copied()
+                } else {
+                    None
+                };
+                match picked {
+                    // 最小化窓は矩形が画面外ダミーなので枠は出さない
+                    Some(h) if !win32::is_iconic(h) => win32::window_rect(h),
+                    _ => None,
+                }
+            } else if checked(ID_RADIO_MONITOR) {
+                let sel = SendMessageW(GetDlgItem(main, ID_MONITOR_LIST), LB_GETCURSEL as u32, 0, 0);
+                if sel >= 0 {
+                    s.picker_monitors
+                        .lock()
+                        .unwrap()
+                        .get(sel as usize)
+                        .map(|e| e.1)
+                } else {
+                    None
+                }
+            } else if checked(ID_RADIO_REGION) {
+                *s.shared_region.lock().unwrap()
+            } else {
+                let (sw, sh) = win32::screen_size();
+                Some(win32::Rect { left: 0, top: 0, right: sw, bottom: sh })
+            }
+        };
+        match target {
+            Some(r) if r.width() > 0 && r.height() > 0 => {
+                // HWND_TOPMOST = -1 / SWP_NOACTIVATE | SWP_SHOWWINDOW
+                SetWindowPos(ph, -1, r.left, r.top, r.width(), r.height(), 0x0010 | 0x0040);
+                InvalidateRect(ph, std::ptr::null(), 1);
+            }
+            _ => {
+                ShowWindow(ph, 0); // SW_HIDE
             }
         }
     }
@@ -1386,6 +1691,50 @@ mod gui {
         }
     }
 
+    /// 登録鍵の一覧を最新の状態に作り直す。各行は鍵の
+    /// フィンガープリント (持ち主が「どの鍵か」を見分ける識別子)。
+    /// 行の並びは shared.keys の順そのまま (削除はこの行番号で引く)
+    unsafe fn refresh_key_list(hwnd: Hwnd) {
+        let list = GetDlgItem(hwnd, ID_KEY_LIST);
+        if list == 0 {
+            return;
+        }
+        SendMessageW(list, LB_RESETCONTENT as u32, 0, 0);
+        let keys = shared().keys.lock().unwrap().clone();
+        for k in &keys {
+            let label = auth::fingerprint(k);
+            SendMessageW(list, LB_ADDSTRING as u32, 0, wide(&label).as_ptr() as isize);
+        }
+        *KEY_LIST_COUNT.lock().unwrap() = keys.len();
+    }
+
+    /// 選択中の登録鍵を削除する。メモリ上の鍵セットへ即反映し、
+    /// ini にも書き戻す (承認時の書き戻しと同じ persist_keys)
+    unsafe fn delete_selected_key(hwnd: Hwnd) {
+        let sel = SendMessageW(GetDlgItem(hwnd, ID_KEY_LIST), LB_GETCURSEL as u32, 0, 0);
+        if sel < 0 {
+            set_status(hwnd, "削除する鍵を選んでください");
+            return;
+        }
+        let removed = {
+            let s = shared();
+            let mut keys = s.keys.lock().unwrap();
+            if (sel as usize) < keys.len() {
+                let k = keys.remove(sel as usize);
+                persist_keys(&keys);
+                Some((auth::fingerprint(&k), keys.len()))
+            } else {
+                None
+            }
+        };
+        if let Some((fp, left)) = removed {
+            log_line(&format!("key removed: {} ({} key(s) left)", fp, left));
+            set_status(hwnd, "鍵を削除しました");
+        }
+        refresh_key_list(hwnd);
+        refresh_pair_button(hwnd);
+    }
+
     /// 承認: クライアントの鍵を登録し、ini に書き戻して受付を閉じる
     fn approve_pairing() {
         let s = shared();
@@ -1411,18 +1760,26 @@ mod gui {
         }
     }
 
-    /// 拒否・期限切れなど、承認以外の終わり方を記録する
+    /// 拒否・期限切れなど、承認以外の終わり方を記録する。
+    /// 拒否したらクールダウンに入る (ダイアログ連打対策)
     fn finish_pairing(status: PairStatus) {
         let s = shared();
-        let mut g = s.pairing.lock().unwrap();
-        if let Some(p) = g.as_mut() {
-            if p.status == PairStatus::Pending {
-                p.status = status;
-                p.finished_at = Some(std::time::Instant::now());
-                if status == PairStatus::Denied {
-                    log_line("pairing denied");
+        let mut denied = false;
+        {
+            let mut g = s.pairing.lock().unwrap();
+            if let Some(p) = g.as_mut() {
+                if p.status == PairStatus::Pending {
+                    p.status = status;
+                    p.finished_at = Some(std::time::Instant::now());
+                    if status == PairStatus::Denied {
+                        log_line("pairing denied");
+                        denied = true;
+                    }
                 }
             }
+        }
+        if denied {
+            begin_pairing_cooldown(&s);
         }
     }
 
@@ -1430,11 +1787,18 @@ mod gui {
         if *DIALOG_HWND.lock().unwrap() != 0 {
             return;
         }
-        let (pairing_id, name, code) = {
+        let (pairing_id, name, code, meta) = {
             let s = shared();
             let g = s.pairing.lock().unwrap();
             match g.as_ref() {
-                Some(p) if p.status == PairStatus::Pending => (p.id.clone(), p.name.clone(), p.code.clone()),
+                Some(p) if p.status == PairStatus::Pending => (
+                    p.id.clone(),
+                    p.name.clone(),
+                    p.code.clone(),
+                    // なりすましを見分ける材料: 接続元 IP と鍵の
+                    // フィンガープリントも一緒に出す
+                    format!("接続元: {}　鍵: {}", p.peer, auth::fingerprint(&p.key)),
+                ),
                 _ => return,
             }
         };
@@ -1446,7 +1810,7 @@ mod gui {
             160,
             160,
             px(360),
-            px(252),
+            px(262),
             owner,
             0,
             GetModuleHandleW(std::ptr::null()),
@@ -1462,12 +1826,13 @@ mod gui {
         } else {
             format!("{} がペアリングを求めています", name)
         };
-        child(dlg, "STATIC", &who, 0, 16, 14, 328, 22, 0);
-        let code_h = child(dlg, "STATIC", &code, 0x00000001, 16, 44, 328, 58, 0); // SS_CENTER
+        child(dlg, "STATIC", &who, 0, 16, 12, 328, 20, 0);
+        child(dlg, "STATIC", &meta, 0, 16, 36, 328, 20, 0);
+        let code_h = child(dlg, "STATIC", &code, 0x00000001, 16, 62, 328, 56, 0); // SS_CENTER
         SendMessageW(code_h, WM_SETFONT, *BIG_FONT.lock().unwrap() as usize, 1);
-        child(dlg, "STATIC", "接続側に表示されたコードと同じか確認してください", 0, 16, 112, 328, 36, 0);
-        child(dlg, "BUTTON", "許可", 0, 16, 162, 150, 36, ID_PAIR_OK);
-        child(dlg, "BUTTON", "拒否", 0, 194, 162, 150, 36, ID_PAIR_NO);
+        child(dlg, "STATIC", "接続側に表示されたコードと同じか確認してください", 0, 16, 128, 328, 30, 0);
+        child(dlg, "BUTTON", "許可", 0, 16, 168, 150, 36, ID_PAIR_OK);
+        child(dlg, "BUTTON", "拒否", 0, 194, 168, 150, 36, ID_PAIR_NO);
         SetTimer(dlg, 1, 1000, 0);
         ShowWindow(dlg, 5);
         UpdateWindow(dlg);
@@ -1511,16 +1876,21 @@ mod gui {
                 // 自分の要求が終わった/差し替わった/期限切れなら閉じる
                 let s = shared();
                 let mut close = !dialog_is_current();
+                let mut expired = false;
                 if !close {
                     let mut g = s.pairing.lock().unwrap();
                     if let Some(p) = g.as_mut() {
                         if std::time::Instant::now() > p.expires_at {
                             p.status = PairStatus::Expired;
                             p.finished_at = Some(std::time::Instant::now());
-                            log_line("pairing expired (dialog timeout)");
-                            close = true;
+                            expired = true;
                         }
                     }
+                }
+                if expired {
+                    log_line("pairing expired (dialog timeout)");
+                    begin_pairing_cooldown(&s);
+                    close = true;
                 }
                 if close {
                     DestroyWindow(hwnd);
@@ -1560,10 +1930,16 @@ mod gui {
             }
             WM_TIMER => {
                 if w == 2 {
-                    // 赤枠オーバーレイの追随 (250ms 間隔)
+                    // 赤枠オーバーレイとプレビュー枠の追随 (250ms 間隔)
                     update_frame();
+                    update_preview();
                 } else {
                     refresh_pair_button(hwnd);
+                    // ペアリング承認で鍵が増えたら一覧へ反映する
+                    // (数が変わったときだけ作り直すので選択は飛ばない)
+                    if shared().keys.lock().unwrap().len() != *KEY_LIST_COUNT.lock().unwrap() {
+                        refresh_key_list(hwnd);
+                    }
                     // 通知を取りこぼしても、保留中の要求があればダイアログを出す
                     let pending = {
                         let s = shared();
@@ -1587,6 +1963,9 @@ mod gui {
                 }
                 if active && not_sharing && monitor_mode {
                     refresh_monitor_list(hwnd);
+                }
+                if active {
+                    refresh_key_list(hwnd);
                 }
                 0
             }
@@ -1724,6 +2103,9 @@ mod gui {
                             Some(std::time::Instant::now() + std::time::Duration::from_secs(120));
                         refresh_pair_button(hwnd);
                     }
+                    ID_KEY_DELETE => {
+                        delete_selected_key(hwnd);
+                    }
                     _ => {}
                 }
                 0
@@ -1798,7 +2180,7 @@ mod gui {
                 120,
                 120,
                 px(400),
-                px(410),
+                px(520),
                 0,
                 0,
                 GetModuleHandleW(std::ptr::null()),
@@ -1842,6 +2224,45 @@ mod gui {
                 std::ptr::null_mut(),
             );
             *FRAME_HWND.lock().unwrap() = fh;
+            // 未共有時のプレビュー枠オーバーレイ。実線の赤枠と違い、
+            // ドット線 (preview_proc が描く) で「まだ共有していない
+            // 候補」だと分かるようにする。背景はマゼンタで塗り、
+            // カラーキーで透明化する (ドットの隙間も透ける)。
+            // クリック透過＋最前面、自プロセスの窓なので窓列挙には
+            // 混ざらない。表示位置は update_preview が 250ms タイマで
+            // 候補に追随させる
+            let preview_class_name = wide("TouchCursorMCPPreview");
+            let preview_cls = WndClassW {
+                style: 0,
+                wnd_proc: preview_proc as *const () as usize,
+                cls_extra: 0,
+                wnd_extra: 0,
+                instance: GetModuleHandleW(std::ptr::null()),
+                icon: 0,
+                cursor: 0,
+                background: CreateSolidBrush(0x00FF00FF), // マゼンタ (キー色)
+                menu_name: std::ptr::null(),
+                class_name: preview_class_name.as_ptr(),
+            };
+            RegisterClassW(&preview_cls);
+            let ph = CreateWindowExW(
+                0x00000008 | 0x00000020 | 0x08000000 | 0x00000080 | 0x00080000, // TOPMOST | TRANSPARENT | NOACTIVATE | TOOLWINDOW | LAYERED
+                preview_class_name.as_ptr(),
+                wide("").as_ptr(),
+                0x80000000, // WS_POPUP
+                0,
+                0,
+                100,
+                100,
+                0,
+                0,
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::null_mut(),
+            );
+            if ph != 0 {
+                SetLayeredWindowAttributes(ph, 0x00FF00FF, 0, 0x00000001); // LWA_COLORKEY
+            }
+            *PREVIEW_HWND.lock().unwrap() = ph;
             child(hwnd, "STATIC", "共有する範囲", 0, 16, 12, 200, 20, 0);
             let r_screen = child(hwnd, "BUTTON", "画面全体", 0x00000009 | 0x00020000, 16, 36, 76, 22, ID_RADIO_SCREEN);
             let _r_window = child(hwnd, "BUTTON", "ウィンドウのみ", 0x00000009, 96, 36, 104, 22, ID_RADIO_WINDOW);
@@ -1856,6 +2277,11 @@ mod gui {
             let stop = child(hwnd, "BUTTON", "共有を止める", 0, 158, 264, 130, 30, ID_STOP);
             child(hwnd, "STATIC", "待機中", 0, 16, 306, 368, 20, ID_STATUS);
             child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 16, 336, 230, 28, ID_PAIR);
+            // 登録鍵の管理 (失効): 一覧はフィンガープリント表示で、
+            // 選んだ鍵をその場で削除できる
+            child(hwnd, "STATIC", "登録済み鍵", 0, 16, 374, 200, 20, 0);
+            child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 398, 368, 62, ID_KEY_LIST);
+            child(hwnd, "BUTTON", "選択した鍵を削除", 0, 16, 468, 180, 26, ID_KEY_DELETE);
             // 初期選択は画面全体 (範囲はこの窓で毎回選ぶ)。
             // 両リストとも、対応するモードを選ぶまで隠しておく
             SendMessageW(r_screen, BM_SETCHECK as u32, 1, 0);
@@ -1866,8 +2292,9 @@ mod gui {
             EnableWindow(region_btn, 0);
             EnableWindow(stop, 0);
             refresh_pair_button(hwnd);
+            refresh_key_list(hwnd);
             SetTimer(hwnd, 1, 1000, 0);
-            SetTimer(hwnd, 2, 250, 0); // 赤枠の追随用
+            SetTimer(hwnd, 2, 250, 0); // 赤枠とプレビュー枠の追随用
             ShowWindow(hwnd, 5);
             UpdateWindow(hwnd);
             let mut msg = Msg::default();
