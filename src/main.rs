@@ -34,6 +34,9 @@ struct Config {
     last_scope: Option<scope::SavedScope>,
     /// 起動時に前回の範囲で共有を自動開始するか (既定オフ)
     auto_start_scope: bool,
+    /// UI Automation の読み取り (ui_list / ui_detail) を有効にするか
+    /// (既定オフ。ピッカーのチェックボックスで持ち主が切り替える)
+    uia_enabled: bool,
 }
 
 fn exe_dir() -> std::path::PathBuf {
@@ -68,6 +71,11 @@ last_scope_window_title=
 last_scope_rect=
 last_scope_monitor_index=
 auto_start_scope=0
+# uia_enabled=1 lets operators read UI Automation element trees
+# (ui_list / ui_detail). The trees include elements that are not
+# visible on screen (covered or scrolled out). Default 0; toggled
+# from the sharing window, never by editing this file.
+uia_enabled=0
 ";
 
 fn load_config() -> Config {
@@ -85,6 +93,7 @@ fn load_config() -> Config {
         frame_width: frame::DEFAULT_FRAME_WIDTH,
         last_scope: None,
         auto_start_scope: false,
+        uia_enabled: false,
     };
     // 前回範囲は複数行に分かれているので、生の値を集めてから
     // 最後に組み立てる (組み立て規則は lib の scope が担う)
@@ -122,6 +131,7 @@ fn load_config() -> Config {
             "last_scope_rect" => last_rect = Some(v.trim().to_string()),
             "last_scope_monitor_index" => last_monitor = Some(v.trim().to_string()),
             "auto_start_scope" => cfg.auto_start_scope = scope::parse_auto_start(v),
+            "uia_enabled" => cfg.uia_enabled = uia::parse_uia_flag(v),
             _ => {}
         }
     }
@@ -255,6 +265,32 @@ fn persist_scope_settings(saved: Option<&scope::SavedScope>, auto_start: bool) {
     let _ = std::fs::write(&path, out.join("\n") + "\n");
 }
 
+/// UIA の有効/無効フラグ 1 行を ini に書き戻す (ピッカーでの
+/// チェック変更時)。persist_keys と同じく、対象行だけ差し替える
+/// (無ければ末尾に足す)
+fn persist_uia_flag(key: &str, on: bool) {
+    let path = exe_dir().join("TouchCursorMCP.ini");
+    let line = format!("{}={}", key, if on { "1" } else { "0" });
+    let prefix = format!("{}=", key);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_INI.to_string());
+    let mut out: Vec<String> = Vec::new();
+    let mut replaced = false;
+    for l in text.lines() {
+        if l.trim_start().starts_with(&prefix) {
+            if !replaced {
+                out.push(line.clone());
+                replaced = true;
+            }
+        } else {
+            out.push(l.to_string());
+        }
+    }
+    if !replaced {
+        out.push(line);
+    }
+    let _ = std::fs::write(&path, out.join("\n") + "\n");
+}
+
 // ---------- MCP中フラグ (TouchCursor 連携) ----------
 
 // ---------- 画像エンコード ----------
@@ -363,6 +399,11 @@ struct Shared {
     /// チェックボックスで持ち主が切り替え、ini に保存される)。
     /// 既定オフで、オフの間は従来どおり自動では再開しない
     auto_start_scope: Mutex<bool>,
+    /// UI Automation の読み取り (ui_list / ui_detail) が有効か
+    /// (ピッカーのチェックボックスで持ち主が切り替え、ini に
+    /// 保存される)。既定オフで、オフの間は UIA 系ツールは
+    /// すべて拒否される。変更はその場で門番に反映される
+    uia_enabled: Mutex<bool>,
 }
 
 impl Shared {
@@ -573,6 +614,97 @@ fn pointer_origin_unchecked(args: &serde_json::Value) -> Option<(i32, i32)> {
         wins.iter().find(|w| w.title.contains(title_arg.unwrap()))
     }?;
     win32::window_rect(target.hwnd).map(|r| (r.left, r.top))
+}
+
+/// win32 の矩形を lib (uia) の矩形へ写す
+fn ui_rect(r: Rect) -> uia::UiRect {
+    uia::UiRect {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    }
+}
+
+/// ui_list / ui_detail / ui_invoke 共通の門番。共有ゲートは
+/// call_tool の冒頭で済んでいる前提で、ここでは UIA の有効化と
+/// scope を確認する。UIA はピクセルではなく要素ツリーの経路で、
+/// 画面に見えていない要素も対象になり得るため、既定オフで
+/// 持ち主の明示的な有効化が要る。region では要素ツリーを任意の
+/// 矩形で切ることができないので、UIA 自体を提供しない
+/// (矩形と交差する要素、では意味が決まらないため)
+fn uia_gate(shared: &Shared, scope: &str) -> Result<(), String> {
+    if !*shared.uia_enabled.lock().unwrap() {
+        return Err(
+            "UI Automation is disabled: enable it in the TouchCursorMCP window first".into(),
+        );
+    }
+    if scope == "region" {
+        return Err("scope=region: UI Automation is not available for a free-form region scope (element trees cannot be cut by an arbitrary rectangle)".into());
+    }
+    Ok(())
+}
+
+/// ui_detail / ui_invoke の対象窓を scope 規則で解決する。
+/// 規則は screenshot_window と同じ方向: 窓モードは共有窓だけ
+/// (引数が無ければ共有窓、引数で別の窓を指したら拒否)、
+/// モニタモードは共有モニタ上の窓だけ (所属は窓の中心で判定
+/// する。lib の uia::window_on_monitor)、画面モードは任意。
+/// モニタ/画面モードで引数が無ければエラー (ui_list で一覧を
+/// 取ってから指定するのが前提)
+fn uia_target_window(
+    shared: &Shared,
+    scope: &str,
+    args: &serde_json::Value,
+) -> Result<win32::WindowInfo, String> {
+    let wins = win32::list_windows();
+    let find = |wins: &Vec<win32::WindowInfo>| -> Option<win32::WindowInfo> {
+        if let Some(hwnd) = args.get("hwnd").and_then(|v| v.as_i64()) {
+            wins.iter().find(|w| w.hwnd == hwnd).cloned()
+        } else if let Some(title) = args.get("title_contains").and_then(|v| v.as_str()) {
+            wins.iter().find(|w| w.title.contains(title)).cloned()
+        } else {
+            None
+        }
+    };
+    if scope == "window" {
+        let Some(shared_hwnd) = *shared.shared_hwnd.lock().unwrap() else {
+            return Err("scope=window: the shared window is gone".into());
+        };
+        if args.get("hwnd").is_some() || args.get("title_contains").is_some() {
+            return match find(&wins) {
+                Some(w) if w.hwnd == shared_hwnd => Ok(w),
+                Some(_) => Err("scope=window: only the shared window can be inspected".into()),
+                None => Err("window not found".into()),
+            };
+        }
+        return match wins.iter().find(|w| w.hwnd == shared_hwnd) {
+            Some(w) => Ok(w.clone()),
+            None => Err("scope=window: the shared window is gone".into()),
+        };
+    }
+    let Some(target) = find(&wins) else {
+        return Err("window not found: specify hwnd or title_contains (see ui_list)".into());
+    };
+    if scope == "monitor" {
+        let Some(mon) = shared.fixed_scope_rect() else {
+            return Err("scope=monitor: no monitor selected".into());
+        };
+        // 最小化窓は復元後の矩形で判定する (現在の矩形は画面外
+        // ダミーで、中心がモニタ外に出てしまうため)
+        let check = if target.minimized {
+            win32::window_normal_rect(target.hwnd).unwrap_or(target.rect)
+        } else {
+            target.rect
+        };
+        if !uia::window_on_monitor(ui_rect(check), ui_rect(mon)) {
+            return Err(format!(
+                "scope=monitor: window is not on the shared monitor: \"{}\"",
+                target.title
+            ));
+        }
+    }
+    Ok(target)
 }
 
 /// 原点があれば窓内座標として絶対座標へ直し、無ければ
@@ -1053,6 +1185,118 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
                 Err(e) => err_logged(name, e),
             }
         }
+        "ui_list" => {
+            // UIA で見える窓の一覧 (読み取り専用)。対象集合は
+            // scope で決まる: 窓モードは共有窓だけ (他の窓の題名を
+            // 渡さない方針は list_windows と同じ)、モニタモードは
+            // 共有モニタ上の窓だけ (中心で判定)、画面モードは全部。
+            // region は uia_gate で拒否済み
+            if let Err(e) = uia_gate(shared, &scope) {
+                return err_logged(name, e);
+            }
+            let mut wins = win32::list_windows();
+            if scope == "window" {
+                let hwnd = *shared.shared_hwnd.lock().unwrap();
+                wins.retain(|w| Some(w.hwnd) == hwnd);
+            } else if scope == "monitor" {
+                match shared.fixed_scope_rect() {
+                    Some(mon) => {
+                        let mon = ui_rect(mon);
+                        wins.retain(|w| {
+                            let check = if w.minimized {
+                                win32::window_normal_rect(w.hwnd).unwrap_or(w.rect)
+                            } else {
+                                w.rect
+                            };
+                            uia::window_on_monitor(ui_rect(check), mon)
+                        });
+                    }
+                    None => wins.clear(),
+                }
+            }
+            let hwnds: Vec<i64> = wins.iter().map(|w| w.hwnd).collect();
+            let probes = uia_client::probe_windows(&hwnds);
+            let answered = probes.iter().filter(|p| p.responded).count();
+            log_line(&format!(
+                "ui_list: {} window(s), {} answered UI Automation",
+                wins.len(),
+                answered
+            ));
+            let wins_json: Vec<serde_json::Value> = wins
+                .iter()
+                .zip(probes.iter())
+                .map(|(w, p)| {
+                    serde_json::json!({
+                        "hwnd": w.hwnd, "title": w.title,
+                        "process_id": win32::window_process_id(w.hwnd),
+                        "left": w.rect.left, "top": w.rect.top,
+                        "right": w.rect.right, "bottom": w.rect.bottom,
+                        "minimized": w.minimized,
+                        "uia": p.responded, "element_count": p.element_count
+                    })
+                })
+                .collect();
+            tool_text(serde_json::json!({"windows": wins_json}).to_string())
+        }
+        "ui_detail" => {
+            // 1 窓の要素ツリー (読み取り専用)。要素は「地図」で、
+            // 実際の操作は矩形を使った通常の入力ツールで行う
+            // (ピクセル経路の scope・遮蔽の意味論を保つため)
+            if let Err(e) = uia_gate(shared, &scope) {
+                return err_logged(name, e);
+            }
+            let target = match uia_target_window(shared, &scope, args) {
+                Ok(w) => w,
+                Err(e) => return err_logged(name, e),
+            };
+            let filter = uia::DetailFilter {
+                name_contains: args
+                    .get("name_contains")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
+                control_type: args
+                    .get("control_type")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
+            };
+            let caps = uia::WalkCaps::from_args(
+                get_i("max_depth").map(|v| v as i64),
+                get_i("max_items").map(|v| v as i64),
+            );
+            let out = uia_client::walk_window(target.hwnd, &filter, caps);
+            if out.rows.is_empty() && !out.notes.is_empty() {
+                // 窓はあるのに UIA が応答しない等、1 件も取れな
+                // かった理由はエラーとして返す (空の成功と
+                // 区別するため)
+                return err_logged(name, out.notes[0].clone());
+            }
+            log_line(&format!(
+                "ui_detail: \"{}\" {} element(s){}",
+                target.title,
+                out.rows.len(),
+                if out.truncated { " (truncated)" } else { "" }
+            ));
+            let elems: Vec<serde_json::Value> = out
+                .rows
+                .iter()
+                .map(|r| {
+                    serde_json::json!({
+                        "name": r.name, "control_type": r.control_type,
+                        "left": r.rect.left, "top": r.rect.top,
+                        "right": r.rect.right, "bottom": r.rect.bottom,
+                        "is_enabled": r.is_enabled, "is_offscreen": r.is_offscreen,
+                        "depth": r.depth
+                    })
+                })
+                .collect();
+            tool_text(
+                serde_json::json!({
+                    "hwnd": target.hwnd, "title": target.title,
+                    "elements": elems, "truncated": out.truncated, "notes": out.notes
+                })
+                .to_string(),
+            )
+        }
         "batch" => {
             // 入力系ツールだけを 1 回の呼び出しで順に実行する。
             // 各 op の実行はこの call_tool 自身を再帰で通すので、共有
@@ -1171,6 +1415,10 @@ fn tools_list() -> serde_json::Value {
              "inputSchema": s(serde_json::json!({"keys": {"type": "string"}}), serde_json::json!(["keys"]))},
             {"name": "ime_status", "description": "Read the foreground window's IME state: open/closed and the conversion mode (hiragana / katakana / alphanumeric), decoded from the raw IME_CMODE flags. Read-only; never changes the IME state. Returns mode \"unavailable\" with a note when the state cannot be read (e.g. the foreground window has no IME window).",
              "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},
+            {"name": "ui_list", "description": "List the windows UI Automation can see within the sharing scope (hwnd, title, process id, bounding rect, whether UIA answered, rough element count). Read-only. Requires the owner to have enabled UI Automation in the bridge window; not available in region scope.",
+             "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},
+            {"name": "ui_detail", "description": "Read the UI Automation element tree of one window (hwnd or title_contains; in window scope the shared window is the default and the only target). Returns compact rows (name, control type, absolute bounding rect, is_enabled, is_offscreen, depth), optionally filtered by name_contains / control_type, capped by max_depth / max_items and a time budget; \"truncated\": true means the walk was cut. Read-only: elements are a map - act on the returned rects with the normal input tools. Requires UI Automation enabled by the owner; not available in region scope.",
+             "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name_contains": {"type": "string"}, "control_type": {"type": "string"}, "max_depth": {"type": "integer"}, "max_items": {"type": "integer"}}), serde_json::json!([]))},
             {"name": "batch", "description": "Run several input tools in order as one call: {\"ops\": [{\"tool\": \"click\", \"args\": {...}}, ...]}. Only input tools are allowed (click, mouse_move, scroll, drag, mouse_down, mouse_up, key, type_text, activate_window). Each op goes through the normal dispatch (sharing gate, scope checks, action log). Stops at the first error; the result lists every op as ok / error / skipped.",
              "inputSchema": s(serde_json::json!({"ops": {"type": "array", "items": {"type": "object", "properties": {"tool": {"type": "string"}, "args": {"type": "object"}}, "required": ["tool"]}}}), serde_json::json!(["ops"]))}
         ]
@@ -1628,6 +1876,7 @@ fn main() {
         frame_width: Mutex::new(loaded.frame_width),
         last_scope: Mutex::new(loaded.last_scope),
         auto_start_scope: Mutex::new(loaded.auto_start_scope),
+        uia_enabled: Mutex::new(loaded.uia_enabled),
     });
     {
         let s = Arc::clone(&shared);
@@ -1639,7 +1888,7 @@ fn main() {
 // ---------- 共有ピッカー窓 ----------
 
 mod gui {
-    use super::{auth, begin_pairing_cooldown, log_line, persist_frame_settings, persist_keys, persist_scope_settings, win32, PairStatus, Shared};
+    use super::{auth, begin_pairing_cooldown, log_line, persist_frame_settings, persist_keys, persist_scope_settings, persist_uia_flag, win32, PairStatus, Shared};
     use touchcursor_mcp::frame;
     use touchcursor_mcp::scope;
     use std::ffi::c_void;
@@ -1697,6 +1946,8 @@ mod gui {
     const ID_WIDTH_SPIN: i32 = 233;
     /// 「前回の範囲で共有を開始する」チェックボックス
     const ID_AUTO_START: i32 = 234;
+    /// 「UI Automation を有効にする」チェックボックス (読み取り)
+    const ID_UIA_ENABLE: i32 = 235;
 
     const WM_DRAWITEM: u32 = 0x002B;
     /// WM_COMMAND の通知コード (wparam 上位ワード)
@@ -2205,6 +2456,7 @@ mod gui {
             ID_START,
             ID_STOP,
             ID_AUTO_START,
+            ID_UIA_ENABLE,
             ID_FRAME_LABEL,
             ID_FRAME_CUSTOM,
             ID_WIDTH_LABEL,
@@ -3205,6 +3457,20 @@ mod gui {
                             if on { "enabled" } else { "disabled" }
                         ));
                     }
+                    ID_UIA_ENABLE => {
+                        // UIA の読み取り (ui_list / ui_detail) の
+                        // 切り替え。状態はその場で ini に保存し、
+                        // ツールの門番へ即反映される (共有中でも
+                        // 切り替えられる)
+                        let s = shared();
+                        let on = SendMessageW(GetDlgItem(hwnd, ID_UIA_ENABLE), BM_GETCHECK as u32, 0, 0) == 1;
+                        *s.uia_enabled.lock().unwrap() = on;
+                        persist_uia_flag("uia_enabled", on);
+                        log_line(&format!(
+                            "UI Automation (read): {}",
+                            if on { "enabled" } else { "disabled" }
+                        ));
+                    }
                     ID_PAIR => {
                         // 追加のクライアント向けに 120 秒だけ受付を開く
                         let s = shared();
@@ -3314,9 +3580,9 @@ mod gui {
             // 窓サイズは「欲しいクライアント領域」から逆算する。
             // タイトルバーや枠の分を直書きで足すと、環境によっては
             // 高さが足りず最下段のコントロールが切れるため。
-            // クライアントは 400x428 (タブ 384x360 + タブ外の状態行
+            // クライアントは 400x464 (タブ 384x396 + タブ外の状態行
             // 20 と上下の余白)
-            let mut want = win32::Rect { left: 0, top: 0, right: px(400), bottom: px(428) };
+            let mut want = win32::Rect { left: 0, top: 0, right: px(400), bottom: px(464) };
             AdjustWindowRectEx(&mut want, 0x00C80000, 0, 0);
             let (win_w, win_h) = (want.right - want.left, want.bottom - want.top);
             // 位置は従来どおり (120, 120)。ただし窓がワークエリアの
@@ -3433,7 +3699,7 @@ mod gui {
                 size: std::mem::size_of::<InitCommonControlsExT>() as u32,
                 icc: 0x00000008 | 0x00000010, // ICC_TAB_CLASSES | ICC_UPDOWN_CLASS
             });
-            let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 360, ID_TAB);
+            let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 396, ID_TAB);
             for (i, label) in ["共有", "ペアリング・鍵"].iter().enumerate() {
                 let mut text = wide(label);
                 let item = TcItemW {
@@ -3465,25 +3731,32 @@ mod gui {
             // 枠設定と同じく共有中でも切り替えられ、変更はその場
             // で ini に保存される (効くのは次回起動時)
             child(hwnd, "BUTTON", "前回の範囲で共有を開始する", 0x00000003, 16, 330, 250, 22, ID_AUTO_START); // BS_AUTOCHECKBOX
+            // UIA の読み取り (ui_list / ui_detail) の有効化 (既定
+            // オフ)。要素ツリーは画面に見えていない要素も対象に
+            // なることを、ラベルで正直に伝える。自動開始と同じく
+            // 共有中でも切り替えられ、変更はその場で ini に保存
+            // されてツールの門番へ即反映される。ラベルが長いので
+            // 折り返し (BS_MULTILINE) で 2 行に取る
+            child(hwnd, "BUTTON", "UI Automation を有効にする（見えていない要素も対象になります）", 0x00000003 | 0x00002000, 16, 354, 368, 34, ID_UIA_ENABLE); // BS_AUTOCHECKBOX | BS_MULTILINE
             // --- 枠 (プレビュー/共有中) の色と太さ。両枠で共通の
             // 設定で、変更はプレビューへ即反映され ini にも残る。
             // 共有中でも変えられるよう、set_sharing_ui の無効化
             // 対象には入れない
-            child(hwnd, "STATIC", "枠の色", 0, 16, 364, 44, 20, ID_FRAME_LABEL);
+            child(hwnd, "STATIC", "枠の色", 0, 16, 400, 44, 20, ID_FRAME_LABEL);
             for i in 0..FRAME_PRESETS.len() {
                 // BS_OWNERDRAW: 中身は draw_swatch が描く
-                child(hwnd, "BUTTON", "", 0x0000000B, 62 + i as i32 * 24, 360, 20, 20, ID_SWATCH_BASE + i as i32);
+                child(hwnd, "BUTTON", "", 0x0000000B, 62 + i as i32 * 24, 396, 20, 20, ID_SWATCH_BASE + i as i32);
             }
-            child(hwnd, "BUTTON", "カスタム", 0, 232, 358, 62, 24, ID_FRAME_CUSTOM);
-            child(hwnd, "STATIC", "太さ", 0, 300, 364, 26, 20, ID_WIDTH_LABEL);
-            let width_edit = child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 328, 360, 40, 22, ID_WIDTH_EDIT); // ES_NUMBER | WS_BORDER
+            child(hwnd, "BUTTON", "カスタム", 0, 232, 394, 62, 24, ID_FRAME_CUSTOM);
+            child(hwnd, "STATIC", "太さ", 0, 300, 400, 26, 20, ID_WIDTH_LABEL);
+            let width_edit = child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 328, 396, 40, 22, ID_WIDTH_EDIT); // ES_NUMBER | WS_BORDER
             let spin = child(
                 hwnd,
                 "msctls_updown32",
                 "",
                 0x0002 | 0x0004 | 0x0020 | 0x0080, // UDS_SETBUDDYINT | ALIGNRIGHT | ARROWKEYS | NOTHOUSANDS
                 328,
-                360,
+                396,
                 16,
                 22,
                 ID_WIDTH_SPIN,
@@ -3504,7 +3777,7 @@ mod gui {
             // 共有の状態も鍵操作のフィードバックもここ1か所に出す。
             // どちらのタブを見ていても常に読めるよう、apply_tab の
             // 表示/非表示の対象にはしない
-            child(hwnd, "STATIC", "待機中", 0, 16, 400, 368, 20, ID_STATUS);
+            child(hwnd, "STATIC", "待機中", 0, 16, 436, 368, 20, ID_STATUS);
             // 初期選択は画面全体。ただし前回範囲の記憶があれば、
             // preselect_last_scope がそちらへ合わせ直す。
             // 両リストとも、対応するモードを選ぶまで隠しておく
@@ -3517,6 +3790,9 @@ mod gui {
             EnableWindow(stop, 0);
             if *shared.auto_start_scope.lock().unwrap() {
                 SendMessageW(GetDlgItem(hwnd, ID_AUTO_START), BM_SETCHECK as u32, 1, 0);
+            }
+            if *shared.uia_enabled.lock().unwrap() {
+                SendMessageW(GetDlgItem(hwnd, ID_UIA_ENABLE), BM_SETCHECK as u32, 1, 0);
             }
             refresh_pair_button(hwnd);
             refresh_key_list(hwnd);
