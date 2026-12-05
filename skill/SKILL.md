@@ -119,6 +119,24 @@ screenshots (e.g. a planned sequence of clicks); keep verifying with a
 capture after the batch, since a mid-batch failure leaves the rest
 unexecuted.
 
+Window-relative targeting: `click`, `mouse_move`, `scroll`,
+`mouse_down`, `mouse_up` and `drag` all accept optional
+`{"hwnd": N}` or `{"title_contains": "..."}`. The coordinates are
+then relative to that window's top-left and are resolved against
+the window's current position when the action executes — so the
+window moving between your screenshot and your click no longer
+makes the coordinates stale. Prefer this whenever you are driving
+one specific window: read the point off a `screenshot_window`
+image of that window and pass it back with the same window
+target, with no offset arithmetic. Scope rules match
+`screenshot_window` (in window-scope sharing only the shared
+window can be targeted; in region/monitor scope the window must
+intersect the shared rectangle; a minimized target window is an
+error). For `drag`, both endpoints are relative to the same
+window. One exception: a `mouse_up` for a button held by
+`mouse_down` falls back to plain absolute coordinates if the
+window can no longer be found, so a release is never blocked.
+
 In window-scope sharing, `list_windows` returns only the shared window
 (other windows' titles are not exposed to the operator),
 `screenshot_window` on any other window is refused, and capturing a
