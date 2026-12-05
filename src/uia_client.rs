@@ -1,0 +1,498 @@
+//! UI Automation のクライアント実装 (bin 専用、Windows のみ)。
+//!
+//! 設計の要点:
+//! - UIA の呼び出しはすべて専用のワーカースレッドで行い、呼び出し
+//!   側はチャネルで結果を待つ (必ずタイムアウト付き)。応答しない
+//!   アプリの窓があっても、ツール呼び出し自体は必ず期限内に
+//!   戻る。ぶら下がったワーカーはプロセス終了まで残ることが
+//!   あるが、呼び出し側がそれを待つことはない
+//! - 走査は ControlView の深さ優先。要素の取得は 1 件ずつ行い、
+//!   件数・深さ・時間の上限 (lib の WalkLedger) を要素ごとに
+//!   確認する。結果は途中分も含めて返す (truncated で申告する)
+//! - ここが触るのは読み取り (プロパティ取得) と、ui_invoke の
+//!   パターン呼び出しだけ。パターンの要否や対象の一意性などの
+//!   判断は lib (uia) が担い、ここは COM の実行に徹する
+
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use touchcursor_mcp::uia;
+
+/// ui_list での 1 窓分の応答確認の結果
+#[derive(Clone, Debug)]
+pub struct WindowProbe {
+    /// UIA でその窓の要素が取れたか
+    pub responded: bool,
+    /// 子孫要素のおおよその数 (数えられた場合だけ)
+    pub element_count: Option<usize>,
+}
+
+/// ui_detail の走査結果。打ち切り時は途中までの行と
+/// truncated = true が返る (黙って切り捨てない)
+pub struct WalkOutcome {
+    pub rows: Vec<uia::ElementRow>,
+    pub truncated: bool,
+    pub notes: Vec<String>,
+}
+
+/// ui_invoke の成功時の結果 (どの要素に何をしたかの記録用)
+pub struct InvokeOutcome {
+    pub element_name: String,
+    pub control_type: String,
+}
+
+/// ui_list 用: 窓ごとに UIA の応答を調べ、入力と同じ順で返す。
+/// 期限までに報告の無かった窓は responded = false で埋める
+/// (1 つの窓の無応答で、他の窓の結果まで失わないため、結果は
+/// 窓ごとに逐次送る)
+pub fn probe_windows(hwnds: &[i64]) -> Vec<WindowProbe> {
+    #[cfg(windows)]
+    {
+        win::probe_windows(hwnds)
+    }
+    #[cfg(not(windows))]
+    {
+        hwnds
+            .iter()
+            .map(|_| WindowProbe {
+                responded: false,
+                element_count: None,
+            })
+            .collect()
+    }
+}
+
+/// ui_detail 用: 1 つの窓の要素ツリーを走査する
+pub fn walk_window(hwnd: i64, filter: &uia::DetailFilter, caps: uia::WalkCaps) -> WalkOutcome {
+    #[cfg(windows)]
+    {
+        win::walk_window(hwnd, filter, caps)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (filter, caps);
+        WalkOutcome {
+            rows: Vec::new(),
+            truncated: false,
+            notes: vec!["UI Automation is only available on Windows".into()],
+        }
+    }
+}
+
+/// ui_invoke 用: 対象要素をその場で引き直し、パターンを実行する
+pub fn invoke_on_element(
+    hwnd: i64,
+    query: &uia::TargetQuery,
+    action: uia::InvokeAction,
+    value: Option<&str>,
+    timeout: Duration,
+) -> Result<InvokeOutcome, String> {
+    #[cfg(windows)]
+    {
+        win::invoke_on_element(hwnd, query, action, value, timeout)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, query, action, value, timeout);
+        Err("UI Automation is only available on Windows".into())
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use super::*;
+    use windows::core::BSTR;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
+    };
+    use windows::Win32::UI::Accessibility::{
+        IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
+        IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
+        IUIAutomationTreeWalker, IUIAutomationValuePattern, CUIAutomation, TreeScope_Descendants,
+        UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_SelectionItemPatternId,
+        UIA_TogglePatternId, UIA_ValuePatternId,
+    };
+
+    /// ui_invoke の対象探索での走査上限 (深さと訪問数)。
+    /// detail の上限より広く取るが、無制限にはしない
+    const SEARCH_MAX_DEPTH: usize = 32;
+    const SEARCH_MAX_VISITED: usize = 8192;
+
+    /// ワーカースレッドで UIA を作る。COM はスレッドごとに
+    /// 初期化し、UIA オブジェクトは作ったスレッドからだけ使う
+    unsafe fn new_uia() -> Result<IUIAutomation, String> {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)
+            .map_err(|e| format!("UI Automation is unavailable: {}", e))
+    }
+
+    unsafe fn element_from_hwnd(uia: &IUIAutomation, hwnd: i64) -> Result<IUIAutomationElement, String> {
+        uia.ElementFromHandle(HWND(hwnd as *mut std::ffi::c_void))
+            .map_err(|e| format!("window did not answer UI Automation: {}", e))
+    }
+
+    /// 要素から 1 行分を読む。外接矩形が読めない (要素が消えた)
+    /// 場合は None で、その要素の部分木ごと飛ばす
+    unsafe fn read_row(el: &IUIAutomationElement, depth: usize) -> Option<uia::ElementRow> {
+        let r = el.CurrentBoundingRectangle().ok()?;
+        Some(uia::ElementRow {
+            name: el.CurrentName().map(|b| b.to_string()).unwrap_or_default(),
+            control_type: uia::control_type_name(
+                el.CurrentControlType().map(|c| c.0).unwrap_or(0),
+            ),
+            rect: uia::UiRect {
+                left: r.left,
+                top: r.top,
+                right: r.right,
+                bottom: r.bottom,
+            },
+            is_enabled: el.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
+            is_offscreen: el.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false),
+            depth,
+        })
+    }
+
+    /// ControlView を深さ優先で歩く。visit が false を返したら
+    /// 全体を止める。子・兄弟の取得失敗 (要素が消えた、ビューに
+    /// 無い) は「そこで終わり」として扱う
+    unsafe fn traverse(
+        walker: &IUIAutomationTreeWalker,
+        root: &IUIAutomationElement,
+        max_depth: usize,
+        visit: &mut dyn FnMut(&IUIAutomationElement, usize) -> bool,
+    ) {
+        let mut stack: Vec<(IUIAutomationElement, usize)> = vec![(root.clone(), 0)];
+        while let Some((el, depth)) = stack.pop() {
+            if !visit(&el, depth) {
+                return;
+            }
+            if depth >= max_depth {
+                continue;
+            }
+            // 子を元の並びで visit するため、集めてから逆順に積む
+            let mut children = Vec::new();
+            let mut cur = walker.GetFirstChildElement(&el).ok();
+            while let Some(child) = cur.take() {
+                cur = walker.GetNextSiblingElement(&child).ok();
+                children.push(child);
+            }
+            for child in children.into_iter().rev() {
+                stack.push((child, depth + 1));
+            }
+        }
+    }
+
+    pub fn probe_windows(hwnds: &[i64]) -> Vec<WindowProbe> {
+        let n = hwnds.len();
+        // 全体の期限: 窓が増えても際限なく待たない
+        let overall = Duration::from_millis((1500 + 800 * n as u64).min(12_000));
+        let (tx, rx) = mpsc::channel::<(usize, WindowProbe)>();
+        let targets: Vec<i64> = hwnds.to_vec();
+        std::thread::spawn(move || {
+            let uia = match unsafe { new_uia() } {
+                Ok(u) => u,
+                Err(_) => return,
+            };
+            for (i, hwnd) in targets.iter().enumerate() {
+                let probe = unsafe { probe_one(&uia, *hwnd) };
+                if tx.send((i, probe)).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut out: Vec<Option<WindowProbe>> = (0..n).map(|_| None).collect();
+        let deadline = Instant::now() + overall;
+        let mut got = 0;
+        while got < n {
+            let Some(remain) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            match rx.recv_timeout(remain) {
+                Ok((i, probe)) => {
+                    out[i] = Some(probe);
+                    got += 1;
+                }
+                Err(_) => break,
+            }
+        }
+        out.into_iter()
+            .map(|p| {
+                p.unwrap_or(WindowProbe {
+                    responded: false,
+                    element_count: None,
+                })
+            })
+            .collect()
+    }
+
+    /// 1 窓分の応答確認: 要素が取れて軽いプロパティが読めれば
+    /// 「応答あり」。要素数は子孫の一括列挙で数える (重い窓では
+    /// ここが時間を使う。数えられなければ None でよい)
+    unsafe fn probe_one(uia: &IUIAutomation, hwnd: i64) -> WindowProbe {
+        let none = WindowProbe {
+            responded: false,
+            element_count: None,
+        };
+        let el = match element_from_hwnd(uia, hwnd) {
+            Ok(el) => el,
+            Err(_) => return none,
+        };
+        if el.CurrentControlType().is_err() {
+            return none;
+        }
+        let count = (|| {
+            let cond = uia.CreateTrueCondition().ok()?;
+            let arr = el.FindAll(TreeScope_Descendants, &cond).ok()?;
+            arr.Length().ok().map(|l| l as usize)
+        })();
+        WindowProbe {
+            responded: true,
+            element_count: count,
+        }
+    }
+
+    enum WalkMsg {
+        Rows(Vec<uia::ElementRow>),
+        Done { truncated: bool },
+        Failed(String),
+    }
+
+    pub fn walk_window(hwnd: i64, filter: &uia::DetailFilter, caps: uia::WalkCaps) -> WalkOutcome {
+        let (tx, rx) = mpsc::channel::<WalkMsg>();
+        let filter = filter.clone();
+        std::thread::spawn(move || {
+            let uia = match unsafe { new_uia() } {
+                Ok(u) => u,
+                Err(e) => {
+                    let _ = tx.send(WalkMsg::Failed(e));
+                    return;
+                }
+            };
+            let root = match unsafe { element_from_hwnd(&uia, hwnd) } {
+                Ok(el) => el,
+                Err(e) => {
+                    let _ = tx.send(WalkMsg::Failed(e));
+                    return;
+                }
+            };
+            let walker = match unsafe { uia.ControlViewWalker() } {
+                Ok(w) => w,
+                Err(e) => {
+                    let _ = tx.send(WalkMsg::Failed(format!("UI Automation walker unavailable: {}", e)));
+                    return;
+                }
+            };
+            let started = Instant::now();
+            let mut ledger = uia::WalkLedger::new(caps);
+            let mut batch: Vec<uia::ElementRow> = Vec::new();
+            unsafe {
+                traverse(&walker, &root, caps.max_depth, &mut |el, depth| {
+                    if !ledger.can_continue(started.elapsed()) {
+                        // 件数上限か時間切れ。どちらも不完全な結果
+                        ledger.mark_truncated();
+                        return false;
+                    }
+                    let Some(row) = read_row(el, depth) else {
+                        return true; // 要素が消えた。部分木ごと飛ばす
+                    };
+                    // 深さ上限の要素に子があるなら、掘れなかった
+                    // 分だけ結果は不完全になる
+                    if depth >= caps.max_depth
+                        && walker.GetFirstChildElement(el).is_ok()
+                    {
+                        ledger.mark_truncated();
+                    }
+                    if filter.matches(&row.name, &row.control_type) {
+                        if !ledger.record() {
+                            return false;
+                        }
+                        batch.push(row);
+                        if batch.len() >= 32 {
+                            let rows = std::mem::take(&mut batch);
+                            if tx.send(WalkMsg::Rows(rows)).is_err() {
+                                return false;
+                            }
+                        }
+                    }
+                    true
+                });
+            }
+            if !batch.is_empty() {
+                let _ = tx.send(WalkMsg::Rows(batch));
+            }
+            let _ = tx.send(WalkMsg::Done {
+                truncated: ledger.truncated(),
+            });
+        });
+        // 呼び出し側の待ちは「時間予算 + 猶予」。ワーカーが予算内で
+        // 自ら止めるのが本筋で、ここは無応答アプリへの保険
+        let deadline = Instant::now() + caps.budget + Duration::from_secs(2);
+        let mut out = WalkOutcome {
+            rows: Vec::new(),
+            truncated: false,
+            notes: Vec::new(),
+        };
+        loop {
+            let Some(remain) = deadline.checked_duration_since(Instant::now()) else {
+                out.truncated = true;
+                out.notes.push(
+                    "UIA walk did not finish within the time budget; partial result".into(),
+                );
+                return out;
+            };
+            match rx.recv_timeout(remain) {
+                Ok(WalkMsg::Rows(rows)) => out.rows.extend(rows),
+                Ok(WalkMsg::Done { truncated }) => {
+                    out.truncated = truncated;
+                    return out;
+                }
+                Ok(WalkMsg::Failed(e)) => {
+                    out.notes.push(e);
+                    return out;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    out.truncated = true;
+                    out.notes.push(
+                        "UIA walk did not finish within the time budget; partial result".into(),
+                    );
+                    return out;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    out.truncated = true;
+                    out.notes.push("UIA worker stopped unexpectedly".into());
+                    return out;
+                }
+            }
+        }
+    }
+
+    pub fn invoke_on_element(
+        hwnd: i64,
+        query: &uia::TargetQuery,
+        action: uia::InvokeAction,
+        value: Option<&str>,
+        timeout: Duration,
+    ) -> Result<InvokeOutcome, String> {
+        let (tx, rx) = mpsc::channel::<Result<InvokeOutcome, String>>();
+        let query = query.clone();
+        let value = value.map(|v| v.to_string());
+        std::thread::spawn(move || {
+            let result = unsafe { do_invoke(hwnd, &query, action, value.as_deref()) };
+            let _ = tx.send(result);
+        });
+        match rx.recv_timeout(timeout) {
+            Ok(r) => r,
+            Err(_) => Err(
+                "UI Automation did not respond in time (the target application may be busy)"
+                    .into(),
+            ),
+        }
+    }
+
+    unsafe fn do_invoke(
+        hwnd: i64,
+        query: &uia::TargetQuery,
+        action: uia::InvokeAction,
+        value: Option<&str>,
+    ) -> Result<InvokeOutcome, String> {
+        let uia = new_uia()?;
+        let root = element_from_hwnd(&uia, hwnd)?;
+        let walker = uia
+            .ControlViewWalker()
+            .map_err(|e| format!("UI Automation walker unavailable: {}", e))?;
+        // 対象は実行のたびに引き直す。候補は (要素, 名前, 種別) で
+        // 集め、lib の照合で一意に特定できた場合だけ実行する
+        let mut found: Vec<(IUIAutomationElement, String, String)> = Vec::new();
+        let mut visited = 0usize;
+        let mut capped = false;
+        traverse(&walker, &root, SEARCH_MAX_DEPTH, &mut |el, _depth| {
+            visited += 1;
+            if visited > SEARCH_MAX_VISITED {
+                capped = true;
+                return false;
+            }
+            let name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+            let ct = uia::control_type_name(el.CurrentControlType().map(|c| c.0).unwrap_or(0));
+            if query.matches(&name, &ct) {
+                found.push((el.clone(), name, ct));
+            }
+            true
+        });
+        let picked = match uia::pick_unique(found) {
+            Ok(p) => p,
+            Err(f) => {
+                let mut msg = f.describe(query);
+                if capped {
+                    msg.push_str(" (the search hit its size cap; narrow the query)");
+                }
+                return Err(msg);
+            }
+        };
+        let (el, name, ct) = picked;
+        run_pattern(&el, action, value)?;
+        Ok(InvokeOutcome {
+            element_name: name,
+            control_type: ct,
+        })
+    }
+
+    /// パターンを取得して実行する。要素がそのパターンを持たな
+    /// ければ、その旨を明確なエラーにする (黙って別の手段に
+    /// 落ちることはしない)
+    unsafe fn run_pattern(
+        el: &IUIAutomationElement,
+        action: uia::InvokeAction,
+        value: Option<&str>,
+    ) -> Result<(), String> {
+        let unsupported = || {
+            format!(
+                "element does not support the {} pattern (action: {})",
+                action.pattern_name(),
+                action.as_str()
+            )
+        };
+        let failed = |e: windows::core::Error| format!("{} failed: {}", action.as_str(), e);
+        match action {
+            uia::InvokeAction::Invoke => {
+                let p = el
+                    .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                    .map_err(|_| unsupported())?;
+                p.Invoke().map_err(failed)
+            }
+            uia::InvokeAction::Toggle => {
+                let p = el
+                    .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                    .map_err(|_| unsupported())?;
+                p.Toggle().map_err(failed)
+            }
+            uia::InvokeAction::Expand | uia::InvokeAction::Collapse => {
+                let p = el
+                    .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                        UIA_ExpandCollapsePatternId,
+                    )
+                    .map_err(|_| unsupported())?;
+                if matches!(action, uia::InvokeAction::Expand) {
+                    p.Expand().map_err(failed)
+                } else {
+                    p.Collapse().map_err(failed)
+                }
+            }
+            uia::InvokeAction::Select => {
+                let p = el
+                    .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                        UIA_SelectionItemPatternId,
+                    )
+                    .map_err(|_| unsupported())?;
+                p.Select().map_err(failed)
+            }
+            uia::InvokeAction::SetValue => {
+                let p = el
+                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .map_err(|_| unsupported())?;
+                let v = BSTR::from(value.unwrap_or(""));
+                p.SetValue(&v).map_err(failed)
+            }
+        }
+    }
+}

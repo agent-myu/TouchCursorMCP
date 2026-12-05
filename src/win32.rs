@@ -845,6 +845,19 @@ pub fn window_title(hwnd: i64) -> Option<String> {
     }
 }
 
+/// hwnd の所有プロセス ID (取れなければ None)。ui_list の表示用
+pub fn window_process_id(hwnd: i64) -> Option<u32> {
+    unsafe {
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd as Hwnd, &mut pid);
+        if pid == 0 {
+            None
+        } else {
+            Some(pid)
+        }
+    }
+}
+
 pub fn list_windows() -> Vec<WindowInfo> {
     // 複数スレッドから呼ばれるため、列挙中はロックする
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

@@ -1,6 +1,7 @@
 //! TouchCursorMCP: myu がこの PC を見て操作するための橋。
 //! HTTP で MCP の最小サブセット (JSON-RPC) を話し、公開鍵認証で守る。
 
+mod uia_client;
 mod win32;
 
 use touchcursor_mcp::auth;
@@ -10,6 +11,7 @@ use touchcursor_mcp::frame;
 use touchcursor_mcp::ime;
 use touchcursor_mcp::pointer;
 use touchcursor_mcp::scope;
+use touchcursor_mcp::uia;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::io::{BufRead, BufReader, Read, Write};
