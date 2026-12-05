@@ -47,12 +47,15 @@ mod tests {
     }
 
     #[test]
-    fn captures_and_batch_itself_are_not_batchable() {
+    fn captures_inspection_and_batch_itself_are_not_batchable() {
         for name in [
             "screenshot",
             "screenshot_window",
             "list_windows",
             "ime_status",
+            "ui_list",
+            "ui_detail",
+            "ui_invoke",
             "batch",
         ] {
             assert!(!is_batchable(name), "{} must not be batchable", name);

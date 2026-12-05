@@ -37,6 +37,10 @@ struct Config {
     /// UI Automation の読み取り (ui_list / ui_detail) を有効にするか
     /// (既定オフ。ピッカーのチェックボックスで持ち主が切り替える)
     uia_enabled: bool,
+    /// UI Automation の操作 (ui_invoke) も有効にするか (既定オフ。
+    /// 読み取りとは別のチェックボックスで、uia_enabled がオンの
+    /// ときだけ効く)
+    uia_invoke_enabled: bool,
 }
 
 fn exe_dir() -> std::path::PathBuf {
@@ -76,6 +80,12 @@ auto_start_scope=0
 # visible on screen (covered or scrolled out). Default 0; toggled
 # from the sharing window, never by editing this file.
 uia_enabled=0
+# uia_invoke_enabled=1 additionally lets operators ACT on elements
+# via UI Automation patterns (ui_invoke), bypassing the pixel
+# input path entirely - covered and off-screen elements can be
+# actuated. Only takes effect while uia_enabled is also on.
+# Default 0; toggled from the sharing window.
+uia_invoke_enabled=0
 ";
 
 fn load_config() -> Config {
@@ -94,6 +104,7 @@ fn load_config() -> Config {
         last_scope: None,
         auto_start_scope: false,
         uia_enabled: false,
+        uia_invoke_enabled: false,
     };
     // 前回範囲は複数行に分かれているので、生の値を集めてから
     // 最後に組み立てる (組み立て規則は lib の scope が担う)
@@ -132,6 +143,7 @@ fn load_config() -> Config {
             "last_scope_monitor_index" => last_monitor = Some(v.trim().to_string()),
             "auto_start_scope" => cfg.auto_start_scope = scope::parse_auto_start(v),
             "uia_enabled" => cfg.uia_enabled = uia::parse_uia_flag(v),
+            "uia_invoke_enabled" => cfg.uia_invoke_enabled = uia::parse_uia_flag(v),
             _ => {}
         }
     }
@@ -404,6 +416,11 @@ struct Shared {
     /// 保存される)。既定オフで、オフの間は UIA 系ツールは
     /// すべて拒否される。変更はその場で門番に反映される
     uia_enabled: Mutex<bool>,
+    /// UI Automation の操作 (ui_invoke) が有効か。読み取りとは
+    /// 別のチェックボックス (ini の uia_invoke_enabled、既定
+    /// オフ) で、uia_enabled もオンのときだけ効く。ui_invoke は
+    /// ピクセル経路を通らず要素を直接叩くため、門番を分けてある
+    uia_invoke_enabled: Mutex<bool>,
 }
 
 impl Shared {
@@ -1297,6 +1314,84 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
                 .to_string(),
             )
         }
+        "ui_invoke" => {
+            // UIA パターンで要素を直接操作する。ピクセル経路を
+            // 通らないので、他の窓に隠れた要素や画面外の要素にも
+            // 届く。それがこのツールの性質であり、だからこそ
+            // 読み取り (uia_enabled) とは別の有効化
+            // (uia_invoke_enabled) が両方要る
+            if let Err(e) = uia_gate(shared, &scope) {
+                return err_logged(name, e);
+            }
+            if !*shared.uia_invoke_enabled.lock().unwrap() {
+                return err_logged(
+                    name,
+                    "UIA operation is disabled: enable \"UIA による操作も有効にする\" in the TouchCursorMCP window first".into(),
+                );
+            }
+            let Some(action_str) = args.get("action").and_then(|v| v.as_str()) else {
+                return err_logged(name, "action is required".into());
+            };
+            let Some(action) = uia::InvokeAction::parse(action_str) else {
+                return err_logged(
+                    name,
+                    format!(
+                        "unknown action: {} (expected invoke / toggle / expand / collapse / select / set_value)",
+                        action_str
+                    ),
+                );
+            };
+            let Some(elem_name) = args.get("name").and_then(|v| v.as_str()) else {
+                return err_logged(name, "name is required".into());
+            };
+            let value = args.get("value").and_then(|v| v.as_str());
+            if action.needs_value() && value.is_none() {
+                return err_logged(name, "value is required for set_value".into());
+            }
+            let target = match uia_target_window(shared, &scope, args) {
+                Ok(w) => w,
+                Err(e) => return err_logged(name, e),
+            };
+            let query = uia::TargetQuery {
+                name: elem_name.to_string(),
+                contains: args
+                    .get("name_contains")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                control_type: args
+                    .get("control_type")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
+            };
+            match uia_client::invoke_on_element(
+                target.hwnd,
+                &query,
+                action,
+                value,
+                std::time::Duration::from_secs(6),
+            ) {
+                Ok(out) => {
+                    // 入力系ツールと同様、監査ログに 1 行残す
+                    log_line(&format!(
+                        "ui_invoke: \"{}\" element \"{}\" ({}) action={}",
+                        target.title,
+                        out.element_name,
+                        out.control_type,
+                        action.as_str()
+                    ));
+                    tool_text(
+                        serde_json::json!({
+                            "hwnd": target.hwnd, "title": target.title,
+                            "element": out.element_name,
+                            "control_type": out.control_type,
+                            "action": action.as_str(), "detail": "done"
+                        })
+                        .to_string(),
+                    )
+                }
+                Err(e) => err_logged(name, e),
+            }
+        }
         "batch" => {
             // 入力系ツールだけを 1 回の呼び出しで順に実行する。
             // 各 op の実行はこの call_tool 自身を再帰で通すので、共有
@@ -1419,6 +1514,8 @@ fn tools_list() -> serde_json::Value {
              "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},
             {"name": "ui_detail", "description": "Read the UI Automation element tree of one window (hwnd or title_contains; in window scope the shared window is the default and the only target). Returns compact rows (name, control type, absolute bounding rect, is_enabled, is_offscreen, depth), optionally filtered by name_contains / control_type, capped by max_depth / max_items and a time budget; \"truncated\": true means the walk was cut. Read-only: elements are a map - act on the returned rects with the normal input tools. Requires UI Automation enabled by the owner; not available in region scope.",
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name_contains": {"type": "string"}, "control_type": {"type": "string"}, "max_depth": {"type": "integer"}, "max_items": {"type": "integer"}}), serde_json::json!([]))},
+            {"name": "ui_invoke", "description": "Act on ONE UI Automation element via its pattern - NOT via pixel input. The element is re-resolved at execution time within one window (hwnd or title_contains; in window scope the shared window is the default and the only target), matched by name (exact match unless name_contains is true) plus optional control_type; the call fails if zero or several elements match. Actions: invoke (Invoke pattern), toggle (Toggle), expand / collapse (ExpandCollapse), select (SelectionItem), set_value (Value; requires \"value\"). This bypasses the pixel path entirely: it can act on covered or off-screen elements. Requires BOTH UI Automation and UIA operation to be enabled by the owner in the bridge window; not available in region scope.",
+             "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name": {"type": "string"}, "name_contains": {"type": "boolean"}, "control_type": {"type": "string"}, "action": {"type": "string", "enum": ["invoke", "toggle", "expand", "collapse", "select", "set_value"]}, "value": {"type": "string"}}), serde_json::json!(["name", "action"]))},
             {"name": "batch", "description": "Run several input tools in order as one call: {\"ops\": [{\"tool\": \"click\", \"args\": {...}}, ...]}. Only input tools are allowed (click, mouse_move, scroll, drag, mouse_down, mouse_up, key, type_text, activate_window). Each op goes through the normal dispatch (sharing gate, scope checks, action log). Stops at the first error; the result lists every op as ok / error / skipped.",
              "inputSchema": s(serde_json::json!({"ops": {"type": "array", "items": {"type": "object", "properties": {"tool": {"type": "string"}, "args": {"type": "object"}}, "required": ["tool"]}}}), serde_json::json!(["ops"]))}
         ]
@@ -1877,6 +1974,7 @@ fn main() {
         last_scope: Mutex::new(loaded.last_scope),
         auto_start_scope: Mutex::new(loaded.auto_start_scope),
         uia_enabled: Mutex::new(loaded.uia_enabled),
+        uia_invoke_enabled: Mutex::new(loaded.uia_invoke_enabled),
     });
     {
         let s = Arc::clone(&shared);
@@ -1948,6 +2046,8 @@ mod gui {
     const ID_AUTO_START: i32 = 234;
     /// 「UI Automation を有効にする」チェックボックス (読み取り)
     const ID_UIA_ENABLE: i32 = 235;
+    /// 「UIA による操作も有効にする」チェックボックス
+    const ID_UIA_INVOKE: i32 = 236;
 
     const WM_DRAWITEM: u32 = 0x002B;
     /// WM_COMMAND の通知コード (wparam 上位ワード)
@@ -2457,6 +2557,7 @@ mod gui {
             ID_STOP,
             ID_AUTO_START,
             ID_UIA_ENABLE,
+            ID_UIA_INVOKE,
             ID_FRAME_LABEL,
             ID_FRAME_CUSTOM,
             ID_WIDTH_LABEL,
@@ -3471,6 +3572,20 @@ mod gui {
                             if on { "enabled" } else { "disabled" }
                         ));
                     }
+                    ID_UIA_INVOKE => {
+                        // UIA の操作 (ui_invoke) の切り替え。読み取り
+                        // の切り替えと独立で、その場で ini に保存し
+                        // 門番へ即反映される。読み取りがオフの間は
+                        // オンにしても ui_invoke は動かない
+                        let s = shared();
+                        let on = SendMessageW(GetDlgItem(hwnd, ID_UIA_INVOKE), BM_GETCHECK as u32, 0, 0) == 1;
+                        *s.uia_invoke_enabled.lock().unwrap() = on;
+                        persist_uia_flag("uia_invoke_enabled", on);
+                        log_line(&format!(
+                            "UI Automation (operate): {}",
+                            if on { "enabled" } else { "disabled" }
+                        ));
+                    }
                     ID_PAIR => {
                         // 追加のクライアント向けに 120 秒だけ受付を開く
                         let s = shared();
@@ -3580,9 +3695,9 @@ mod gui {
             // 窓サイズは「欲しいクライアント領域」から逆算する。
             // タイトルバーや枠の分を直書きで足すと、環境によっては
             // 高さが足りず最下段のコントロールが切れるため。
-            // クライアントは 400x464 (タブ 384x396 + タブ外の状態行
+            // クライアントは 400x488 (タブ 384x420 + タブ外の状態行
             // 20 と上下の余白)
-            let mut want = win32::Rect { left: 0, top: 0, right: px(400), bottom: px(464) };
+            let mut want = win32::Rect { left: 0, top: 0, right: px(400), bottom: px(488) };
             AdjustWindowRectEx(&mut want, 0x00C80000, 0, 0);
             let (win_w, win_h) = (want.right - want.left, want.bottom - want.top);
             // 位置は従来どおり (120, 120)。ただし窓がワークエリアの
@@ -3699,7 +3814,7 @@ mod gui {
                 size: std::mem::size_of::<InitCommonControlsExT>() as u32,
                 icc: 0x00000008 | 0x00000010, // ICC_TAB_CLASSES | ICC_UPDOWN_CLASS
             });
-            let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 396, ID_TAB);
+            let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 420, ID_TAB);
             for (i, label) in ["共有", "ペアリング・鍵"].iter().enumerate() {
                 let mut text = wide(label);
                 let item = TcItemW {
@@ -3738,25 +3853,30 @@ mod gui {
             // されてツールの門番へ即反映される。ラベルが長いので
             // 折り返し (BS_MULTILINE) で 2 行に取る
             child(hwnd, "BUTTON", "UI Automation を有効にする（見えていない要素も対象になります）", 0x00000003 | 0x00002000, 16, 354, 368, 34, ID_UIA_ENABLE); // BS_AUTOCHECKBOX | BS_MULTILINE
+            // UIA の操作 (ui_invoke) の有効化 (既定オフ)。読み取り
+            // とは別のチェックで、ピクセル経路を通らず要素を直接
+            // 叩く操作を許可するかどうか。読み取りがオフの間は
+            // チェックが入っていても効かない (門番は両方を見る)
+            child(hwnd, "BUTTON", "UIA による操作も有効にする", 0x00000003, 16, 390, 368, 22, ID_UIA_INVOKE); // BS_AUTOCHECKBOX
             // --- 枠 (プレビュー/共有中) の色と太さ。両枠で共通の
             // 設定で、変更はプレビューへ即反映され ini にも残る。
             // 共有中でも変えられるよう、set_sharing_ui の無効化
             // 対象には入れない
-            child(hwnd, "STATIC", "枠の色", 0, 16, 400, 44, 20, ID_FRAME_LABEL);
+            child(hwnd, "STATIC", "枠の色", 0, 16, 424, 44, 20, ID_FRAME_LABEL);
             for i in 0..FRAME_PRESETS.len() {
                 // BS_OWNERDRAW: 中身は draw_swatch が描く
-                child(hwnd, "BUTTON", "", 0x0000000B, 62 + i as i32 * 24, 396, 20, 20, ID_SWATCH_BASE + i as i32);
+                child(hwnd, "BUTTON", "", 0x0000000B, 62 + i as i32 * 24, 420, 20, 20, ID_SWATCH_BASE + i as i32);
             }
-            child(hwnd, "BUTTON", "カスタム", 0, 232, 394, 62, 24, ID_FRAME_CUSTOM);
-            child(hwnd, "STATIC", "太さ", 0, 300, 400, 26, 20, ID_WIDTH_LABEL);
-            let width_edit = child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 328, 396, 40, 22, ID_WIDTH_EDIT); // ES_NUMBER | WS_BORDER
+            child(hwnd, "BUTTON", "カスタム", 0, 232, 418, 62, 24, ID_FRAME_CUSTOM);
+            child(hwnd, "STATIC", "太さ", 0, 300, 424, 26, 20, ID_WIDTH_LABEL);
+            let width_edit = child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 328, 420, 40, 22, ID_WIDTH_EDIT); // ES_NUMBER | WS_BORDER
             let spin = child(
                 hwnd,
                 "msctls_updown32",
                 "",
                 0x0002 | 0x0004 | 0x0020 | 0x0080, // UDS_SETBUDDYINT | ALIGNRIGHT | ARROWKEYS | NOTHOUSANDS
                 328,
-                396,
+                420,
                 16,
                 22,
                 ID_WIDTH_SPIN,
@@ -3777,7 +3897,7 @@ mod gui {
             // 共有の状態も鍵操作のフィードバックもここ1か所に出す。
             // どちらのタブを見ていても常に読めるよう、apply_tab の
             // 表示/非表示の対象にはしない
-            child(hwnd, "STATIC", "待機中", 0, 16, 436, 368, 20, ID_STATUS);
+            child(hwnd, "STATIC", "待機中", 0, 16, 460, 368, 20, ID_STATUS);
             // 初期選択は画面全体。ただし前回範囲の記憶があれば、
             // preselect_last_scope がそちらへ合わせ直す。
             // 両リストとも、対応するモードを選ぶまで隠しておく
@@ -3793,6 +3913,9 @@ mod gui {
             }
             if *shared.uia_enabled.lock().unwrap() {
                 SendMessageW(GetDlgItem(hwnd, ID_UIA_ENABLE), BM_SETCHECK as u32, 1, 0);
+            }
+            if *shared.uia_invoke_enabled.lock().unwrap() {
+                SendMessageW(GetDlgItem(hwnd, ID_UIA_INVOKE), BM_SETCHECK as u32, 1, 0);
             }
             refresh_pair_button(hwnd);
             refresh_key_list(hwnd);
