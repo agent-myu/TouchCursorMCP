@@ -80,7 +80,11 @@ the sharing scope),
 `activate_window {"title_contains": "..."}` or `{"hwnd": N}` (bring a
 window to the front, restoring it first if minimized; scope rules
 match screenshot_window),
-`type_text {"text":"..."}`, `key {"keys":"ctrl+l"}`.
+`type_text {"text":"..."}`, `key {"keys":"ctrl+l"}`,
+`ui_list`, `ui_detail {"title_contains": "...", "name_contains": "..."}`
+and `ui_invoke {"name": "...", "action": "invoke"}` (UI Automation —
+see the dedicated section below; the client passes these through
+like any other tool).
 
 Screenshots are saved under `~/workspace/touchcursor-mcp-shots/` and the
 script prints the path — read that file to actually see the screen.
@@ -141,6 +145,45 @@ In window-scope sharing, `list_windows` returns only the shared window
 (other windows' titles are not exposed to the operator),
 `screenshot_window` on any other window is refused, and capturing a
 minimized window returns an error instead of a black image.
+
+UI Automation (`ui_list` / `ui_detail` / `ui_invoke`): these read the
+OS element tree instead of pixels, so they can see elements that are
+covered by other windows or scrolled off-screen. That is exactly why
+they sit behind two owner checkboxes in the bridge window, both off
+by default: "UI Automation" (read) gates `ui_list` / `ui_detail`,
+and "UIA による操作も有効にする" (operate) additionally gates
+`ui_invoke`. If a call is refused with "UI Automation is disabled",
+the owner has not enabled it — do not retry around it. Region-scope
+sharing excludes all three tools entirely (an element tree cannot be
+cut by an arbitrary rectangle); window scope limits them to the
+shared window, monitor scope to windows on the shared monitor
+(judged by the window's center).
+
+- `ui_list` orients you: windows with process ids, rects, whether
+  UIA answered, and rough element counts.
+- `ui_detail {"hwnd": N}` or `{"title_contains": "..."}` (in window
+  scope the shared window is the default and only target) returns
+  compact element rows (name, control type, absolute bounding rect,
+  is_enabled, is_offscreen, depth). Filter with `name_contains` /
+  `control_type`; the walk is capped (`max_depth` default 6,
+  `max_items` default 200, plus a time budget) and reports
+  `"truncated": true` when cut. Treat the rows as a map: find the
+  element you need, then act on its rect with the normal input
+  tools — that keeps the pixel path's scope and occlusion rules.
+  This is the cheap way to find a menu item or button without
+  reading pixels off a screenshot.
+- `ui_invoke {"name": "...", "action": "..."}` is different in
+  kind: it actuates the element through its UIA pattern
+  (invoke / toggle / expand / collapse / select / set_value with
+  `"value"`), **bypassing the pixel path — it reaches covered and
+  off-screen elements directly**. That is what the second checkbox
+  opts into. The element is re-resolved on every call by name
+  (exact match by default; `"name_contains": true` for substring)
+  plus optional `control_type`, within one window (same targeting
+  as `ui_detail`). Zero or multiple matches are errors — narrow
+  the query instead of guessing. An element that lacks the
+  requested pattern is also a clear error. Verify the effect with
+  a capture or a fresh `ui_detail` afterwards, as with any action.
 
 ## Working loop
 

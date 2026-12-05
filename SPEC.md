@@ -108,7 +108,7 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
 - 状態確認は `pair_status`（pairing_id を渡す）：
   pending / approved / denied / expired
 
-## ツール (14 個)
+## ツール (17 個)
 - screenshot … 全画面。max_width で縮小、形式は jpeg/png。
   部分キャプチャ {x, y, w, h} (任意) を付けると、キャプチャ可能
   範囲 (scope) の左上を原点とする相対矩形だけを撮る。指定は
@@ -202,6 +202,55 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   `{"open": null, "mode": "unavailable", "note": "..."}`
   のように状態として返す。他のツールと同様、共有を開始して
   いない間は拒否される
+- ui_list … UIA (UI Automation) で見える窓の一覧 (読み取り
+  専用)。hwnd / 題名 / プロセス ID / 矩形 / 最小化フラグに、
+  UIA が応答したか (uia) と子孫要素のおおよその数
+  (element_count) が付く。対象集合は scope で決まる: 画面
+  モードは全部、窓モードは共有窓だけ、モニタモードは共有
+  モニタ上の窓だけ (所属は窓の中心で判定する)。region
+  モードでは提供しない (下記「UIA の門番」)
+- ui_detail … {hwnd} または {title_contains} で指定した 1 窓
+  の要素ツリー (読み取り専用)。窓モードでは共有窓が既定かつ
+  唯一の対象。返す行は {name, control_type (正規名), left /
+  top / right / bottom (画面の絶対座標), is_enabled,
+  is_offscreen, depth (対象窓が 0)} で、任意の name_contains /
+  control_type で絞れる (絞り込みは返す行に掛かり、走査自体は
+  条件に関係なく子へ降りる)。走査には上限がある: 深さ
+  (max_depth、既定 6、最大 16)、件数 (max_items、既定 200、
+  最大 1000)、時間予算 (既定 4 秒)。上限や時間切れで打ち
+  切ったら truncated: true と notes で申告し、途中までの行を
+  返す。UIA に応答しない窓で呼び出しがぶら下がることはない。
+  要素は「地図」であり、実際の操作は返された矩形を使った
+  通常の入力ツールで行う (ピクセル経路の scope・遮蔽の
+  意味論を保つため)
+- ui_invoke … {name, action} で、1 窓の中の要素 1 つを UIA
+  パターンで直接操作する。**ピクセル経路を通らない**: 他の
+  窓に隠れた要素や画面外 (is_offscreen) の要素にもそのまま
+  届く。これは欠陥ではなくこのツールの性質で、だからこそ
+  有効化は読み取りとは別のチェックボックスに分かれている
+  (下記「UIA の門番」)。対象の窓は ui_detail と同じ規則
+  (hwnd / title_contains、窓モードは共有窓)。要素は実行の
+  たびに引き直し、名前 (既定は完全一致、name_contains: true
+  で部分一致) と任意の control_type で照合する。一致が
+  0 件でも複数件でもエラーにして、推測で選ぶことはしない。
+  action は invoke (Invoke パターン) / toggle (Toggle) /
+  expand / collapse (ExpandCollapse) / select
+  (SelectionItem) / set_value (Value、value 引数が必須)。
+  要素がそのパターンを持たなければ明確なエラーになる。
+  実行はアクションログに残る
+- UIA の門番 (ui_list / ui_detail / ui_invoke 共通): 共有中に
+  加えて、ピッカーのチェックが要る。読み取りは
+  「UI Automation を有効にする (見えていない要素も対象に
+  なります)」(ini の uia_enabled、既定オフ)、操作 (ui_invoke)
+  は加えて「UIA による操作も有効にする」(ini の
+  uia_invoke_enabled、既定オフ。読み取りがオフの間は効か
+  ない)。どちらも共有中でも切り替えでき、変更は即座に
+  反映され ini に保存される。scope との関係: screen は全部、
+  monitor は共有モニタ上の窓だけ、window は共有窓だけが
+  対象で、**region では 3 ツールとも提供しない** (要素ツリー
+  は任意の矩形では切れず、「矩形と交差する要素」という規則
+  では意味が決まらないため)。batch の op にはできない
+  (3 ツールとも対象外)
 - batch … {"ops": [{"tool": "click", "args": {...}}, ...]} で、
   入力系ツールだけを 1 回の呼び出しで順に実行する。対象は
   click / mouse_move / scroll / drag / mouse_down / mouse_up /
@@ -306,7 +355,9 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   (送ったキー表記そのまま)、type_text (内容を全文。監査のため
   一旦全部出すのが持ち主の決定。対象窓の IME 状態を
   `(ime: open/hiragana)` の形で併記する)、ime_status
-  (読み取った IME 状態)。batch の op は単体呼び出しと同じ行が
+  (読み取った IME 状態)、ui_list (窓数と UIA 応答数)、
+  ui_detail (対象窓と件数、打ち切り時はその旨)、ui_invoke
+  (対象窓・要素名・種別・action)。batch の op は単体呼び出しと同じ行が
   そのまま出て、batch 自体は最後にサマリ行 (`batch: N ops, all ok`
   / `batch: stopped at op I (M of N ok)`) を 1 行出す
 - イベントも出す：ペアリングの要求 (接続元 IP と鍵の
@@ -316,6 +367,7 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   モニタモードは `sharing started: monitor 1 (x, y) WxH` の形)
   /終了、前回範囲での自動開始と、対象の窓/モニタが無くて自動
   開始を見送った場合、自動開始の有効/無効の切り替え、
+  UIA の有効/無効の切り替え (読み取りと操作は別々に)、
   認証失敗 (未知の鍵か署名不一致か)、署名リプレイの拒否、
   本文サイズ上限による切断、type_text の IME 操作の失敗
   (状態取得・クローズ・復帰の失敗。注入自体は続行する)
