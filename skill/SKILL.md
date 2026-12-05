@@ -14,10 +14,17 @@ Use this when the user asks myu to look at or operate their Windows PC
   If the key is not registered yet, run the client's `pair` command:
   the bridge shows a 6-digit code on the PC, the user compares it with
   the code the client prints and clicks 許可 — no ini editing needed.
-- The bridge URL is reachable from this VM. Default is localhost, which
-  only works for tests on the PC itself. Real use needs the PC's
-  Tailscale/LAN address in `TCMCP_URL` — check `health` first and say
-  plainly when the bridge is unreachable instead of guessing.
+- The bridge is reachable from the operator's machine, by whichever
+  route that environment allows:
+  - **localhost** — the client runs on the PC itself, or an SSH tunnel
+    forwards the bridge port (8377) to the operator's machine; the
+    default `TCMCP_URL` then works unchanged.
+  - **Direct** — set `TCMCP_URL` to the PC's Tailscale/LAN address.
+  - **Via proxy** — the client honours `http_proxy` / `https_proxy`,
+    for environments that can only reach tailnet (100.x) addresses
+    through a tunnel proxy.
+  Check `health` first and say plainly when the bridge is unreachable
+  instead of guessing.
 - While connected, TouchCursor shows "MCP中" and the user can take back
   control at any moment from its tray ("MCPを終了"). The local user
   always wins; never treat that as an error to retry around.
