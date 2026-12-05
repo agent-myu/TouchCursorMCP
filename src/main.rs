@@ -190,6 +190,11 @@ struct Shared {
     /// 検証済み署名の記録 (key_id + 署名値, 受付時刻)。同一署名の
     /// 再送 (リプレイ) を拒否するための短期キャッシュ
     seen_signatures: Mutex<Vec<(String, std::time::Instant)>>,
+    /// mouse_down ツールで押したままになっているボタン名の集合。
+    /// mouse_up と押下中の mouse_move を scope から免除するために
+    /// 保持する (v0.4.1: 窓モードで窓自身を掴むと move/up が範囲外に
+    /// なり、up まで弾かれてボタンが押されたまま残った実機不具合)
+    pressed_buttons: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Shared {
@@ -206,6 +211,21 @@ impl Shared {
             "monitor" => *self.shared_monitor.lock().unwrap(),
             _ => None,
         }
+    }
+
+    /// mouse_down でボタンを押下状態として記録する
+    fn mark_pressed(&self, button: &str) {
+        self.pressed_buttons.lock().unwrap().insert(button.to_string());
+    }
+
+    /// ボタンが押下状態なら記録を外して true を返す
+    fn take_pressed(&self, button: &str) -> bool {
+        self.pressed_buttons.lock().unwrap().remove(button)
+    }
+
+    /// いずれかのボタンが押下中のままかどうか
+    fn any_pressed(&self) -> bool {
+        !self.pressed_buttons.lock().unwrap().is_empty()
     }
 }
 
@@ -271,11 +291,28 @@ fn one_line(s: &str) -> String {
 }
 
 fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_json::Value {
+    let get_i = |key: &str| args.get(key).and_then(|v| v.as_i64()).map(|v| v as i32);
+    // mouse_up は例外扱い: ブリッジが mouse_down で押したままの
+    // ボタンは、共有が止まっていても・共有範囲の外でも必ず離せる。
+    // 離す操作は安全側であり、弾くとボタンが押されたまま残る
+    // 実害があるため、共有ゲートと scope チェックの前に処理する
+    // (v0.4.1)
+    if name == "mouse_up" {
+        let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
+        if shared.pressed_buttons.lock().unwrap().contains(button) {
+            let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
+                return err_logged(name, "x and y are required".into());
+            };
+            shared.take_pressed(button);
+            win32::mouse_up(x, y, button);
+            log_line(&format!("mouse_up: ({}, {}) {}", x, y, button));
+            return tool_text("released".into());
+        }
+    }
     if !shared.sharing.load(std::sync::atomic::Ordering::SeqCst) {
         return err_logged(name, "not sharing: start sharing from the TouchCursorMCP window first".into());
     }
     let scope = shared.scope.lock().unwrap().clone();
-    let get_i = |key: &str| args.get(key).and_then(|v| v.as_i64()).map(|v| v as i32);
     match name {
         "screenshot" => {
             let (target_rect, label) = if scope == "window" {
@@ -440,8 +477,13 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
             let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
                 return err_logged(name, "x and y are required".into());
             };
-            if let Err(e) = check_point_scope(shared, x, y) {
-                return err_logged(name, e);
+            // 押下中の移動は手動ドラッグの一部なので scope を免除
+            // する (窓モードで窓自身を掴んで現在矩形の外へ動かせる
+            // ように)。押していないときは従来どおりチェックする
+            if !shared.any_pressed() {
+                if let Err(e) = check_point_scope(shared, x, y) {
+                    return err_logged(name, e);
+                }
             }
             win32::mouse_move(x, y);
             log_line(&format!("mouse_move: ({}, {})", x, y));
@@ -468,6 +510,7 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
             }
             let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
             win32::mouse_down(x, y, button);
+            shared.mark_pressed(button);
             log_line(&format!("mouse_down: ({}, {}) {}", x, y, button));
             tool_text("pressed".into())
         }
@@ -480,6 +523,9 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
             }
             let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
             win32::mouse_up(x, y, button);
+            // 押下中のボタンは冒頭の例外経路で処理されるため通常は
+            // ここに来ないが、記録が残っていたら掃除しておく
+            shared.take_pressed(button);
             log_line(&format!("mouse_up: ({}, {}) {}", x, y, button));
             tool_text("released".into())
         }
@@ -592,7 +638,7 @@ fn tools_list() -> serde_json::Value {
              "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}}), serde_json::json!(["x", "y"]))},
             {"name": "mouse_down", "description": "Press and hold a mouse button at screen coordinates (release with mouse_up).",
              "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}}), serde_json::json!(["x", "y"]))},
-            {"name": "mouse_up", "description": "Release a mouse button held down by mouse_down, at screen coordinates.",
+            {"name": "mouse_up", "description": "Release a mouse button held down by mouse_down, at screen coordinates. A button held by mouse_down can always be released, even outside the sharing scope or after sharing stops.",
              "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}}), serde_json::json!(["x", "y"]))},
             {"name": "drag", "description": "Drag from one point to another (press, move in steps, release). For moving windows, selecting text, drag & drop.",
              "inputSchema": s(serde_json::json!({"from_x": {"type": "integer"}, "from_y": {"type": "integer"}, "to_x": {"type": "integer"}, "to_y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}}), serde_json::json!(["from_x", "from_y", "to_x", "to_y"]))},
@@ -1054,6 +1100,7 @@ fn main() {
         pairing_armed_until: Mutex::new(None),
         pairing_cooldown_until: Mutex::new(None),
         seen_signatures: Mutex::new(Vec::new()),
+        pressed_buttons: Mutex::new(std::collections::HashSet::new()),
     });
     {
         let s = Arc::clone(&shared);
@@ -1395,7 +1442,7 @@ mod gui {
                 if hdc != 0 {
                     let mut client = win32::Rect::default();
                     GetClientRect(hwnd, &mut client);
-                    let pen = CreatePen(2, 1, 0x00808080); // PS_DOT, グレー
+                    let pen = CreatePen(2, 1, 0x000000FF); // PS_DOT, 赤 (v0.4.1: グレーは見にくいとの実機指摘)
                     let old_pen = SelectObject(hdc, pen);
                     let old_brush = SelectObject(hdc, GetStockObject(5)); // NULL_BRUSH
                     SetBkMode(hdc, 1); // TRANSPARENT: ドットの隙間を塗らない
