@@ -9,6 +9,7 @@ use touchcursor_mcp::capture;
 use touchcursor_mcp::frame;
 use touchcursor_mcp::ime;
 use touchcursor_mcp::pointer;
+use touchcursor_mcp::scope;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -27,6 +28,10 @@ struct Config {
     frame_color: u32,
     /// 枠の太さ (物理ピクセル)
     frame_width: i32,
+    /// 前回共有した範囲 (ピッカーの初期選択と自動開始の対象)
+    last_scope: Option<scope::SavedScope>,
+    /// 起動時に前回の範囲で共有を自動開始するか (既定オフ)
+    auto_start_scope: bool,
 }
 
 fn exe_dir() -> std::path::PathBuf {
@@ -51,6 +56,16 @@ authorized_keys=
 # editable from the sharing window.
 frame_color=FF0000
 frame_width=4
+# last_scope* records the scope most recently shared, written by the
+# bridge itself. The picker opens with it pre-selected.
+# auto_start_scope=1 additionally begins sharing with it at launch;
+# the default 0 never auto-starts (sharing always begins from the
+# picker button).
+last_scope=
+last_scope_window_title=
+last_scope_rect=
+last_scope_monitor_index=
+auto_start_scope=0
 ";
 
 fn load_config() -> Config {
@@ -66,7 +81,15 @@ fn load_config() -> Config {
         keys: Vec::new(),
         frame_color: frame::DEFAULT_FRAME_COLOR,
         frame_width: frame::DEFAULT_FRAME_WIDTH,
+        last_scope: None,
+        auto_start_scope: false,
     };
+    // 前回範囲は複数行に分かれているので、生の値を集めてから
+    // 最後に組み立てる (組み立て規則は lib の scope が担う)
+    let mut last_kind: Option<String> = None;
+    let mut last_title: Option<String> = None;
+    let mut last_rect: Option<String> = None;
+    let mut last_monitor: Option<String> = None;
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -90,9 +113,22 @@ fn load_config() -> Config {
                     cfg.frame_width = w;
                 }
             }
+            "last_scope" => last_kind = Some(v.trim().to_string()),
+            // タイトルは前後の空白も含めてそのまま保持する
+            // ('=' を含むタイトルも、最初の '=' で割るので残る)
+            "last_scope_window_title" => last_title = Some(v.to_string()),
+            "last_scope_rect" => last_rect = Some(v.trim().to_string()),
+            "last_scope_monitor_index" => last_monitor = Some(v.trim().to_string()),
+            "auto_start_scope" => cfg.auto_start_scope = scope::parse_auto_start(v),
             _ => {}
         }
     }
+    cfg.last_scope = scope::build_saved_scope(
+        last_kind.as_deref(),
+        last_title.as_deref(),
+        last_rect.as_deref(),
+        last_monitor.as_deref(),
+    );
     cfg
 }
 
@@ -138,6 +174,61 @@ fn persist_frame_settings(color: u32, width: i32) {
     let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_INI.to_string());
     let mut out: Vec<String> = Vec::new();
     let mut done = [false; 2];
+    for l in text.lines() {
+        let key = l.split('=').next().map(|k| k.trim());
+        let mut replaced = false;
+        for (i, (k, v)) in updates.iter().enumerate() {
+            if key == Some(k) {
+                if !done[i] {
+                    out.push(format!("{}={}", k, v));
+                    done[i] = true;
+                }
+                replaced = true;
+            }
+        }
+        if !replaced {
+            out.push(l.to_string());
+        }
+    }
+    for (i, (k, v)) in updates.iter().enumerate() {
+        if !done[i] {
+            out.push(format!("{}={}", k, v));
+        }
+    }
+    let _ = std::fs::write(&path, out.join("\n") + "\n");
+}
+
+/// 前回範囲と自動開始の有効/無効を ini に書き戻す (共有開始時と
+/// チェックボックスの変更時)。他の行はそのまま残し、対象の行
+/// だけ差し替える (無ければ末尾に足す)
+fn persist_scope_settings(saved: Option<&scope::SavedScope>, auto_start: bool) {
+    let path = exe_dir().join("TouchCursorMCP.ini");
+    let (kind, title, rect, monitor) = match saved {
+        Some(s) => (
+            s.kind.clone(),
+            s.window_title.clone(),
+            s.rect.map(scope::format_rect).unwrap_or_default(),
+            if s.monitor_index > 0 {
+                s.monitor_index.to_string()
+            } else {
+                String::new()
+            },
+        ),
+        None => (String::new(), String::new(), String::new(), String::new()),
+    };
+    let updates = [
+        ("last_scope", kind),
+        ("last_scope_window_title", title),
+        ("last_scope_rect", rect),
+        ("last_scope_monitor_index", monitor),
+        (
+            "auto_start_scope",
+            if auto_start { "1".to_string() } else { "0".to_string() },
+        ),
+    ];
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_INI.to_string());
+    let mut out: Vec<String> = Vec::new();
+    let mut done = [false; 5];
     for l in text.lines() {
         let key = l.split('=').next().map(|k| k.trim());
         let mut replaced = false;
@@ -263,6 +354,13 @@ struct Shared {
     frame_color: Mutex<u32>,
     /// 枠の太さ (物理ピクセル、1〜10)
     frame_width: Mutex<i32>,
+    /// 前回共有した範囲 (ini から読み、共有開始のたびに更新して
+    /// ini へ書き戻す)。ピッカーの初期選択と自動開始の対象
+    last_scope: Mutex<Option<scope::SavedScope>>,
+    /// 起動時に前回の範囲で共有を自動開始するか (ピッカーの
+    /// チェックボックスで持ち主が切り替え、ini に保存される)。
+    /// 既定オフで、オフの間は従来どおり自動では再開しない
+    auto_start_scope: Mutex<bool>,
 }
 
 impl Shared {
@@ -1526,6 +1624,8 @@ fn main() {
         pressed_buttons: Mutex::new(std::collections::HashSet::new()),
         frame_color: Mutex::new(loaded.frame_color),
         frame_width: Mutex::new(loaded.frame_width),
+        last_scope: Mutex::new(loaded.last_scope),
+        auto_start_scope: Mutex::new(loaded.auto_start_scope),
     });
     {
         let s = Arc::clone(&shared);
@@ -1537,8 +1637,9 @@ fn main() {
 // ---------- 共有ピッカー窓 ----------
 
 mod gui {
-    use super::{auth, begin_pairing_cooldown, log_line, persist_frame_settings, persist_keys, win32, PairStatus, Shared};
+    use super::{auth, begin_pairing_cooldown, log_line, persist_frame_settings, persist_keys, persist_scope_settings, win32, PairStatus, Shared};
     use touchcursor_mcp::frame;
+    use touchcursor_mcp::scope;
     use std::ffi::c_void;
     use std::sync::{Arc, Mutex};
 
@@ -1592,6 +1693,8 @@ mod gui {
     const ID_WIDTH_LABEL: i32 = 231;
     const ID_WIDTH_EDIT: i32 = 232;
     const ID_WIDTH_SPIN: i32 = 233;
+    /// 「前回の範囲で共有を開始する」チェックボックス
+    const ID_AUTO_START: i32 = 234;
 
     const WM_DRAWITEM: u32 = 0x002B;
     /// WM_COMMAND の通知コード (wparam 上位ワード)
@@ -1922,6 +2025,154 @@ mod gui {
         EnableWindow(mlist, if monitor_mode && !sharing { 1 } else { 0 });
     }
 
+    /// 範囲モードのラジオが切り替わったときの追随処理 (リストの
+    /// 出し分け、矩形選択ボタンの有効化、リストの再読み込み)。
+    /// ラジオの操作時と、起動時の前回範囲の初期選択とで同じ規則
+    /// を使うために切り出してある
+    unsafe fn on_scope_mode_changed(hwnd: Hwnd) {
+        let window_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_WINDOW), BM_GETCHECK as u32, 0, 0) == 1;
+        let region_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_REGION), BM_GETCHECK as u32, 0, 0) == 1;
+        let monitor_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_MONITOR), BM_GETCHECK as u32, 0, 0) == 1;
+        // 窓リストとモニタリストは同じ場所に重ねてあり、
+        // モードに合う方だけ見せる
+        sync_list_visibility(hwnd);
+        EnableWindow(GetDlgItem(hwnd, ID_REGION_SELECT), if region_mode { 1 } else { 0 });
+        if window_mode {
+            refresh_window_list(hwnd);
+        }
+        if monitor_mode {
+            refresh_monitor_list(hwnd);
+        }
+    }
+
+    /// 前回範囲 (ini の記憶) をピッカーの初期選択にする。自動開始
+    /// の有効/無効に関係なく常に行う。対象の窓/モニタが今は無い
+    /// 場合はモードの選択だけ合わせ、対象は未選択のままにする
+    /// (開始するときは持ち主が選び直す)
+    unsafe fn preselect_last_scope(hwnd: Hwnd) {
+        let s = shared();
+        let Some(saved) = s.last_scope.lock().unwrap().clone() else {
+            return;
+        };
+        let radio = match saved.kind.as_str() {
+            "window" => ID_RADIO_WINDOW,
+            "region" => ID_RADIO_REGION,
+            "monitor" => ID_RADIO_MONITOR,
+            _ => return, // screen は既定の初期選択のまま
+        };
+        SendMessageW(GetDlgItem(hwnd, radio), BM_SETCHECK as u32, 1, 0);
+        on_scope_mode_changed(hwnd);
+        match saved.kind.as_str() {
+            "window" => {
+                // hwnd は再起動をまたいで使えないので、タイトルが
+                // 一致する行を選び直す
+                let hwnds = s.picker_windows.lock().unwrap().clone();
+                for (i, h) in hwnds.iter().enumerate() {
+                    if win32::window_title(*h).as_deref() == Some(saved.window_title.as_str()) {
+                        SendMessageW(GetDlgItem(hwnd, ID_LIST), LB_SETCURSEL as u32, i, 0);
+                        break;
+                    }
+                }
+            }
+            "region" => {
+                if let Some((l, t, r, b)) = saved.rect {
+                    let rect = win32::Rect { left: l, top: t, right: r, bottom: b };
+                    *s.shared_region.lock().unwrap() = Some(rect);
+                    let label = format!("範囲: ({}, {}) {}x{}", l, t, rect.width(), rect.height());
+                    SetWindowTextW(GetDlgItem(hwnd, ID_REGION_LABEL), wide(&label).as_ptr());
+                }
+            }
+            "monitor" => {
+                let entries = s.picker_monitors.lock().unwrap().clone();
+                for (i, e) in entries.iter().enumerate() {
+                    if e.0 == saved.monitor_index {
+                        SendMessageW(GetDlgItem(hwnd, ID_MONITOR_LIST), LB_SETCURSEL as u32, i, 0);
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 「前回の範囲で共有を開始する」が有効なときの起動時処理:
+    /// 前回範囲でそのまま共有を始める。対象の窓/モニタが今は
+    /// 無ければ開始せず、状態行 (タブ外の下部) にその旨を出して
+    /// ログにも残す (黙って別の範囲を共有することはしない)
+    unsafe fn try_auto_start(hwnd: Hwnd) {
+        let s = shared();
+        if !*s.auto_start_scope.lock().unwrap() {
+            return;
+        }
+        let Some(saved) = s.last_scope.lock().unwrap().clone() else {
+            return;
+        };
+        let label = match saved.kind.as_str() {
+            "screen" => {
+                *s.scope.lock().unwrap() = "screen".to_string();
+                *s.shared_hwnd.lock().unwrap() = None;
+                "画面全体"
+            }
+            "window" => {
+                let wins = win32::list_windows();
+                match wins.iter().find(|w| w.title == saved.window_title) {
+                    Some(w) => {
+                        *s.shared_hwnd.lock().unwrap() = Some(w.hwnd);
+                        *s.scope.lock().unwrap() = "window".to_string();
+                        "ウィンドウのみ"
+                    }
+                    None => {
+                        set_status(hwnd, "前回の共有窓が見つからないため、自動開始しませんでした");
+                        log_line(&format!(
+                            "auto-start skipped: previous window \"{}\" not found",
+                            saved.window_title
+                        ));
+                        return;
+                    }
+                }
+            }
+            "region" => {
+                let Some((l, t, r, b)) = saved.rect else {
+                    return;
+                };
+                *s.shared_region.lock().unwrap() =
+                    Some(win32::Rect { left: l, top: t, right: r, bottom: b });
+                *s.scope.lock().unwrap() = "region".to_string();
+                *s.shared_hwnd.lock().unwrap() = None;
+                "自由（矩形）"
+            }
+            "monitor" => {
+                // モニタは番号で現在の列挙を引き直し、今の矩形を
+                // 使う (保存時点の矩形は、ディスプレイ構成が
+                // 変わっていると別の場所を指しかねないため)
+                let monitors = win32::list_monitors();
+                match monitors.iter().find(|m| m.index == saved.monitor_index) {
+                    Some(m) => {
+                        *s.shared_monitor.lock().unwrap() = Some(m.rect);
+                        *s.shared_monitor_index.lock().unwrap() = m.index;
+                        *s.scope.lock().unwrap() = "monitor".to_string();
+                        *s.shared_hwnd.lock().unwrap() = None;
+                        "モニタ"
+                    }
+                    None => {
+                        set_status(hwnd, "前回の共有モニタが見つからないため、自動開始しませんでした");
+                        log_line(&format!(
+                            "auto-start skipped: previous monitor {} not found",
+                            saved.monitor_index
+                        ));
+                        return;
+                    }
+                }
+            }
+            _ => return,
+        };
+        s.sharing.store(true, std::sync::atomic::Ordering::SeqCst);
+        set_sharing_ui(hwnd, true);
+        set_status(hwnd, &format!("共有中： {}（前回の範囲で自動開始）", label));
+        log_line(&format!("sharing started: {} (auto-start)", saved.kind));
+        update_frame();
+    }
+
     /// 現在のタブ (0 = 共有 / 1 = ペアリング・鍵)
     unsafe fn current_tab(hwnd: Hwnd) -> isize {
         let tab = GetDlgItem(hwnd, ID_TAB);
@@ -1951,6 +2202,7 @@ mod gui {
             ID_REGION_LABEL,
             ID_START,
             ID_STOP,
+            ID_AUTO_START,
             ID_FRAME_LABEL,
             ID_FRAME_CUSTOM,
             ID_WIDTH_LABEL,
@@ -2785,19 +3037,7 @@ mod gui {
                 let code = ((w >> 16) & 0xFFFF) as i32;
                 match id {
                     ID_RADIO_WINDOW | ID_RADIO_SCREEN | ID_RADIO_REGION | ID_RADIO_MONITOR => {
-                        let window_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_WINDOW), BM_GETCHECK as u32, 0, 0) == 1;
-                        let region_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_REGION), BM_GETCHECK as u32, 0, 0) == 1;
-                        let monitor_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_MONITOR), BM_GETCHECK as u32, 0, 0) == 1;
-                        // 窓リストとモニタリストは同じ場所に重ねてあり、
-                        // モードに合う方だけ見せる
-                        sync_list_visibility(hwnd);
-                        EnableWindow(GetDlgItem(hwnd, ID_REGION_SELECT), if region_mode { 1 } else { 0 });
-                        if window_mode {
-                            refresh_window_list(hwnd);
-                        }
-                        if monitor_mode {
-                            refresh_monitor_list(hwnd);
-                        }
+                        on_scope_mode_changed(hwnd);
                     }
                     ID_REGION_SELECT => {
                         begin_region_select();
@@ -2893,6 +3133,51 @@ mod gui {
                         } else {
                             log_line("sharing started: screen");
                         }
+                        // 開始できた範囲を ini に記憶する (次回の
+                        // ピッカーの初期選択と、自動開始の対象)。
+                        // 窓モードは hwnd ではなくタイトルで残す
+                        // (hwnd は再起動をまたぐと意味を持たない)
+                        let saved = if window_mode {
+                            scope::SavedScope {
+                                kind: "window".to_string(),
+                                window_title: s
+                                    .shared_hwnd
+                                    .lock()
+                                    .unwrap()
+                                    .and_then(win32::window_title)
+                                    .unwrap_or_default(),
+                                rect: None,
+                                monitor_index: 0,
+                            }
+                        } else if region_mode {
+                            let r = s.shared_region.lock().unwrap().unwrap();
+                            scope::SavedScope {
+                                kind: "region".to_string(),
+                                window_title: String::new(),
+                                rect: Some((r.left, r.top, r.right, r.bottom)),
+                                monitor_index: 0,
+                            }
+                        } else if monitor_mode {
+                            let r = s.shared_monitor.lock().unwrap().unwrap();
+                            scope::SavedScope {
+                                kind: "monitor".to_string(),
+                                window_title: String::new(),
+                                rect: Some((r.left, r.top, r.right, r.bottom)),
+                                monitor_index: *s.shared_monitor_index.lock().unwrap(),
+                            }
+                        } else {
+                            scope::SavedScope {
+                                kind: "screen".to_string(),
+                                window_title: String::new(),
+                                rect: None,
+                                monitor_index: 0,
+                            }
+                        };
+                        *s.last_scope.lock().unwrap() = Some(saved.clone());
+                        persist_scope_settings(
+                            Some(&saved),
+                            *s.auto_start_scope.lock().unwrap(),
+                        );
                         update_frame();
                     }
                     ID_STOP => {
@@ -2902,6 +3187,21 @@ mod gui {
                         set_status(hwnd, "停止しました");
                         log_line("sharing stopped");
                         update_frame();
+                    }
+                    ID_AUTO_START => {
+                        // 「前回の範囲で共有を開始する」の切り替え。
+                        // 状態はその場で ini に保存する (次回起動時に
+                        // try_auto_start が読む)。共有中でも切り替え
+                        // られる (効くのは次回起動時)
+                        let s = shared();
+                        let on = SendMessageW(GetDlgItem(hwnd, ID_AUTO_START), BM_GETCHECK as u32, 0, 0) == 1;
+                        *s.auto_start_scope.lock().unwrap() = on;
+                        let saved = s.last_scope.lock().unwrap().clone();
+                        persist_scope_settings(saved.as_ref(), on);
+                        log_line(&format!(
+                            "auto-start with previous scope: {}",
+                            if on { "enabled" } else { "disabled" }
+                        ));
                     }
                     ID_PAIR => {
                         // 追加のクライアント向けに 120 秒だけ受付を開く
@@ -3012,9 +3312,9 @@ mod gui {
             // 窓サイズは「欲しいクライアント領域」から逆算する。
             // タイトルバーや枠の分を直書きで足すと、環境によっては
             // 高さが足りず最下段のコントロールが切れるため。
-            // クライアントは 400x404 (タブ 384x360 + タブ外の状態行
+            // クライアントは 400x428 (タブ 384x360 + タブ外の状態行
             // 20 と上下の余白)
-            let mut want = win32::Rect { left: 0, top: 0, right: px(400), bottom: px(404) };
+            let mut want = win32::Rect { left: 0, top: 0, right: px(400), bottom: px(428) };
             AdjustWindowRectEx(&mut want, 0x00C80000, 0, 0);
             let (win_w, win_h) = (want.right - want.left, want.bottom - want.top);
             // 位置は従来どおり (120, 120)。ただし窓がワークエリアの
@@ -3158,25 +3458,30 @@ mod gui {
             child(hwnd, "STATIC", "範囲: 未選択", 0, 158, 262, 226, 20, ID_REGION_LABEL);
             child(hwnd, "BUTTON", "共有を開始", 0, 16, 296, 130, 30, ID_START);
             let stop = child(hwnd, "BUTTON", "共有を止める", 0, 158, 296, 130, 30, ID_STOP);
+            // 前回範囲での自動開始 (既定オフ)。オフの間は起動して
+            // も共有は自動で始まらず、従来どおり開始ボタンから。
+            // 枠設定と同じく共有中でも切り替えられ、変更はその場
+            // で ini に保存される (効くのは次回起動時)
+            child(hwnd, "BUTTON", "前回の範囲で共有を開始する", 0x00000003, 16, 330, 250, 22, ID_AUTO_START); // BS_AUTOCHECKBOX
             // --- 枠 (プレビュー/共有中) の色と太さ。両枠で共通の
             // 設定で、変更はプレビューへ即反映され ini にも残る。
             // 共有中でも変えられるよう、set_sharing_ui の無効化
             // 対象には入れない
-            child(hwnd, "STATIC", "枠の色", 0, 16, 340, 44, 20, ID_FRAME_LABEL);
+            child(hwnd, "STATIC", "枠の色", 0, 16, 364, 44, 20, ID_FRAME_LABEL);
             for i in 0..FRAME_PRESETS.len() {
                 // BS_OWNERDRAW: 中身は draw_swatch が描く
-                child(hwnd, "BUTTON", "", 0x0000000B, 62 + i as i32 * 24, 336, 20, 20, ID_SWATCH_BASE + i as i32);
+                child(hwnd, "BUTTON", "", 0x0000000B, 62 + i as i32 * 24, 360, 20, 20, ID_SWATCH_BASE + i as i32);
             }
-            child(hwnd, "BUTTON", "カスタム", 0, 232, 334, 62, 24, ID_FRAME_CUSTOM);
-            child(hwnd, "STATIC", "太さ", 0, 300, 340, 26, 20, ID_WIDTH_LABEL);
-            let width_edit = child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 328, 336, 40, 22, ID_WIDTH_EDIT); // ES_NUMBER | WS_BORDER
+            child(hwnd, "BUTTON", "カスタム", 0, 232, 358, 62, 24, ID_FRAME_CUSTOM);
+            child(hwnd, "STATIC", "太さ", 0, 300, 364, 26, 20, ID_WIDTH_LABEL);
+            let width_edit = child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 328, 360, 40, 22, ID_WIDTH_EDIT); // ES_NUMBER | WS_BORDER
             let spin = child(
                 hwnd,
                 "msctls_updown32",
                 "",
                 0x0002 | 0x0004 | 0x0020 | 0x0080, // UDS_SETBUDDYINT | ALIGNRIGHT | ARROWKEYS | NOTHOUSANDS
                 328,
-                336,
+                360,
                 16,
                 22,
                 ID_WIDTH_SPIN,
@@ -3197,8 +3502,9 @@ mod gui {
             // 共有の状態も鍵操作のフィードバックもここ1か所に出す。
             // どちらのタブを見ていても常に読めるよう、apply_tab の
             // 表示/非表示の対象にはしない
-            child(hwnd, "STATIC", "待機中", 0, 16, 376, 368, 20, ID_STATUS);
-            // 初期選択は画面全体 (範囲はこの窓で毎回選ぶ)。
+            child(hwnd, "STATIC", "待機中", 0, 16, 400, 368, 20, ID_STATUS);
+            // 初期選択は画面全体。ただし前回範囲の記憶があれば、
+            // preselect_last_scope がそちらへ合わせ直す。
             // 両リストとも、対応するモードを選ぶまで隠しておく
             SendMessageW(r_screen, BM_SETCHECK as u32, 1, 0);
             ShowWindow(list, 0);
@@ -3207,13 +3513,20 @@ mod gui {
             EnableWindow(mlist, 0);
             EnableWindow(region_btn, 0);
             EnableWindow(stop, 0);
+            if *shared.auto_start_scope.lock().unwrap() {
+                SendMessageW(GetDlgItem(hwnd, ID_AUTO_START), BM_SETCHECK as u32, 1, 0);
+            }
             refresh_pair_button(hwnd);
             refresh_key_list(hwnd);
             apply_tab(hwnd); // 初期タブは「共有」: 鍵グループを隠す
+            preselect_last_scope(hwnd); // 前回範囲を初期選択にする
             SetTimer(hwnd, 1, 1000, 0);
             SetTimer(hwnd, 2, 250, 0); // 赤枠とプレビュー枠の追随用
             ShowWindow(hwnd, 5);
             UpdateWindow(hwnd);
+            // チェックが入っている場合だけ、前回範囲で共有を
+            // 自動開始する (対象が無ければ開始せず状態行に出す)
+            try_auto_start(hwnd);
             let mut msg = Msg::default();
             loop {
                 let r = GetMessageW(&mut msg, 0, 0, 0);
