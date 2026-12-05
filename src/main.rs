@@ -303,10 +303,16 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
             let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
                 return err_logged(name, "x and y are required".into());
             };
-            shared.take_pressed(button);
-            win32::mouse_up(x, y, button);
-            log_line(&format!("mouse_up: ({}, {}) {}", x, y, button));
-            return tool_text("released".into());
+            // 離せたときだけ押下記録を消す。失敗したら記録を残し、
+            // 次の mouse_up でもこの例外経路で再試行できるように
+            return match win32::mouse_up(x, y, button) {
+                Ok(()) => {
+                    shared.take_pressed(button);
+                    log_line(&format!("mouse_up: ({}, {}) {}", x, y, button));
+                    tool_text("released".into())
+                }
+                Err(e) => err_logged(name, e),
+            };
         }
     }
     if !shared.sharing.load(std::sync::atomic::Ordering::SeqCst) {
@@ -469,9 +475,13 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
             }
             let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
             let double = args.get("double").and_then(|v| v.as_bool()).unwrap_or(false);
-            win32::click(x, y, button, double);
-            log_line(&format!("click: ({}, {}) {}{}", x, y, button, if double { " double" } else { "" }));
-            tool_text("clicked".into())
+            match win32::click(x, y, button, double) {
+                Ok(()) => {
+                    log_line(&format!("click: ({}, {}) {}{}", x, y, button, if double { " double" } else { "" }));
+                    tool_text("clicked".into())
+                }
+                Err(e) => err_logged(name, e),
+            }
         }
         "mouse_move" => {
             let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
@@ -485,9 +495,13 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
                     return err_logged(name, e);
                 }
             }
-            win32::mouse_move(x, y);
-            log_line(&format!("mouse_move: ({}, {})", x, y));
-            tool_text("moved".into())
+            match win32::mouse_move(x, y) {
+                Ok(()) => {
+                    log_line(&format!("mouse_move: ({}, {})", x, y));
+                    tool_text("moved".into())
+                }
+                Err(e) => err_logged(name, e),
+            }
         }
         "scroll" => {
             let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
@@ -497,9 +511,13 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
                 return err_logged(name, e);
             }
             let notches = get_i("notches").unwrap_or(-3);
-            win32::scroll(x, y, notches);
-            log_line(&format!("scroll: ({}, {}) notches={}", x, y, notches));
-            tool_text("scrolled".into())
+            match win32::scroll(x, y, notches) {
+                Ok(()) => {
+                    log_line(&format!("scroll: ({}, {}) notches={}", x, y, notches));
+                    tool_text("scrolled".into())
+                }
+                Err(e) => err_logged(name, e),
+            }
         }
         "mouse_down" => {
             let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
@@ -509,10 +527,14 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
                 return err_logged(name, e);
             }
             let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
-            win32::mouse_down(x, y, button);
-            shared.mark_pressed(button);
-            log_line(&format!("mouse_down: ({}, {}) {}", x, y, button));
-            tool_text("pressed".into())
+            match win32::mouse_down(x, y, button) {
+                Ok(()) => {
+                    shared.mark_pressed(button);
+                    log_line(&format!("mouse_down: ({}, {}) {}", x, y, button));
+                    tool_text("pressed".into())
+                }
+                Err(e) => err_logged(name, e),
+            }
         }
         "mouse_up" => {
             let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
@@ -522,12 +544,16 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
                 return err_logged(name, e);
             }
             let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
-            win32::mouse_up(x, y, button);
-            // 押下中のボタンは冒頭の例外経路で処理されるため通常は
-            // ここに来ないが、記録が残っていたら掃除しておく
-            shared.take_pressed(button);
-            log_line(&format!("mouse_up: ({}, {}) {}", x, y, button));
-            tool_text("released".into())
+            match win32::mouse_up(x, y, button) {
+                Ok(()) => {
+                    // 押下中のボタンは冒頭の例外経路で処理されるため通常は
+                    // ここに来ないが、記録が残っていたら掃除しておく
+                    shared.take_pressed(button);
+                    log_line(&format!("mouse_up: ({}, {}) {}", x, y, button));
+                    tool_text("released".into())
+                }
+                Err(e) => err_logged(name, e),
+            }
         }
         "drag" => {
             let (Some(fx), Some(fy), Some(tx), Some(ty)) = (
@@ -546,9 +572,13 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
                 return err_logged(name, e);
             }
             let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
-            win32::drag(fx, fy, tx, ty, button);
-            log_line(&format!("drag: ({}, {}) -> ({}, {}) {}", fx, fy, tx, ty, button));
-            tool_text("dragged".into())
+            match win32::drag(fx, fy, tx, ty, button) {
+                Ok(()) => {
+                    log_line(&format!("drag: ({}, {}) -> ({}, {}) {}", fx, fy, tx, ty, button));
+                    tool_text("dragged".into())
+                }
+                Err(e) => err_logged(name, e),
+            }
         }
         "activate_window" => {
             let wins = win32::list_windows();
@@ -599,10 +629,15 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
             let Some(text) = args.get("text").and_then(|v| v.as_str()) else {
                 return err_logged(name, "text is required".into());
             };
-            win32::type_text(text);
-            // 内容は全文出す (持ち主の決定: 監査のため一旦全部出す)
-            log_line(&format!("type_text: \"{}\"", one_line(text)));
-            tool_text("typed".into())
+            // IME の一時クローズにまつわる注意はアクションログへ出す
+            match win32::type_text(text, &|msg| log_line(msg)) {
+                Ok(()) => {
+                    // 内容は全文出す (持ち主の決定: 監査のため一旦全部出す)
+                    log_line(&format!("type_text: \"{}\"", one_line(text)));
+                    tool_text("typed".into())
+                }
+                Err(e) => err_logged(name, e),
+            }
         }
         "key" => {
             let Some(keys) = args.get("keys").and_then(|v| v.as_str()) else {
@@ -646,7 +681,7 @@ fn tools_list() -> serde_json::Value {
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!([]))},
             {"name": "scroll", "description": "Scroll the wheel at screen coordinates (notches, negative = down).",
              "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "notches": {"type": "integer"}}), serde_json::json!(["x", "y"]))},
-            {"name": "type_text", "description": "Type a Unicode string.",
+            {"name": "type_text", "description": "Type a Unicode string. While typing, the target window's IME is closed (and restored afterwards), so the text lands exactly as given instead of being caught by IME conversion.",
              "inputSchema": s(serde_json::json!({"text": {"type": "string"}}), serde_json::json!(["text"]))},
             {"name": "key", "description": "Press a key or combo like \"ctrl+l\", \"enter\", \"alt+tab\".",
              "inputSchema": s(serde_json::json!({"keys": {"type": "string"}}), serde_json::json!(["keys"]))}

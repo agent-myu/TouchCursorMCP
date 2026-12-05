@@ -114,6 +114,21 @@ extern "system" {
     fn GetWindowPlacement(hwnd: Hwnd, placement: *mut WindowPlacement) -> i32;
     fn SendInput(count: u32, inputs: *const Input, size: i32) -> u32;
     fn SetProcessDpiAwarenessContext(ctx: isize) -> i32;
+    fn GetForegroundWindow() -> Hwnd;
+    fn SendMessageTimeoutW(
+        hwnd: Hwnd,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+        flags: u32,
+        timeout: u32,
+        result: *mut usize,
+    ) -> isize;
+}
+
+#[link(name = "imm32")]
+extern "system" {
+    fn ImmGetDefaultIMEWnd(hwnd: Hwnd) -> Hwnd;
 }
 
 #[link(name = "dwmapi")]
@@ -208,14 +223,33 @@ const KEYEVENTF_KEYUP: u32 = 0x0002;
 const KEYEVENTF_UNICODE: u32 = 0x0004;
 const WHEEL_DELTA: i32 = 120;
 
-fn send(inputs: &[Input]) {
-    unsafe {
-        SendInput(
-            inputs.len() as u32,
-            inputs.as_ptr(),
-            std::mem::size_of::<Input>() as i32,
-        );
+/// SendInput で全部のイベントを挿入する。戻り値 (実際に挿入された
+/// 件数) を確認し、部分挿入なら残りを bounded にリトライする。
+/// それでも全部入らなければ Err (呼び出し側のツールが失敗として
+/// 応答できるように)。部分挿入に気づけないと、type_text の末尾の
+/// 文字が黙って落ちるようなことが起きる (v0.4.2)
+fn send(inputs: &[Input]) -> Result<(), String> {
+    let size = std::mem::size_of::<Input>() as i32;
+    let total = inputs.len();
+    let mut rest = inputs;
+    let mut retries = 0;
+    while !rest.is_empty() {
+        let inserted = unsafe { SendInput(rest.len() as u32, rest.as_ptr(), size) } as usize;
+        if inserted >= rest.len() {
+            return Ok(());
+        }
+        rest = &rest[inserted.min(rest.len())..];
+        retries += 1;
+        if retries > 3 {
+            return Err(format!(
+                "SendInput inserted only {} of {} events",
+                total - rest.len(),
+                total
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    Ok(())
 }
 
 fn mouse(flags: u32, x: i32, y: i32, data: u32) -> Input {
@@ -337,8 +371,8 @@ pub fn list_monitors() -> Vec<MonitorInfo> {
     }
 }
 
-pub fn mouse_move(x: i32, y: i32) {
-    send(&[mouse(MOUSEEVENTF_MOVE, x, y, 0)]);
+pub fn mouse_move(x: i32, y: i32) -> Result<(), String> {
+    send(&[mouse(MOUSEEVENTF_MOVE, x, y, 0)])
 }
 
 /// ボタン名から (押下, 離す) のマウスイベントフラグを引く
@@ -350,53 +384,61 @@ fn button_flags(button: &str) -> (u32, u32) {
     }
 }
 
-pub fn click(x: i32, y: i32, button: &str, double: bool) {
+pub fn click(x: i32, y: i32, button: &str, double: bool) -> Result<(), String> {
     let (down, up) = button_flags(button);
     let once = [
         mouse(MOUSEEVENTF_MOVE, x, y, 0),
         mouse(down, x, y, 0),
         mouse(up, x, y, 0),
     ];
-    send(&once);
+    send(&once)?;
     if double {
         std::thread::sleep(std::time::Duration::from_millis(60));
-        send(&once);
+        send(&once)?;
     }
+    Ok(())
 }
 
 /// ボタンを押したままにする (離すのは mouse_up)
-pub fn mouse_down(x: i32, y: i32, button: &str) {
+pub fn mouse_down(x: i32, y: i32, button: &str) -> Result<(), String> {
     let (down, _) = button_flags(button);
-    send(&[mouse(MOUSEEVENTF_MOVE, x, y, 0), mouse(down, x, y, 0)]);
+    send(&[mouse(MOUSEEVENTF_MOVE, x, y, 0), mouse(down, x, y, 0)])
 }
 
 /// mouse_down で押したボタンを離す
-pub fn mouse_up(x: i32, y: i32, button: &str) {
+pub fn mouse_up(x: i32, y: i32, button: &str) -> Result<(), String> {
     let (_, up) = button_flags(button);
-    send(&[mouse(MOUSEEVENTF_MOVE, x, y, 0), mouse(up, x, y, 0)]);
+    send(&[mouse(MOUSEEVENTF_MOVE, x, y, 0), mouse(up, x, y, 0)])
 }
 
 /// ドラッグ: 始点で押して、途中を刻みながら終点まで動かして離す。
-/// 窓の移動・テキスト選択・ドラッグ&ドロップに使う
-pub fn drag(x1: i32, y1: i32, x2: i32, y2: i32, button: &str) {
+/// 窓の移動・テキスト選択・ドラッグ&ドロップに使う。
+/// 途中で失敗しても、押したボタンは必ず離す試みをしてから
+/// エラーを返す (押されたまま残さない)
+pub fn drag(x1: i32, y1: i32, x2: i32, y2: i32, button: &str) -> Result<(), String> {
     let (down, up) = button_flags(button);
-    send(&[mouse(MOUSEEVENTF_MOVE, x1, y1, 0), mouse(down, x1, y1, 0)]);
+    send(&[mouse(MOUSEEVENTF_MOVE, x1, y1, 0), mouse(down, x1, y1, 0)])?;
     let dist = ((x2 - x1).abs()).max((y2 - y1).abs());
     let steps = (dist / 24).clamp(4, 32);
+    let mut result = Ok(());
     for i in 1..=steps {
         let x = x1 + (x2 - x1) * i / steps;
         let y = y1 + (y2 - y1) * i / steps;
         std::thread::sleep(std::time::Duration::from_millis(12));
-        send(&[mouse(MOUSEEVENTF_MOVE, x, y, 0)]);
+        if let Err(e) = send(&[mouse(MOUSEEVENTF_MOVE, x, y, 0)]) {
+            result = Err(e);
+            break;
+        }
     }
-    send(&[mouse(up, x2, y2, 0)]);
+    let up_result = send(&[mouse(up, x2, y2, 0)]);
+    result.and(up_result)
 }
 
-pub fn scroll(x: i32, y: i32, notches: i32) {
+pub fn scroll(x: i32, y: i32, notches: i32) -> Result<(), String> {
     send(&[
         mouse(MOUSEEVENTF_MOVE, x, y, 0),
         mouse(MOUSEEVENTF_WHEEL, x, y, (notches * WHEEL_DELTA) as u32),
-    ]);
+    ])
 }
 
 fn key_event(vk: u16, scan: u16, up: bool, unicode: bool) -> Input {
@@ -421,16 +463,120 @@ fn key_event(vk: u16, scan: u16, up: bool, unicode: bool) -> Input {
     }
 }
 
-/// Unicode 文字列をそのまま入力する
-pub fn type_text(text: &str) {
-    let mut inputs = Vec::new();
-    for unit in text.encode_utf16() {
-        inputs.push(key_event(0, unit, false, true));
-        inputs.push(key_event(0, unit, true, true));
+// ---------- IME の一時クローズ (type_text 用) ----------
+
+const WM_IME_CONTROL: u32 = 0x0283;
+const IMC_GETOPENSTATUS: usize = 0x0005;
+const IMC_SETOPENSTATUS: usize = 0x0006;
+const SMTO_ABORTIFHUNG: u32 = 0x0002;
+
+/// IME 窓へ WM_IME_CONTROL を送り、応答値を返す。相手が応答しない
+/// 場合に備えて SendMessageTimeoutW (2 秒) で送り、タイムアウトや
+/// 失敗なら None (呼び出し側は「分からなかった」として続行する)
+fn ime_control(ime_wnd: Hwnd, wparam: usize, lparam: isize) -> Option<isize> {
+    unsafe {
+        let mut result: usize = 0;
+        let ok = SendMessageTimeoutW(
+            ime_wnd,
+            WM_IME_CONTROL,
+            wparam,
+            lparam,
+            SMTO_ABORTIFHUNG,
+            2000,
+            &mut result,
+        );
+        if ok == 0 {
+            None
+        } else {
+            Some(result as isize)
+        }
     }
-    if !inputs.is_empty() {
-        send(&inputs);
+}
+
+/// フォアグラウンド窓に属する IME 窓。フォアグラウンド窓が無い、
+/// または IME 窓が無い (IME を持たない窓) なら 0
+fn foreground_ime_wnd() -> Hwnd {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg == 0 {
+            return 0;
+        }
+        ImmGetDefaultIMEWnd(fg)
     }
+}
+
+/// Unicode 文字列をそのまま入力する。
+///
+/// 注入の前に対象窓の IME が開いていたら一時的に閉じ、注入後に
+/// 元の開閉状態へ戻す。新しいメモ帳のような TSF 経由の窓では、
+/// IME がひらがなモードで開いていると注入したカタカナが IME の
+/// 未確定文字列として取り込まれ、ひらがなに変換されてしまう
+/// (実機確認、v0.4.2)。IME の状態取得・変更に失敗しても注入は
+/// 続行し、失敗の旨は note コールバックで呼び出し側 (ログ) へ
+/// 伝える。自分が閉じた IME の復帰は、注入が失敗しても必ず試みる
+pub fn type_text(text: &str, note: &dyn Fn(&str)) -> Result<(), String> {
+    // --- IME を一時的に閉じる ---
+    let ime_wnd = foreground_ime_wnd();
+    let mut closed_by_us = false;
+    if ime_wnd != 0 {
+        match ime_control(ime_wnd, IMC_GETOPENSTATUS, 0) {
+            Some(status) if status != 0 => {
+                // 開いている: 閉じて、閉じたことを再確認できた場合
+                // だけ「自分が閉じた」と記録する
+                if ime_control(ime_wnd, IMC_SETOPENSTATUS, 0).is_some() {
+                    match ime_control(ime_wnd, IMC_GETOPENSTATUS, 0) {
+                        Some(0) => closed_by_us = true,
+                        Some(_) => {
+                            note("type_text: IME is still open after the close attempt; typing anyway")
+                        }
+                        None => {
+                            note("type_text: could not confirm the IME closed; typing anyway")
+                        }
+                    }
+                } else {
+                    note("type_text: could not close the IME; typing anyway");
+                }
+            }
+            Some(_) => {} // 閉じている: 何もしない
+            None => note("type_text: could not query the IME state; typing anyway"),
+        }
+    }
+
+    // --- 1 文字ずつ (down+up の組) 送る ---
+    // 全文を 1 回の SendInput にまとめると、受け側 (TSF/IME) が
+    // 末尾を取りこぼすことがあった (実機で 9 文字中 8 文字に
+    // なった)。文字間に 3ms 空ける: 75 文字でも 1 秒に収まる
+    let mut result = Ok(());
+    let mut first = true;
+    for ch in text.chars() {
+        if !first {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        first = false;
+        let mut buf = [0u16; 2];
+        let mut inputs = Vec::with_capacity(4);
+        for &unit in ch.encode_utf16(&mut buf).iter() {
+            inputs.push(key_event(0, unit, false, true));
+            inputs.push(key_event(0, unit, true, true));
+        }
+        if let Err(e) = send(&inputs) {
+            result = Err(e);
+            break;
+        }
+    }
+
+    // --- 自分が閉じた IME を元に戻す (注入の成否によらず必ず) ---
+    if closed_by_us {
+        match ime_control(ime_wnd, IMC_SETOPENSTATUS, 1) {
+            Some(_) => {
+                if let Some(0) = ime_control(ime_wnd, IMC_GETOPENSTATUS, 0) {
+                    note("type_text: the IME did not reopen after typing");
+                }
+            }
+            None => note("type_text: could not restore the IME state after typing"),
+        }
+    }
+    result
 }
 
 /// "ctrl+l" "enter" "alt+tab" のような指定を押す
@@ -448,8 +594,7 @@ pub fn key_combo(spec: &str) -> Result<(), String> {
     for &vk in vks.iter().rev() {
         inputs.push(key_event(vk, 0, true, false));
     }
-    send(&inputs);
-    Ok(())
+    send(&inputs)
 }
 
 fn vk_of(name: &str) -> Option<u16> {
