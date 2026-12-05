@@ -1447,6 +1447,8 @@ mod gui {
         for id in [ID_PAIR, ID_KEY_LABEL, ID_KEY_LIST, ID_KEY_DELETE] {
             ShowWindow(GetDlgItem(hwnd, id), if keys_tab { 5 } else { 0 });
         }
+        // 状態行 (ID_STATUS) はタブの外 (窓の下部固定) にあるので、
+        // どちらのグループにも入れず常に見せたままにする
         for id in [
             ID_SCOPE_LABEL,
             ID_RADIO_SCREEN,
@@ -1457,7 +1459,6 @@ mod gui {
             ID_REGION_LABEL,
             ID_START,
             ID_STOP,
-            ID_STATUS,
         ] {
             ShowWindow(GetDlgItem(hwnd, id), if keys_tab { 0 } else { 5 });
         }
@@ -2322,8 +2323,9 @@ mod gui {
             // 窓サイズは「欲しいクライアント領域」から逆算する。
             // タイトルバーや枠の分を直書きで足すと、環境によっては
             // 高さが足りず最下段のコントロールが切れるため。
-            // クライアントは 400x376 (下記のタブ 384x360 + 余白)
-            let mut want = win32::Rect { left: 0, top: 0, right: px(400), bottom: px(376) };
+            // クライアントは 400x404 (タブ 384x360 + タブ外の状態行
+            // 20 と上下の余白)
+            let mut want = win32::Rect { left: 0, top: 0, right: px(400), bottom: px(404) };
             AdjustWindowRectEx(&mut want, 0x00C80000, 0, 0);
             let (win_w, win_h) = (want.right - want.left, want.bottom - want.top);
             // 位置は従来どおり (120, 120)。ただし窓がワークエリアの
@@ -2464,7 +2466,6 @@ mod gui {
             child(hwnd, "STATIC", "範囲: 未選択", 0, 158, 262, 226, 20, ID_REGION_LABEL);
             child(hwnd, "BUTTON", "共有を開始", 0, 16, 296, 130, 30, ID_START);
             let stop = child(hwnd, "BUTTON", "共有を止める", 0, 158, 296, 130, 30, ID_STOP);
-            child(hwnd, "STATIC", "待機中", 0, 16, 336, 368, 20, ID_STATUS);
             // --- 「ペアリング・鍵」タブ ---
             child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 16, 44, 230, 28, ID_PAIR);
             // 登録鍵の管理 (失効): 一覧はフィンガープリント表示で、
@@ -2472,6 +2473,11 @@ mod gui {
             child(hwnd, "STATIC", "登録済み鍵", 0, 16, 84, 200, 20, ID_KEY_LABEL);
             child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 108, 368, 120, ID_KEY_LIST);
             child(hwnd, "BUTTON", "選択した鍵を削除", 0, 16, 236, 180, 26, ID_KEY_DELETE);
+            // --- 状態行はタブの外 (窓の下部に固定) ---
+            // 共有の状態も鍵操作のフィードバックもここ1か所に出す。
+            // どちらのタブを見ていても常に読めるよう、apply_tab の
+            // 表示/非表示の対象にはしない
+            child(hwnd, "STATIC", "待機中", 0, 16, 376, 368, 20, ID_STATUS);
             // 初期選択は画面全体 (範囲はこの窓で毎回選ぶ)。
             // 両リストとも、対応するモードを選ぶまで隠しておく
             SendMessageW(r_screen, BM_SETCHECK as u32, 1, 0);
