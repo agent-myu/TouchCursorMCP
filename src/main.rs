@@ -295,9 +295,13 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
         "list_windows" => {
             let mut wins = win32::list_windows();
             if scope == "region" {
-                // 矩形モードでは操作側に渡す窓情報はない (窓モードの
-                // プライバシー方針の延長で、題名は一切渡さない)
-                wins.clear();
+                // 矩形モードは「面積の委譲」: 共有矩形と交差する窓だけを
+                // 返す。矩形と無関係な窓の題名は渡さない (窓モードの
+                // プライバシー方針は維持)
+                match *shared.shared_region.lock().unwrap() {
+                    Some(region) => wins.retain(|w| w.rect.intersect(&region).is_some()),
+                    None => wins.clear(),
+                }
             } else if scope == "window" {
                 // 窓モードでは共有窓だけを返す。他の窓の題名は持ち主の
                 // プライバシーなので、共有していない窓は操作側に渡さない
@@ -319,10 +323,6 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
             tool_text(serde_json::json!({"windows": wins_json}).to_string())
         }
         "screenshot_window" => {
-            if scope == "region" {
-                // 矩形モードに「窓」の概念はない。範囲の撮影は screenshot で
-                return err_logged(name, "scope=region: screenshot_window is not available in region mode (use screenshot)".into());
-            }
             let wins = win32::list_windows();
             let target = if let Some(hwnd) = args.get("hwnd").and_then(|v| v.as_i64()) {
                 wins.iter().find(|w| w.hwnd == hwnd)
@@ -343,7 +343,25 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
                     format!("window is minimized: \"{}\" - restore it before capturing", target.title),
                 );
             }
-            let rect = target.rect;
+            // 矩形モードでは、窓と共有矩形の交差部分だけを撮る (矩形の
+            // 外は決して出さない)。まったく交差しなければ拒否
+            let rect = if scope == "region" {
+                let region = *shared.shared_region.lock().unwrap();
+                let Some(region) = region else {
+                    return err_logged(name, "scope=region: no region selected".into());
+                };
+                match target.rect.intersect(&region) {
+                    Some(r) => r,
+                    None => {
+                        return err_logged(
+                            name,
+                            format!("scope=region: window is outside the shared region: \"{}\"", target.title),
+                        )
+                    }
+                }
+            } else {
+                target.rect
+            };
             match win32::capture_rect(rect) {
                 Ok((rgb, w, h)) => {
                     let format = args.get("format").and_then(|v| v.as_str()).unwrap_or("jpeg");

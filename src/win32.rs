@@ -25,6 +25,20 @@ impl Rect {
     pub fn contains(&self, x: i32, y: i32) -> bool {
         x >= self.left && x < self.right && y >= self.top && y < self.bottom
     }
+    /// もう一方の矩形との交差部分。重なりが無ければ None
+    pub fn intersect(&self, other: &Rect) -> Option<Rect> {
+        let r = Rect {
+            left: self.left.max(other.left),
+            top: self.top.max(other.top),
+            right: self.right.min(other.right),
+            bottom: self.bottom.min(other.bottom),
+        };
+        if r.width() > 0 && r.height() > 0 {
+            Some(r)
+        } else {
+            None
+        }
+    }
 }
 
 #[repr(C)]
