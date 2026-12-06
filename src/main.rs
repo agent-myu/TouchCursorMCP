@@ -441,6 +441,58 @@ struct Shared {
     /// 保存される)。既定オン。オフでもログ出力自体は止まらず、
     /// 窓を隠すだけ (起動時は main が読み込んで最初から適用する)
     show_console: Mutex<bool>,
+    /// ピッカー「UIA」タブの表示状態: 最後に成功した UIA 取得の
+    /// スナップショットと、手動取得の失敗理由。RPC (ui_list /
+    /// ui_detail) とピッカーの手動取得の両方がここへ公開し、
+    /// GUI はタイマで seq の変化を見て表へ反映する。メモリ上
+    /// だけの状態で、ini にもアクションログにも残さない
+    uia_view: Mutex<UiaViewState>,
+}
+
+/// UIA 取得 1 回分のスナップショット。ピッカー「UIA」タブの
+/// 表がそのまま表示する内容で、行データは RPC が返すものと
+/// 同じ (窓一覧は uia::ListRow、要素ツリーは uia::ElementRow)
+#[derive(Clone)]
+struct UiaSnapshot {
+    kind: uia::AcquireKind,
+    source: uia::AcquireSource,
+    /// 要素ツリーのときの対象窓タイトル (窓一覧では空)
+    title: String,
+    /// 取得時刻 (ローカル時刻 "HH:MM:SS")
+    time: String,
+    /// 窓一覧の行 (kind == WindowList のときだけ中身がある)
+    list_rows: Vec<uia::ListRow>,
+    /// 要素ツリーの行 (kind == ElementTree のときだけ中身がある)
+    element_rows: Vec<uia::ElementRow>,
+    truncated: bool,
+}
+
+/// ピッカー「UIA」タブの表示状態一式
+struct UiaViewState {
+    /// 表示内容が変わるたびに増える通し番号。GUI のタイマが
+    /// 反映済みの番号と比較し、変わっていたら表を作り直す
+    seq: u64,
+    /// 最後に成功した取得 (無ければ None)
+    snapshot: Option<UiaSnapshot>,
+    /// 直近の手動取得の失敗理由 (ラベル表示用)。成功したら消える
+    fetch_error: Option<String>,
+}
+
+/// UIA 取得の成功をピッカー「UIA」タブへ公開する (RPC・手動
+/// 共通)。失敗理由は消え、GUI が次のタイマで表へ反映する
+fn publish_uia_snapshot(shared: &Shared, snap: UiaSnapshot) {
+    let mut v = shared.uia_view.lock().unwrap();
+    v.snapshot = Some(snap);
+    v.fetch_error = None;
+    v.seq += 1;
+}
+
+/// 手動取得の失敗をピッカー「UIA」タブへ公開する。表の中身は
+/// 変えず、GUI がラベルに理由だけを出す
+fn publish_uia_fetch_error(shared: &Shared, reason: String) {
+    let mut v = shared.uia_view.lock().unwrap();
+    v.fetch_error = Some(reason);
+    v.seq += 1;
 }
 
 impl Shared {
@@ -779,6 +831,84 @@ fn uia_target_window(
         }
     }
     Ok(target)
+}
+
+/// ui_list の取得本体: 門番 → scope での窓の絞り込み → UIA
+/// プローブ。RPC ハンドラとピッカー「UIA」タブの手動取得が
+/// 共用し、制約は完全に同じになる (門番・scope 規則・プローブ
+/// の期限)。共有ゲート (sharing の確認) はこの関数には含め
+/// ない: RPC は call_tool の冒頭で、手動取得は開始時に確認する
+fn uia_acquire_list(shared: &Shared, scope: &str) -> Result<Vec<uia::ListRow>, String> {
+    uia_gate(shared, scope)?;
+    let mut wins = win32::list_windows();
+    if scope == "window" {
+        let hwnd = *shared.shared_hwnd.lock().unwrap();
+        wins.retain(|w| Some(w.hwnd) == hwnd);
+    } else if scope == "monitor" {
+        match shared.fixed_scope_rect() {
+            Some(mon) => {
+                let mon = ui_rect(mon);
+                wins.retain(|w| {
+                    let check = if w.minimized {
+                        win32::window_normal_rect(w.hwnd).unwrap_or(w.rect)
+                    } else {
+                        w.rect
+                    };
+                    uia::window_on_monitor(ui_rect(check), mon)
+                });
+            }
+            None => wins.clear(),
+        }
+    }
+    let hwnds: Vec<i64> = wins.iter().map(|w| w.hwnd).collect();
+    let probes = uia_client::probe_windows(&hwnds);
+    Ok(wins
+        .iter()
+        .zip(probes.iter())
+        .map(|(w, p)| uia::ListRow {
+            hwnd: w.hwnd,
+            title: w.title.clone(),
+            rect: ui_rect(w.rect),
+            minimized: w.minimized,
+            responded: p.responded,
+            element_count: p.element_count,
+        })
+        .collect())
+}
+
+/// ui_detail の取得結果一式
+struct UiaDetailData {
+    target: win32::WindowInfo,
+    rows: Vec<uia::ElementRow>,
+    truncated: bool,
+    notes: Vec<String>,
+}
+
+/// ui_detail の取得本体: 門番 → 対象窓の解決 → 要素ツリーの
+/// 走査。RPC ハンドラとピッカー「UIA」タブの手動取得が共用し、
+/// 制約は完全に同じになる (門番・対象の scope 規則・走査の
+/// 上限と時間予算)。共有ゲートは uia_acquire_list と同じく
+/// 呼び出し側の責務。1 件も取れず理由 (notes) がある場合は
+/// Err として理由を返す (空の成功と区別する、従来の規則)
+fn uia_acquire_detail(
+    shared: &Shared,
+    scope: &str,
+    args: &serde_json::Value,
+    filter: &uia::DetailFilter,
+    caps: uia::WalkCaps,
+) -> Result<UiaDetailData, String> {
+    uia_gate(shared, scope)?;
+    let target = uia_target_window(shared, scope, args)?;
+    let out = uia_client::walk_window(target.hwnd, filter, caps);
+    if out.rows.is_empty() && !out.notes.is_empty() {
+        return Err(out.notes[0].clone());
+    }
+    Ok(UiaDetailData {
+        target,
+        rows: out.rows,
+        truncated: out.truncated,
+        notes: out.notes,
+    })
 }
 
 /// 原点があれば窓内座標として絶対座標へ直し、無ければ
@@ -1264,49 +1394,41 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
             // scope で決まる: 窓モードは共有窓だけ (他の窓の題名を
             // 渡さない方針は list_windows と同じ)、モニタモードは
             // 共有モニタ上の窓だけ (中心で判定)、画面モードは全部。
-            // region は uia_gate で拒否済み
-            if let Err(e) = uia_gate(shared, &scope) {
-                return err_logged(name, e);
-            }
-            let mut wins = win32::list_windows();
-            if scope == "window" {
-                let hwnd = *shared.shared_hwnd.lock().unwrap();
-                wins.retain(|w| Some(w.hwnd) == hwnd);
-            } else if scope == "monitor" {
-                match shared.fixed_scope_rect() {
-                    Some(mon) => {
-                        let mon = ui_rect(mon);
-                        wins.retain(|w| {
-                            let check = if w.minimized {
-                                win32::window_normal_rect(w.hwnd).unwrap_or(w.rect)
-                            } else {
-                                w.rect
-                            };
-                            uia::window_on_monitor(ui_rect(check), mon)
-                        });
-                    }
-                    None => wins.clear(),
-                }
-            }
-            let hwnds: Vec<i64> = wins.iter().map(|w| w.hwnd).collect();
-            let probes = uia_client::probe_windows(&hwnds);
-            let answered = probes.iter().filter(|p| p.responded).count();
+            // region は門番で拒否される。取得本体はピッカーの
+            // 手動取得と共用の uia_acquire_list
+            let rows = match uia_acquire_list(shared, &scope) {
+                Ok(rows) => rows,
+                Err(e) => return err_logged(name, e),
+            };
+            let answered = rows.iter().filter(|r| r.responded).count();
             log_line(&format!(
                 "ui_list: {} window(s), {} answered UI Automation",
-                wins.len(),
+                rows.len(),
                 answered
             ));
-            let wins_json: Vec<serde_json::Value> = wins
+            // ピッカー「UIA」タブの表にも同じ内容を出す
+            publish_uia_snapshot(
+                shared,
+                UiaSnapshot {
+                    kind: uia::AcquireKind::WindowList,
+                    source: uia::AcquireSource::Remote,
+                    title: String::new(),
+                    time: win32::local_time_hms(),
+                    list_rows: rows.clone(),
+                    element_rows: Vec::new(),
+                    truncated: false,
+                },
+            );
+            let wins_json: Vec<serde_json::Value> = rows
                 .iter()
-                .zip(probes.iter())
-                .map(|(w, p)| {
+                .map(|r| {
                     serde_json::json!({
-                        "hwnd": w.hwnd, "title": w.title,
-                        "process_id": win32::window_process_id(w.hwnd),
-                        "left": w.rect.left, "top": w.rect.top,
-                        "right": w.rect.right, "bottom": w.rect.bottom,
-                        "minimized": w.minimized,
-                        "uia": p.responded, "element_count": p.element_count
+                        "hwnd": r.hwnd, "title": r.title,
+                        "process_id": win32::window_process_id(r.hwnd),
+                        "left": r.rect.left, "top": r.rect.top,
+                        "right": r.rect.right, "bottom": r.rect.bottom,
+                        "minimized": r.minimized,
+                        "uia": r.responded, "element_count": r.element_count
                     })
                 })
                 .collect();
@@ -1315,14 +1437,8 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
         "ui_detail" => {
             // 1 窓の要素ツリー (読み取り専用)。要素は「地図」で、
             // 実際の操作は矩形を使った通常の入力ツールで行う
-            // (ピクセル経路の scope・遮蔽の意味論を保つため)
-            if let Err(e) = uia_gate(shared, &scope) {
-                return err_logged(name, e);
-            }
-            let target = match uia_target_window(shared, &scope, args) {
-                Ok(w) => w,
-                Err(e) => return err_logged(name, e),
-            };
+            // (ピクセル経路の scope・遮蔽の意味論を保つため)。
+            // 取得本体はピッカーの手動取得と共用の uia_acquire_detail
             let filter = uia::DetailFilter {
                 name_contains: args
                     .get("name_contains")
@@ -1337,20 +1453,30 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
                 get_i("max_depth").map(|v| v as i64),
                 get_i("max_items").map(|v| v as i64),
             );
-            let out = uia_client::walk_window(target.hwnd, &filter, caps);
-            if out.rows.is_empty() && !out.notes.is_empty() {
-                // 窓はあるのに UIA が応答しない等、1 件も取れな
-                // かった理由はエラーとして返す (空の成功と
-                // 区別するため)
-                return err_logged(name, out.notes[0].clone());
-            }
+            let data = match uia_acquire_detail(shared, &scope, args, &filter, caps) {
+                Ok(d) => d,
+                Err(e) => return err_logged(name, e),
+            };
             log_line(&format!(
                 "ui_detail: \"{}\" {} element(s){}",
-                target.title,
-                out.rows.len(),
-                if out.truncated { " (truncated)" } else { "" }
+                data.target.title,
+                data.rows.len(),
+                if data.truncated { " (truncated)" } else { "" }
             ));
-            let elems: Vec<serde_json::Value> = out
+            // ピッカー「UIA」タブの表にも同じ内容を出す
+            publish_uia_snapshot(
+                shared,
+                UiaSnapshot {
+                    kind: uia::AcquireKind::ElementTree,
+                    source: uia::AcquireSource::Remote,
+                    title: data.target.title.clone(),
+                    time: win32::local_time_hms(),
+                    list_rows: Vec::new(),
+                    element_rows: data.rows.clone(),
+                    truncated: data.truncated,
+                },
+            );
+            let elems: Vec<serde_json::Value> = data
                 .rows
                 .iter()
                 .map(|r| {
@@ -1365,8 +1491,8 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
                 .collect();
             tool_text(
                 serde_json::json!({
-                    "hwnd": target.hwnd, "title": target.title,
-                    "elements": elems, "truncated": out.truncated, "notes": out.notes
+                    "hwnd": data.target.hwnd, "title": data.target.title,
+                    "elements": elems, "truncated": data.truncated, "notes": data.notes
                 })
                 .to_string(),
             )
@@ -2043,6 +2169,11 @@ fn main() {
         uia_enabled: Mutex::new(loaded.uia_enabled),
         uia_invoke_enabled: Mutex::new(loaded.uia_invoke_enabled),
         show_console: Mutex::new(loaded.show_console),
+        uia_view: Mutex::new(UiaViewState {
+            seq: 0,
+            snapshot: None,
+            fetch_error: None,
+        }),
     });
     {
         let s = Arc::clone(&shared);
@@ -2054,9 +2185,10 @@ fn main() {
 // ---------- 共有ピッカー窓 ----------
 
 mod gui {
-    use super::{auth, begin_pairing_cooldown, log_line, persist_bool_flag, persist_frame_settings, persist_keys, persist_scope_settings, register_log_edit, win32, PairStatus, Shared};
+    use super::{auth, begin_pairing_cooldown, log_line, persist_bool_flag, persist_frame_settings, persist_keys, persist_scope_settings, publish_uia_fetch_error, publish_uia_snapshot, register_log_edit, uia_acquire_detail, uia_acquire_list, win32, PairStatus, Shared, UiaSnapshot};
     use touchcursor_mcp::frame;
     use touchcursor_mcp::scope;
+    use touchcursor_mcp::uia;
     use std::ffi::c_void;
     use std::sync::{Arc, Mutex};
 
@@ -2123,6 +2255,59 @@ mod gui {
     const ID_CONSOLE: i32 = 237;
     /// 「ログ」タブのログ表示 (読み取り専用の編集コントロール)
     const ID_LOG_EDIT: i32 = 238;
+    /// 「UIA」タブの「最後の取得：…」ラベル
+    const ID_UIA_LAST_LABEL: i32 = 240;
+    /// 「UIA」タブの「窓一覧を取得」ボタン
+    const ID_UIA_FETCH_LIST: i32 = 241;
+    /// 「UIA」タブの「選択した窓の要素を取得」ボタン
+    const ID_UIA_FETCH_DETAIL: i32 = 242;
+    /// 「UIA」タブの取得内容テーブル (ListView)
+    const ID_UIA_TABLE: i32 = 243;
+
+    /// ListView (SysListView32) のメッセージと構造体まわり
+    const LVM_FIRST: usize = 0x1000;
+    const LVM_INSERTCOLUMNW: usize = LVM_FIRST + 97;
+    const LVM_INSERTITEMW: usize = LVM_FIRST + 77;
+    const LVM_SETITEMTEXTW: usize = LVM_FIRST + 116;
+    const LVM_DELETEALLITEMS: usize = LVM_FIRST + 9;
+    const LVM_GETNEXTITEM: usize = LVM_FIRST + 12;
+    /// LVNI_SELECTED (選択行の検索)
+    const LVNI_SELECTED: isize = 0x0002;
+    /// LVIF_TEXT (テキストだけを持つ項目)
+    const LVIF_TEXT: u32 = 0x0001;
+    /// LVCOLUMN の mask: LVCF_WIDTH | LVCF_TEXT | LVCF_SUBITEM
+    const LVCF_ALL: u32 = 0x0002 | 0x0004 | 0x0008;
+
+    /// LVCOLUMNW (列の定義)
+    #[repr(C)]
+    struct LvColumnW {
+        mask: u32,
+        fmt: i32,
+        cx: i32,
+        text: *mut u16,
+        text_max: i32,
+        sub_item: i32,
+        image: i32,
+        order: i32,
+        min_width: i32,
+        default_width: i32,
+        ideal_width: i32,
+    }
+
+    /// LVITEMW (行とセルの定義。使うのはテキストまわりだけ)
+    #[repr(C)]
+    struct LvItemW {
+        mask: u32,
+        item: i32,
+        sub_item: i32,
+        state: u32,
+        state_mask: u32,
+        text: *mut u16,
+        text_max: i32,
+        image: i32,
+        lparam: isize,
+        indent: i32,
+    }
 
     const WM_DRAWITEM: u32 = 0x002B;
     /// WM_COMMAND の通知コード (wparam 上位ワード)
@@ -2350,6 +2535,12 @@ mod gui {
     /// 鍵一覧の表示が追いついている登録鍵数 (変化したときだけ
     /// 一覧を作り直すために使う)
     static KEY_LIST_COUNT: Mutex<usize> = Mutex::new(usize::MAX);
+    /// 「UIA」タブの表示が追いついている取得状態の通し番号
+    /// (Shared.uia_view.seq と比較し、変わっていたら表を作り直す)
+    static UIA_VIEW_APPLIED: Mutex<u64> = Mutex::new(0);
+    /// 手動取得の実行中フラグ (二重起動の防止とボタンの
+    /// 無効化に使う。完了は uia_view.seq の変化で知る)
+    static UIA_FETCH_BUSY: Mutex<bool> = Mutex::new(false);
     /// 枠オーバーレイのクラスブラシへ反映済みの枠色 (色が変わった
     /// ときだけブラシを作り直すために使う)
     static FRAME_COLOR_APPLIED: Mutex<Option<u32>> = Mutex::new(None);
@@ -2716,7 +2907,7 @@ mod gui {
         update_frame();
     }
 
-    /// 現在のタブ (0 = 共有 / 1 = ペアリング・鍵 / 2 = ログ)
+    /// 現在のタブ (0 = 共有 / 1 = ペアリング・鍵 / 2 = UIA / 3 = ログ)
     unsafe fn current_tab(hwnd: Hwnd) -> isize {
         let tab = GetDlgItem(hwnd, ID_TAB);
         if tab == 0 {
@@ -2731,9 +2922,21 @@ mod gui {
     unsafe fn apply_tab(hwnd: Hwnd) {
         let tab = current_tab(hwnd);
         let keys_tab = tab == 1;
-        let log_tab = tab == 2;
+        let uia_tab = tab == 2;
+        let log_tab = tab == 3;
         for id in [ID_PAIR, ID_KEY_LABEL, ID_KEY_LIST, ID_KEY_DELETE] {
             ShowWindow(GetDlgItem(hwnd, id), if keys_tab { 5 } else { 0 });
+        }
+        for id in [
+            ID_UIA_HEADING,
+            ID_UIA_ENABLE,
+            ID_UIA_INVOKE,
+            ID_UIA_LAST_LABEL,
+            ID_UIA_FETCH_LIST,
+            ID_UIA_FETCH_DETAIL,
+            ID_UIA_TABLE,
+        ] {
+            ShowWindow(GetDlgItem(hwnd, id), if uia_tab { 5 } else { 0 });
         }
         for id in [ID_CONSOLE, ID_LOG_EDIT] {
             ShowWindow(GetDlgItem(hwnd, id), if log_tab { 5 } else { 0 });
@@ -2751,9 +2954,6 @@ mod gui {
             ID_START,
             ID_STOP,
             ID_AUTO_START,
-            ID_UIA_HEADING,
-            ID_UIA_ENABLE,
-            ID_UIA_INVOKE,
             ID_FRAME_LABEL,
             ID_FRAME_CUSTOM,
             ID_WIDTH_LABEL,
@@ -3330,6 +3530,182 @@ mod gui {
         refresh_pair_button(hwnd);
     }
 
+    /// 「UIA」タブの「最後の取得：…」ラベルへ文面を出す
+    unsafe fn set_uia_label(hwnd: Hwnd, text: &str) {
+        SetWindowTextW(GetDlgItem(hwnd, ID_UIA_LAST_LABEL), wide(text).as_ptr());
+    }
+
+    /// テキストだけを持つ LVITEMW を作る。text のバッファは
+    /// SendMessage の間だけ呼び出し側が生かしておくこと
+    fn lv_text_item(item: i32, sub_item: i32, text: *mut u16) -> LvItemW {
+        LvItemW {
+            mask: LVIF_TEXT,
+            item,
+            sub_item,
+            state: 0,
+            state_mask: 0,
+            text,
+            text_max: 0,
+            image: 0,
+            lparam: 0,
+            indent: 0,
+        }
+    }
+
+    /// スナップショットで「UIA」タブの表を作り直し、ラベルも
+    /// 合わせる。セルの文面変換は lib (uia) の純粋関数に寄せる
+    unsafe fn refill_uia_table(hwnd: Hwnd, snap: &UiaSnapshot) {
+        let table = GetDlgItem(hwnd, ID_UIA_TABLE);
+        if table == 0 {
+            return;
+        }
+        let (label, cells): (String, Vec<[String; 4]>) = match snap.kind {
+            uia::AcquireKind::WindowList => (
+                uia::describe_last_acquire(
+                    snap.kind,
+                    snap.source,
+                    "",
+                    &snap.time,
+                    snap.list_rows.len(),
+                    snap.truncated,
+                ),
+                snap.list_rows.iter().map(uia::list_row_cells).collect(),
+            ),
+            uia::AcquireKind::ElementTree => (
+                uia::describe_last_acquire(
+                    snap.kind,
+                    snap.source,
+                    &snap.title,
+                    &snap.time,
+                    snap.element_rows.len(),
+                    snap.truncated,
+                ),
+                snap.element_rows.iter().map(uia::element_row_cells).collect(),
+            ),
+        };
+        set_uia_label(hwnd, &label);
+        SendMessageW(table, LVM_DELETEALLITEMS as u32, 0, 0);
+        for (i, row) in cells.iter().enumerate() {
+            let mut text0 = wide(&row[0]);
+            let item = lv_text_item(i as i32, 0, text0.as_mut_ptr());
+            SendMessageW(table, LVM_INSERTITEMW as u32, 0, &item as *const LvItemW as isize);
+            for (col, cell) in row.iter().enumerate().skip(1) {
+                let mut text = wide(cell);
+                let sub = lv_text_item(i as i32, col as i32, text.as_mut_ptr());
+                SendMessageW(table, LVM_SETITEMTEXTW as u32, i, &sub as *const LvItemW as isize);
+            }
+        }
+    }
+
+    /// 「UIA」タブの表示を Shared の取得状態へ追随させる (1 秒
+    /// タイマから呼ばれる)。通し番号が変わっていたら、失敗理由
+    /// があればラベルへ出し、スナップショットがあれば表へ反映
+    /// する。あわせて「要素を取得」ボタンの有効/無効を、表示中
+    /// の内容と選択行に合わせて毎回合わせ直す
+    unsafe fn sync_uia_view(hwnd: Hwnd) {
+        let s = shared();
+        let (seq, snap, err) = {
+            let v = s.uia_view.lock().unwrap();
+            (v.seq, v.snapshot.clone(), v.fetch_error.clone())
+        };
+        if seq != *UIA_VIEW_APPLIED.lock().unwrap() {
+            *UIA_VIEW_APPLIED.lock().unwrap() = seq;
+            // 取得が終わった (成功・失敗どちらでも) ので、手動
+            // 取得の実行中表示を解除する。「要素を取得」の可否は
+            // この後の毎回判定が決める
+            *UIA_FETCH_BUSY.lock().unwrap() = false;
+            EnableWindow(GetDlgItem(hwnd, ID_UIA_FETCH_LIST), 1);
+            if let Some(reason) = &err {
+                set_uia_label(hwnd, &format!("最後の取得：{}", reason));
+            } else if let Some(snap) = &snap {
+                refill_uia_table(hwnd, snap);
+            }
+        }
+        // 「要素を取得」は、表が窓一覧を表示していて行が選ばれて
+        // いる間だけ有効にする
+        let busy = *UIA_FETCH_BUSY.lock().unwrap();
+        let detail_ok = !busy
+            && matches!(snap.as_ref().map(|s| s.kind), Some(uia::AcquireKind::WindowList))
+            && SendMessageW(GetDlgItem(hwnd, ID_UIA_TABLE), LVM_GETNEXTITEM as u32, usize::MAX, LVNI_SELECTED) >= 0;
+        EnableWindow(GetDlgItem(hwnd, ID_UIA_FETCH_DETAIL), if detail_ok { 1 } else { 0 });
+    }
+
+    /// 手動取得の門番 (同期で判定できる分)。RPC と同じ制約を、
+    /// ラベル表示用の日本語の理由で返す。通過したら現在の
+    /// scope を返す。実際の取得 (uia_acquire_list /
+    /// uia_acquire_detail) 側でも門番は再度掛かる
+    fn manual_uia_gate(s: &Shared) -> Result<String, String> {
+        if !s.sharing.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("共有中ではありません".to_string());
+        }
+        if !*s.uia_enabled.lock().unwrap() {
+            return Err("読取が有効になっていません".to_string());
+        }
+        let scope = s.scope.lock().unwrap().clone();
+        if scope == "region" {
+            return Err("自由（矩形）の範囲では使えません".to_string());
+        }
+        Ok(scope)
+    }
+
+    /// 「UIA」タブの手動取得を開始する。target が None なら窓
+    /// 一覧、Some(hwnd) ならその窓の要素ツリー。取得はワー
+    /// カースレッドで行い (GUI を固めない)、結果は Shared 経由
+    /// でタイマが表へ反映する。制約は RPC と完全に同じ (共用の
+    /// 取得本体を通す)。持ち主自身の閲覧なので、アクション
+    /// ログには残さない
+    unsafe fn start_manual_uia_fetch(hwnd: Hwnd, target: Option<i64>) {
+        {
+            let mut busy = UIA_FETCH_BUSY.lock().unwrap();
+            if *busy {
+                return;
+            }
+            *busy = true;
+        }
+        EnableWindow(GetDlgItem(hwnd, ID_UIA_FETCH_LIST), 0);
+        EnableWindow(GetDlgItem(hwnd, ID_UIA_FETCH_DETAIL), 0);
+        set_uia_label(hwnd, "最後の取得：取得中…");
+        std::thread::spawn(move || {
+            let s = shared();
+            let scope = match manual_uia_gate(&s) {
+                Ok(scope) => scope,
+                Err(reason) => {
+                    publish_uia_fetch_error(&s, reason);
+                    return;
+                }
+            };
+            let snap = match target {
+                None => uia_acquire_list(&s, &scope).map(|rows| UiaSnapshot {
+                    kind: uia::AcquireKind::WindowList,
+                    source: uia::AcquireSource::Manual,
+                    title: String::new(),
+                    time: win32::local_time_hms(),
+                    list_rows: rows,
+                    element_rows: Vec::new(),
+                    truncated: false,
+                }),
+                Some(h) => {
+                    let args = serde_json::json!({ "hwnd": h });
+                    let filter = uia::DetailFilter::default();
+                    let caps = uia::WalkCaps::from_args(None, None);
+                    uia_acquire_detail(&s, &scope, &args, &filter, caps).map(|data| UiaSnapshot {
+                        kind: uia::AcquireKind::ElementTree,
+                        source: uia::AcquireSource::Manual,
+                        title: data.target.title.clone(),
+                        time: win32::local_time_hms(),
+                        list_rows: Vec::new(),
+                        element_rows: data.rows,
+                        truncated: data.truncated,
+                    })
+                }
+            };
+            match snap {
+                Ok(snap) => publish_uia_snapshot(&s, snap),
+                Err(e) => publish_uia_fetch_error(&s, format!("取得できませんでした（{}）", e)),
+            }
+        });
+    }
+
     /// 承認: クライアントの鍵を登録し、ini に書き戻して受付を閉じる
     fn approve_pairing() {
         let s = shared();
@@ -3575,6 +3951,9 @@ mod gui {
                     if shared().keys.lock().unwrap().len() != *KEY_LIST_COUNT.lock().unwrap() {
                         refresh_key_list(hwnd);
                     }
+                    // UIA の取得状態 (RPC / 手動) が変わっていたら
+                    // 「UIA」タブの表へ反映する
+                    sync_uia_view(hwnd);
                     // 通知を取りこぼしても、保留中の要求があればダイアログを出す
                     let pending = {
                         let s = shared();
@@ -3851,6 +4230,34 @@ mod gui {
                             if on { "shown" } else { "hidden" }
                         ));
                     }
+                    ID_UIA_FETCH_LIST => {
+                        // 「UIA」タブの手動取得 (窓一覧)。制約は
+                        // RPC の ui_list と完全に同じ
+                        start_manual_uia_fetch(hwnd, None);
+                    }
+                    ID_UIA_FETCH_DETAIL => {
+                        // 「UIA」タブの手動取得 (要素ツリー)。表が
+                        // 窓一覧を表示しているときだけ意味がある
+                        // (ボタンの有効化も sync_uia_view がその
+                        // 条件で制御している)。選択行の hwnd は
+                        // スナップショットから引き直す
+                        let sel = SendMessageW(GetDlgItem(hwnd, ID_UIA_TABLE), LVM_GETNEXTITEM as u32, usize::MAX, LVNI_SELECTED);
+                        let target = if sel >= 0 {
+                            let s = shared();
+                            let v = s.uia_view.lock().unwrap();
+                            match &v.snapshot {
+                                Some(snap) if snap.kind == uia::AcquireKind::WindowList => {
+                                    snap.list_rows.get(sel as usize).map(|r| r.hwnd)
+                                }
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        };
+                        if let Some(h) = target {
+                            start_manual_uia_fetch(hwnd, Some(h));
+                        }
+                    }
                     ID_PAIR => {
                         // 追加のクライアント向けに 120 秒だけ受付を開く
                         let s = shared();
@@ -4074,9 +4481,9 @@ mod gui {
                 std::ptr::null_mut(),
             );
             *PREVIEW_HWND.lock().unwrap() = ph;
-            // 上部のタブで「共有」「ペアリング・鍵」「ログ」を切り
-            // 替える (鍵まわりを同じ窓に積んだら縦に収まらなくなった
-            // ため)。
+            // 上部のタブで「共有」「ペアリング・鍵」「UIA」「ログ」
+            // を切り替える (鍵まわりを同じ窓に積んだら縦に収まら
+            // なくなったため)。
             // コントロールは全部この窓の子で、タブ切替時は apply_tab が
             // グループごとに表示/非表示する。
             // タブは TC の設定ウィンドウと同じくツマミの帯だけを
@@ -4087,10 +4494,10 @@ mod gui {
             // の行 (y 418〜442) を横切って表示が崩れていた
             InitCommonControlsEx(&InitCommonControlsExT {
                 size: std::mem::size_of::<InitCommonControlsExT>() as u32,
-                icc: 0x00000008 | 0x00000010, // ICC_TAB_CLASSES | ICC_UPDOWN_CLASS
+                icc: 0x00000001 | 0x00000008 | 0x00000010, // ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES | ICC_UPDOWN_CLASS
             });
             let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 34, ID_TAB);
-            for (i, label) in ["共有", "ペアリング・鍵", "ログ"].iter().enumerate() {
+            for (i, label) in ["共有", "ペアリング・鍵", "UIA", "ログ"].iter().enumerate() {
                 let mut text = wide(label);
                 let item = TcItemW {
                     mask: 0x00000001, // TCIF_TEXT
@@ -4121,19 +4528,6 @@ mod gui {
             // 枠設定と同じく共有中でも切り替えられ、変更はその場
             // で ini に保存される (効くのは次回起動時)
             child(hwnd, "BUTTON", "前回の範囲で共有を開始する", 0x00000003, 16, 330, 250, 22, ID_AUTO_START); // BS_AUTOCHECKBOX
-            // UIA の見出し。要素ツリーは画面に見えていない要素も
-            // 対象になることを、見出しの注記で伝える。下の 2 つの
-            // チェックが読み取り / 操作の門番で、どちらも自動開始
-            // と同じく共有中でも切り替えられ、変更はその場で ini
-            // に保存されて門番へ即反映される
-            child(hwnd, "STATIC", "UI Automation の使用（見えていない要素も対象になります）", 0, 16, 354, 368, 34, ID_UIA_HEADING);
-            // UIA の読み取り (ui_list / ui_detail) の有効化 (既定オフ)
-            child(hwnd, "BUTTON", "読取を有効にする", 0x00000003, 32, 388, 352, 22, ID_UIA_ENABLE); // BS_AUTOCHECKBOX
-            // UIA の操作 (ui_invoke) の有効化 (既定オフ)。ピクセル
-            // 経路を通らず要素を直接叩く操作の許可で、読み取りの
-            // 下位: 読み取りがオフの間はこのチェック自体が無効
-            // (グレー) になり、チェックも外れた状態になる
-            child(hwnd, "BUTTON", "操作を有効にする", 0x00000003, 32, 412, 352, 22, ID_UIA_INVOKE); // BS_AUTOCHECKBOX
             // --- 枠 (プレビュー/共有中) の色と太さ。両枠で共通の
             // 設定で、変更はプレビューへ即反映され ini にも残る。
             // 共有中でも変えられるよう、set_sharing_ui の無効化
@@ -4169,6 +4563,57 @@ mod gui {
             child(hwnd, "STATIC", "登録済み鍵", 0, 16, 84, 200, 20, ID_KEY_LABEL);
             child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 108, 368, 120, ID_KEY_LIST);
             child(hwnd, "BUTTON", "選択した鍵を削除", 0, 16, 236, 180, 26, ID_KEY_DELETE);
+            // --- 「UIA」タブ ---
+            // UIA の見出し。要素ツリーは画面に見えていない要素も
+            // 対象になることを、見出しの注記で伝える。下の 2 つの
+            // チェックが読み取り / 操作の門番で、どちらも自動開始
+            // と同じく共有中でも切り替えられ、変更はその場で ini
+            // に保存されて門番へ即反映される (v0.10.2 までは
+            // 「共有」タブにあった)
+            child(hwnd, "STATIC", "UI Automation の使用（見えていない要素も対象になります）", 0, 16, 44, 368, 34, ID_UIA_HEADING);
+            // UIA の読み取り (ui_list / ui_detail) の有効化 (既定オフ)
+            child(hwnd, "BUTTON", "読取を有効にする", 0x00000003, 32, 82, 352, 22, ID_UIA_ENABLE); // BS_AUTOCHECKBOX
+            // UIA の操作 (ui_invoke) の有効化 (既定オフ)。ピクセル
+            // 経路を通らず要素を直接叩く操作の許可で、読み取りの
+            // 下位: 読み取りがオフの間はこのチェック自体が無効
+            // (グレー) になり、チェックも外れた状態になる
+            child(hwnd, "BUTTON", "操作を有効にする", 0x00000003, 32, 106, 352, 22, ID_UIA_INVOKE); // BS_AUTOCHECKBOX
+            // 最後の取得の表示。RPC (ui_list / ui_detail) と、この
+            // タブの手動取得の両方がここへ出す (Shared の
+            // uia_view 経由で、タイマが反映する)
+            child(hwnd, "STATIC", "最後の取得：まだありません", 0, 16, 140, 368, 20, ID_UIA_LAST_LABEL);
+            child(hwnd, "BUTTON", "窓一覧を取得", 0, 16, 166, 150, 28, ID_UIA_FETCH_LIST);
+            child(hwnd, "BUTTON", "選択した窓の要素を取得", 0, 174, 166, 210, 28, ID_UIA_FETCH_DETAIL);
+            // 取得内容の表 (レポート形式の ListView)。列は
+            // 名前 / 種別 / 矩形 / 補足
+            let uia_table = child(
+                hwnd,
+                "SysListView32",
+                "",
+                0x00000001 | 0x00000004 | 0x00000008 | 0x00800000 | 0x00200000 | 0x00100000, // LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_VSCROLL | WS_HSCROLL
+                16,
+                202,
+                368,
+                272,
+                ID_UIA_TABLE,
+            );
+            for (i, (title, width)) in [("名前", 150), ("種別", 60), ("矩形", 105), ("補足", 120)].iter().enumerate() {
+                let mut text = wide(title);
+                let col = LvColumnW {
+                    mask: LVCF_ALL,
+                    fmt: 0,
+                    cx: px(*width),
+                    text: text.as_mut_ptr(),
+                    text_max: 0,
+                    sub_item: i as i32,
+                    image: 0,
+                    order: i as i32,
+                    min_width: 0,
+                    default_width: 0,
+                    ideal_width: 0,
+                };
+                SendMessageW(uia_table, LVM_INSERTCOLUMNW as u32, i, &col as *const LvColumnW as isize);
+            }
             // --- 「ログ」タブ ---
             // コンソール窓の表示切り替え (既定オン)。v0.9.1 までは
             // 「共有」タブにあったが、ログの表示まわりはこのタブに
@@ -4224,6 +4669,9 @@ mod gui {
             EnableWindow(mlist, 0);
             EnableWindow(region_btn, 0);
             EnableWindow(stop, 0);
+            // 「要素を取得」は、表に窓一覧が出て行が選ばれるまで
+            // 無効 (以降は sync_uia_view がタイマで合わせ直す)
+            EnableWindow(GetDlgItem(hwnd, ID_UIA_FETCH_DETAIL), 0);
             if *shared.auto_start_scope.lock().unwrap() {
                 SendMessageW(GetDlgItem(hwnd, ID_AUTO_START), BM_SETCHECK as u32, 1, 0);
             }

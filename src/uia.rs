@@ -127,6 +127,116 @@ pub struct ElementRow {
     pub depth: usize,
 }
 
+/// ui_list が返す窓 1 件分 (COM の型は持ち込まない)。
+/// RPC の応答、ピッカー「UIA」タブのスナップショットと表表示で
+/// 共用する
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListRow {
+    pub hwnd: i64,
+    /// 窓の題名
+    pub title: String,
+    /// 画面の絶対座標での外接矩形
+    pub rect: UiRect,
+    /// 最小化されているか (矩形は画面外ダミー)
+    pub minimized: bool,
+    /// UIA でその窓の要素が取れたか
+    pub responded: bool,
+    /// 子孫要素のおおよその数 (数えられた場合だけ)
+    pub element_count: Option<usize>,
+}
+
+/// 矩形の短い表記 ("left, top, WxH")。ピッカーの表の矩形列で使う
+pub fn format_rect(r: UiRect) -> String {
+    format!("{}, {}, {}x{}", r.left, r.top, r.width(), r.height())
+}
+
+/// 窓 1 件をピッカーの表の 4 セル (名前 / 種別 / 矩形 / 補足)
+/// へ変換する。補足は、最小化・UIA 無応答・要素数をこの優先で
+/// 並べたもの (該当するものだけ)
+pub fn list_row_cells(row: &ListRow) -> [String; 4] {
+    let mut notes: Vec<String> = Vec::new();
+    if row.minimized {
+        notes.push("最小化中".to_string());
+    }
+    if !row.responded {
+        notes.push("UIA 応答なし".to_string());
+    } else if let Some(n) = row.element_count {
+        notes.push(format!("要素数 {}", n));
+    }
+    [
+        row.title.clone(),
+        "Window".to_string(),
+        format_rect(row.rect),
+        notes.join(" "),
+    ]
+}
+
+/// 要素 1 行をピッカーの表の 4 セル (名前 / 種別 / 矩形 / 補足)
+/// へ変換する。名前は深さぶん字下げしてツリーの階層を表す。
+/// 補足は無効・画面外のフラグ (該当するものだけ)
+pub fn element_row_cells(row: &ElementRow) -> [String; 4] {
+    let mut notes: Vec<String> = Vec::new();
+    if !row.is_enabled {
+        notes.push("無効".to_string());
+    }
+    if row.is_offscreen {
+        notes.push("画面外".to_string());
+    }
+    [
+        format!("{}{}", "  ".repeat(row.depth), row.name),
+        row.control_type.clone(),
+        format_rect(row.rect),
+        notes.join(" "),
+    ]
+}
+
+/// UIA 取得の種類 (ピッカーのスナップショットの判別用)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AcquireKind {
+    /// ui_list 相当の窓一覧
+    WindowList,
+    /// ui_detail 相当の要素ツリー
+    ElementTree,
+}
+
+/// UIA 取得の出どころ (ピッカーのスナップショットの表示用)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AcquireSource {
+    /// 持ち主がピッカーのボタンで取った
+    Manual,
+    /// 操作側が RPC (ui_list / ui_detail) で取った
+    Remote,
+}
+
+/// ピッカー「UIA」タブの「最後の取得：…」ラベルの文面。
+/// kind が ElementTree のときだけ title (対象窓) を使う
+pub fn describe_last_acquire(
+    kind: AcquireKind,
+    source: AcquireSource,
+    title: &str,
+    time: &str,
+    count: usize,
+    truncated: bool,
+) -> String {
+    let source = match source {
+        AcquireSource::Manual => "手動",
+        AcquireSource::Remote => "操作側",
+    };
+    match kind {
+        AcquireKind::WindowList => {
+            format!("最後の取得：窓一覧（{}） {} · {} 件", source, time, count)
+        }
+        AcquireKind::ElementTree => format!(
+            "最後の取得：要素ツリー「{}」（{}） {} · {} 件{}",
+            title,
+            source,
+            time,
+            count,
+            if truncated { "（打ち切り）" } else { "" }
+        ),
+    }
+}
+
 /// ui_detail の絞り込み条件。どちらも任意で、両方あれば AND。
 /// 絞り込みは「返す行」に対して掛かり、走査 (子要素への降下)
 /// は条件に関係なく行う (一致する要素が、一致しない親の下に
@@ -580,5 +690,87 @@ mod tests {
         assert!(MatchFailure::Multiple(3)
             .describe(&q)
             .contains("refusing to guess"));
+    }
+
+    fn list_row(minimized: bool, responded: bool, count: Option<usize>) -> ListRow {
+        ListRow {
+            hwnd: 42,
+            title: "メモ帳".into(),
+            rect: rect(10, 20, 410, 320),
+            minimized,
+            responded,
+            element_count: count,
+        }
+    }
+
+    #[test]
+    fn format_rect_shows_origin_and_size() {
+        assert_eq!(format_rect(rect(10, 20, 410, 320)), "10, 20, 400x300");
+        // 負の座標 (左モニタ) でもそのまま出る
+        assert_eq!(format_rect(rect(-1920, 0, -10, 1080)), "-1920, 0, 1910x1080");
+        assert_eq!(format_rect(rect(0, 0, 0, 0)), "0, 0, 0x0");
+    }
+
+    #[test]
+    fn list_row_cells_fill_four_columns() {
+        // 通常の窓: 補足は要素数
+        let cells = list_row_cells(&list_row(false, true, Some(123)));
+        assert_eq!(cells, ["メモ帳", "Window", "10, 20, 400x300", "要素数 123"]);
+        // 要素数が数えられなかった窓は補足が空
+        let cells = list_row_cells(&list_row(false, true, None));
+        assert_eq!(cells[3], "");
+        // UIA が応答しない窓
+        let cells = list_row_cells(&list_row(false, false, None));
+        assert_eq!(cells[3], "UIA 応答なし");
+        // 最小化中はその旨が先に来る
+        let cells = list_row_cells(&list_row(true, true, Some(7)));
+        assert_eq!(cells[3], "最小化中 要素数 7");
+        let cells = list_row_cells(&list_row(true, false, None));
+        assert_eq!(cells[3], "最小化中 UIA 応答なし");
+    }
+
+    fn element_row(depth: usize, enabled: bool, offscreen: bool) -> ElementRow {
+        ElementRow {
+            name: "OK".into(),
+            control_type: "Button".into(),
+            rect: rect(100, 200, 180, 230),
+            is_enabled: enabled,
+            is_offscreen: offscreen,
+            depth,
+        }
+    }
+
+    #[test]
+    fn element_row_cells_indent_by_depth_and_flag() {
+        let cells = element_row_cells(&element_row(0, true, false));
+        assert_eq!(cells, ["OK", "Button", "100, 200, 80x30", ""]);
+        // 深さ 2 は半角空白 4 つぶん字下げ
+        let cells = element_row_cells(&element_row(2, true, false));
+        assert_eq!(cells[0], "    OK");
+        // フラグは該当するものだけ、無効→画面外の順
+        assert_eq!(element_row_cells(&element_row(0, false, false))[3], "無効");
+        assert_eq!(element_row_cells(&element_row(0, true, true))[3], "画面外");
+        assert_eq!(element_row_cells(&element_row(0, false, true))[3], "無効 画面外");
+    }
+
+    #[test]
+    fn describe_last_acquire_names_kind_source_and_count() {
+        assert_eq!(
+            describe_last_acquire(AcquireKind::WindowList, AcquireSource::Manual, "", "09:12:34", 5, false),
+            "最後の取得：窓一覧（手動） 09:12:34 · 5 件"
+        );
+        assert_eq!(
+            describe_last_acquire(AcquireKind::WindowList, AcquireSource::Remote, "", "09:12:34", 0, false),
+            "最後の取得：窓一覧（操作側） 09:12:34 · 0 件"
+        );
+        assert_eq!(
+            describe_last_acquire(AcquireKind::ElementTree, AcquireSource::Remote, "メモ帳", "23:59:58", 42, false),
+            "最後の取得：要素ツリー「メモ帳」（操作側） 23:59:58 · 42 件"
+        );
+        // 打ち切りは末尾に申告が付く
+        assert_eq!(
+            describe_last_acquire(AcquireKind::ElementTree, AcquireSource::Manual, "設定", "00:00:01", 200, true),
+            "最後の取得：要素ツリー「設定」（手動） 00:00:01 · 200 件（打ち切り）"
+        );
     }
 }
