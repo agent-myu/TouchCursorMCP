@@ -533,7 +533,9 @@ fn register_log_edit(hwnd: isize) {
 /// (v0.2.1)。行き先は 2 つ (tee): コンソール (stdout) と、
 /// ピッカーの「ログ」タブ。HTTP の命令口は stdout ではない
 /// ので println で問題ない。タブ側はコントロールが作られて
-/// から受け取り始め、それ以前の行 (起動直後の数行) は
+/// から受け取り始める。起動バナーと listening 行はタブにも
+/// 出すため、表示をコントロール登録後に寄せてある (gui の
+/// 作成部と run_server を参照)。それ以外の作成前の行は
 /// コンソールだけに出る
 fn log_line(msg: &str) {
     let line = format!("[{}] {}", win32::local_time_hms(), msg);
@@ -1956,7 +1958,17 @@ fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream) {
 fn run_server(shared: Arc<Shared>) {
     let addr = format!("{}:{}", shared.bind, shared.port);
     let listener = TcpListener::bind(&addr).expect("bind failed");
-    println!("[TouchCursorMCP] listening on {}", addr);
+    // 「listening」行もログタブに出すため、ピッカー (ログ欄) の
+    // 登録が済むまで表示だけ待つ。bind は済んでいるので接続は
+    // バックログに溜まり、リッスン開始自体は遅れない。GUI が
+    // 作られなかった場合に備えて上限付き (過ぎたらそのまま出す)
+    for _ in 0..500 {
+        if *LOG_EDIT_HWND.lock().unwrap() != 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    log_line(&format!("[TouchCursorMCP] listening on {}", addr));
     for stream in listener.incoming() {
         match stream {
             Ok(s) => {
@@ -2003,15 +2015,9 @@ fn main() {
             return;
         }
     }
-    let key_count = loaded.keys.len();
-    println!(
-        "[TouchCursorMCP] v{} ({} authorized key(s))",
-        env!("CARGO_PKG_VERSION"),
-        key_count
-    );
-    if key_count == 0 {
-        println!("[TouchCursorMCP] no authorized keys yet - pairing is open: connect a client and approve it in this window.");
-    }
+    // 起動バナー (版数と鍵の数) は gui 側で、ログタブの編集
+    // コントロールを登録した直後に log_line で出す (ここで
+    // println すると窓がまだ無く、タブに届かないため)
     let initial_scope = "screen".to_string(); // 初期値。範囲は窓で選ぶ
     let shared = Arc::new(Shared {
         bind: loaded.bind,
@@ -4170,6 +4176,21 @@ mod gui {
                 ID_LOG_EDIT,
             );
             register_log_edit(log_edit);
+            // 起動バナー (版数と鍵の数) は、窓ができる前に出すと
+            // ログタブへ届かないので、登録が済んだこの時点で
+            // log_line 経由で出す (コンソールにも同じ行が行く)。
+            // main 側にあった println はこちらへ移した
+            {
+                let key_count = shared.keys.lock().unwrap().len();
+                log_line(&format!(
+                    "[TouchCursorMCP] v{} ({} authorized key(s))",
+                    env!("CARGO_PKG_VERSION"),
+                    key_count
+                ));
+                if key_count == 0 {
+                    log_line("[TouchCursorMCP] no authorized keys yet - pairing is open: connect a client and approve it in this window.");
+                }
+            }
             // --- 状態行はタブの外 (窓の下部に固定) ---
             // 共有の状態も鍵操作のフィードバックもここ1か所に出す。
             // どちらのタブを見ていても常に読めるよう、apply_tab の

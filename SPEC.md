@@ -1,4 +1,4 @@
-# TouchCursorMCP 仕様 (v0.10.0)
+# TouchCursorMCP 仕様 (v0.10.1)
 
 TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を画面を見ながら
 操作するための橋。設計の経緯は TouchCursor ゴール側の
@@ -361,7 +361,11 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   両方に、ローカル時刻つきで 1 アクション 1 行の監査ログを
   出す（タブ側はピッカーが作られて以降の行だけを受け取り、
   テキストが約 128KB を超えたら古い行から行境界で切り落と
-  す）：キャプチャ (対象の題名と
+  す）。起動バナー（版数と鍵の数）と listening 行もタブに
+  出すため、この 2 つは表示だけをピッカー作成後に寄せて
+  ある（バナーはピッカー作成部から、listening は bind 後に
+  ログ欄の登録を待ってから出す。リッスン開始自体は遅れ
+  ない）：キャプチャ (対象の題名と
   サイズ)、list_windows、click、mouse_move、mouse_down /
   mouse_up、drag、activate_window、scroll、key
   (送ったキー表記そのまま)、type_text (内容を全文。監査のため
