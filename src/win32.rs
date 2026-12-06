@@ -840,6 +840,52 @@ pub fn activate_window(hwnd: i64) -> bool {
 static CONSOLE_HIDE_CANCELLED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// 自分のコンソールをホストしている実窓 (Windows Terminal の窓)。
+/// 列挙で集めた候補 (タイトルで照合する)
+static mut HOST_CANDIDATES: Vec<Hwnd> = Vec::new();
+
+extern "system" fn host_enum_cb(hwnd: Hwnd, _param: isize) -> i32 {
+    unsafe {
+        // 可視かどうかは問わない (隠れている窓を再表示するためにも要る)。
+        // ツールウィンドウだけは対象外にする
+        if GetWindowLongW(hwnd, -20) & 0x0000_0080 != 0 {
+            return 1;
+        }
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return 1;
+        }
+        let mut buf = vec![0u16; len as usize + 1];
+        let got = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if got <= 0 {
+            return 1;
+        }
+        let title = String::from_utf16_lossy(&buf[..got as usize]);
+        let exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if !exe.is_empty() && title.eq_ignore_ascii_case(&exe) {
+            HOST_CANDIDATES.push(hwnd);
+        }
+        1
+    }
+}
+
+/// 自分のコンソールをホストしている実窓を探す (無ければ 0)。
+/// 既定ターミナルが Windows Terminal の環境では、GetConsoleWindow()
+/// のハンドルへの SW_HIDE は WT に「最小化」として処理されてしまう
+/// (実機で確認: 画面下部に最小化窓が残る)。一方、列挙で見つかる
+/// 実窓 (タイトル = 自分の exe パス) は通常のトップレベル窓なので、
+/// そちらへの SW_HIDE は本当に隠れる。conhost 環境では実窓 =
+/// コンソール窓そのものなので、重ねて操作しても害はない
+fn console_host_window() -> Hwnd {
+    unsafe {
+        HOST_CANDIDATES = Vec::new();
+        EnumWindows(host_enum_cb as usize as isize, 0);
+        HOST_CANDIDATES.first().copied().unwrap_or(0)
+    }
+}
+
 pub fn set_console_visible(visible: bool) {
     if visible {
         // 明示的に表示されたら、起動時ポーリングの隠蔽は取り消す
@@ -847,27 +893,57 @@ pub fn set_console_visible(visible: bool) {
     }
     unsafe {
         let h = GetConsoleWindow();
-        if h == 0 {
-            return;
-        }
-        if visible {
-            if IsIconic(h) != 0 {
-                ShowWindow(h, 9); // SW_RESTORE
+        if h != 0 {
+            if visible {
+                if IsIconic(h) != 0 {
+                    ShowWindow(h, 9); // SW_RESTORE
+                } else {
+                    ShowWindow(h, 5); // SW_SHOW
+                }
             } else {
-                ShowWindow(h, 5); // SW_SHOW
+                ShowWindow(h, 0); // SW_HIDE
             }
-        } else {
-            ShowWindow(h, 0); // SW_HIDE
         }
+        // WT 環境向け: ホスト実窓も同じ操作をする (上記の注記参照)。
+        // WT の窓に他のタブが混ざっている場合は窓ごと隠れる/戻る
+        let host = console_host_window();
+        if host != 0 && host != h {
+            if visible {
+                if IsIconic(host) != 0 {
+                    ShowWindow(host, 9); // SW_RESTORE
+                } else {
+                    ShowWindow(host, 5); // SW_SHOW
+                }
+            } else {
+                ShowWindow(host, 0); // SW_HIDE
+            }
+        }
+    }
+}
+
+/// コンソールが見えているか (コンソールハンドルとホスト実窓の両方を見る)。
+/// 最小化も「見えている」に数える: WT 環境では SW_HIDE が最小化に
+/// 化けるため、最小化を完了とみなすと実窓が残ってしまう
+fn console_is_visible() -> bool {
+    unsafe {
+        let h = GetConsoleWindow();
+        if h != 0 && IsWindowVisible(h) != 0 {
+            return true;
+        }
+        let host = console_host_window();
+        if host != 0 && host != h && IsWindowVisible(host) != 0 {
+            return true;
+        }
+        false
     }
 }
 
 /// 起動直後専用: コンソール窓が現れて見えている間は隠し続ける。
 /// 既定のターミナルが Windows Terminal の環境では、コンソール窓の
-/// 出現がプロセス開始より遅れるうえ、ハンドルが取れた直後に1回
-/// 隠しても、その後に実窓が作られて見えたままになることがある
-/// (v0.11.2 の実機で確認)。そのため一定時間 (約10秒) ポーリングし、
-/// 見えていたらその都度隠す。隠せた状態が約2秒続けば終わる。
+/// 出現がプロセス開始より遅れるうえ、ハンドルへの SW_HIDE は最小化
+/// に化けるため、実窓側も含めて隠す必要がある (console_host_window
+/// の注記参照)。一定時間 (約10秒) ポーリングし、見えていたらその
+/// 都度隠す。隠せた状態が約2秒続けば終わる。
 /// 表示への明示操作 (set_console_visible(true)) があれば取り消す
 pub fn hide_console_when_ready() {
     std::thread::spawn(|| {
@@ -876,12 +952,11 @@ pub fn hide_console_when_ready() {
             if CONSOLE_HIDE_CANCELLED.load(std::sync::atomic::Ordering::SeqCst) {
                 return;
             }
-            let h = unsafe { GetConsoleWindow() };
-            if h != 0 && unsafe { IsWindowVisible(h) } != 0 {
-                unsafe { ShowWindow(h, 0) }; // SW_HIDE
+            if console_is_visible() {
+                set_console_visible(false);
                 hidden_streak = 0;
-            } else if h != 0 {
-                // 窓はあり、隠れた状態。少し続けば実窓の出現は終わった
+            } else {
+                // 見えていない状態が少し続けば実窓の出現は終わった
                 hidden_streak += 1;
                 if hidden_streak >= 8 {
                     return;
