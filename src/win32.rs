@@ -835,7 +835,16 @@ pub fn activate_window(hwnd: i64) -> bool {
 /// 自体は切り離さない (FreeConsole はしない) ため、ログは裏で
 /// 流れ続け、再表示したときに履歴ごと戻る。コンソールが無い
 /// 環境 (GetConsoleWindow が 0) では何もしない
+/// 起動時の「コンソールを隠す」が明示的な表示操作で取り消されたか。
+/// hide_console_when_ready のポーリングが参照する
+static CONSOLE_HIDE_CANCELLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 pub fn set_console_visible(visible: bool) {
+    if visible {
+        // 明示的に表示されたら、起動時ポーリングの隠蔽は取り消す
+        CONSOLE_HIDE_CANCELLED.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     unsafe {
         let h = GetConsoleWindow();
         if h == 0 {
@@ -851,6 +860,29 @@ pub fn set_console_visible(visible: bool) {
             ShowWindow(h, 0); // SW_HIDE
         }
     }
+}
+
+/// 起動直後専用: コンソール窓が現れるまでポーリングし、現れたら隠す。
+/// 既定のターミナルが Windows Terminal の環境では、コンソール窓の
+/// 出現がプロセス開始 (main の冒頭で GetConsoleWindow が 0 を返す
+/// ことがある) より遅れるため、その場で1回隠すだけでは取りこぼす。
+/// 表示への明示操作 (set_console_visible(true)) があれば取り消す
+pub fn hide_console_when_ready() {
+    std::thread::spawn(|| {
+        for _ in 0..50 {
+            if CONSOLE_HIDE_CANCELLED.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            let h = unsafe { GetConsoleWindow() };
+            if h != 0 {
+                if !CONSOLE_HIDE_CANCELLED.load(std::sync::atomic::Ordering::SeqCst) {
+                    unsafe { ShowWindow(h, 0) }; // SW_HIDE
+                }
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    });
 }
 
 const WM_GETTEXTLENGTH: u32 = 0x000E;

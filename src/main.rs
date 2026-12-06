@@ -2122,6 +2122,9 @@ fn main() {
     // 裏でコンソールに残り続ける (再表示すれば履歴ごと読める)
     if !loaded.show_console {
         win32::set_console_visible(false);
+        // コンソール窓の出現が遅れる環境 (Windows Terminal 等) 向けに、
+        // 現れるまでポーリングして隠す方も併走させる
+        win32::hide_console_when_ready();
     }
     // 前提: TouchCursor から起動されること。単独では意味がないので、
     // 親が TouchCursor.exe でなければ起動しない
