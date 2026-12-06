@@ -971,6 +971,21 @@ const WM_GETTEXTLENGTH: u32 = 0x000E;
 const EM_SETSEL: u32 = 0x00B1;
 const EM_REPLACESEL: u32 = 0x00C2;
 const EM_SCROLLCARET: u32 = 0x00B7;
+const EM_SETLIMITTEXT: u32 = 0x00C5;
+
+/// 編集コントロールのテキスト上限 (文字数) を引き上げる。
+/// EDIT の既定上限は約 32,767 文字で、ログタブのように延々と
+/// 追記する用途では上限に達した時点で追記が無音で失敗する
+/// (切り落としポリシー側の閾値 128KB には永遠に届かない)。
+/// 作成直後に十分大きな値へ広げておくこと
+pub fn set_edit_text_limit(hwnd: Hwnd, limit: usize) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        SendMessageW(hwnd, EM_SETLIMITTEXT, limit, 0);
+    }
+}
 
 /// 編集コントロール (ピッカーの「ログ」タブ) の末尾にテキストを
 /// 足す。EM_SETSEL で選択を末尾へ移してから EM_REPLACESEL で

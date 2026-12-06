@@ -1326,6 +1326,12 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
             let Some(text) = args.get("text").and_then(|v| v.as_str()) else {
                 return err_logged(name, "text is required".into());
             };
+            // secure: true なら内容をログに一切出さない (パスワード
+            // や認証コード用)。省略時は false
+            let secure = args
+                .get("secure")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             // 対象窓の IME 状態を先に読み、成功時のログに併記する
             // (読み取りのみ。v0.4.2 の一時クローズの挙動は変えない)
             let st = win32::ime_status();
@@ -1333,12 +1339,22 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
             // IME の一時クローズにまつわる注意はアクションログへ出す
             match win32::type_text(text, &|msg| log_line(msg)) {
                 Ok(()) => {
-                    // 内容は全文出す (持ち主の決定: 監査のため一旦全部出す)
-                    log_line(&format!(
-                        "type_text: \"{}\" (ime: {})",
-                        one_line(text),
-                        ime_label
-                    ));
+                    if secure {
+                        // 秘密は文字数だけを記録する (v0.11.5)
+                        log_line(&format!(
+                            "type_text: (secure, {} chars)",
+                            text.chars().count()
+                        ));
+                    } else {
+                        // 内容は先頭 100 文字まで＋全文字数の併記
+                        // (v0.11.5 で全文表示から変更。長い貼り付け
+                        // 1 件でログ欄が埋まるのを防ぐ)
+                        log_line(&format!(
+                            "type_text: \"{}\" (ime: {})",
+                            one_line(&logtext::type_text_log_display(text)),
+                            ime_label
+                        ));
+                    }
                     tool_text("typed".into())
                 }
                 Err(e) => err_logged(name, e),
@@ -1687,8 +1703,8 @@ fn tools_list() -> serde_json::Value {
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!([]))},
             {"name": "scroll", "description": "Scroll the wheel at screen coordinates (notches, negative = down). Optional hwnd or title_contains targets a window: x/y are then relative to that window's top-left, resolved at execution time.",
              "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "notches": {"type": "integer"}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["x", "y"]))},
-            {"name": "type_text", "description": "Type a Unicode string. While typing, the target window's IME is closed (and restored afterwards), so the text lands exactly as given instead of being caught by IME conversion.",
-             "inputSchema": s(serde_json::json!({"text": {"type": "string"}}), serde_json::json!(["text"]))},
+            {"name": "type_text", "description": "Type a Unicode string. While typing, the target window's IME is closed (and restored afterwards), so the text lands exactly as given instead of being caught by IME conversion. The action log normally records the typed text (first 100 characters plus the total length); pass \"secure\": true for secrets such as passwords or one-time codes - the log then records only \"(secure, N chars)\" and never the content.",
+             "inputSchema": s(serde_json::json!({"text": {"type": "string"}, "secure": {"type": "boolean"}}), serde_json::json!(["text"]))},
             {"name": "key", "description": "Press a key or combo like \"ctrl+l\", \"enter\", \"alt+tab\".",
              "inputSchema": s(serde_json::json!({"keys": {"type": "string"}}), serde_json::json!(["keys"]))},
             {"name": "ime_status", "description": "Read the foreground window's IME state: open/closed and the conversion mode (hiragana / katakana / alphanumeric), decoded from the raw IME_CMODE flags. Read-only; never changes the IME state. Returns mode \"unavailable\" with a note when the state cannot be read (e.g. the foreground window has no IME window).",
@@ -4641,6 +4657,11 @@ mod gui {
                 400,
                 ID_LOG_EDIT,
             );
+            // EDIT の既定上限 (約 32,767 文字) のままだと、ログが
+            // 溜まった時点で追記が無音で止まり、128KB の切り落とし
+            // ポリシーも発動しない (v0.11.4 までの実挙動)。上限を
+            // 十分大きく広げてから行き先として登録する (v0.11.5)
+            win32::set_edit_text_limit(log_edit, 1_000_000);
             register_log_edit(log_edit);
             // 起動バナー (版数と鍵の数) は、窓ができる前に出すと
             // ログタブへ届かないので、登録が済んだこの時点で

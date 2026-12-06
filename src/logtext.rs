@@ -5,6 +5,31 @@
 //! なく (切り替え時の扱いは SPEC 参照)、あくまで際限なく大きく
 //! ならないための上限である。
 
+/// type_text の内容をログに出すときの表示上限 (文字数)。
+/// これを超える分は先頭だけを出し、末尾に全文字数を併記する
+/// (書式は type_text_log_display を参照)。監査として「何を
+/// 打ったか」の大要は残しつつ、1 行が際限なく長くなって
+/// ログ欄を埋めないための上限 (v0.11.5)
+pub const TYPE_TEXT_LOG_MAX_CHARS: usize = 100;
+
+/// type_text の内容の、ログ表示用の文字列を返す。max_chars
+/// 文字以下ならそのまま、超えていれば先頭 max_chars 文字 +
+/// 「…（全N文字）」 (N は元の文字数)。数え方は chars 単位
+/// なので、マルチバイト文字の途中で切れることはない
+pub fn truncate_for_log(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(max_chars).collect();
+    format!("{}…（全{}文字）", head, total)
+}
+
+/// type_text の内容のログ表示 (上限は TYPE_TEXT_LOG_MAX_CHARS)
+pub fn type_text_log_display(text: &str) -> String {
+    truncate_for_log(text, TYPE_TEXT_LOG_MAX_CHARS)
+}
+
 /// 表示テキストの上限 (バイト数)。これを超えたら切り落としが入る
 pub const MAX_LOG_TEXT_BYTES: usize = 128 * 1024;
 /// 切り落としの 1 回分 (バイト数)。上限を超えるたびに、古い方
@@ -42,6 +67,52 @@ pub fn trim_oldest(text: &str, max_bytes: usize, drop_bytes: usize) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truncate_short_text_is_unchanged() {
+        assert_eq!(truncate_for_log("", 100), "");
+        assert_eq!(truncate_for_log("hello", 100), "hello");
+        // ちょうど上限でも切り詰めない
+        let exact = "a".repeat(100);
+        assert_eq!(truncate_for_log(&exact, 100), exact);
+    }
+
+    #[test]
+    fn truncate_long_text_keeps_head_and_total() {
+        let text = "a".repeat(101);
+        assert_eq!(
+            truncate_for_log(&text, 100),
+            format!("{}…（全101文字）", "a".repeat(100))
+        );
+        // 上限は引数で変えられる
+        assert_eq!(truncate_for_log("abcdef", 3), "abc…（全6文字）");
+    }
+
+    #[test]
+    fn truncate_counts_chars_not_bytes() {
+        // 日本語 (1 文字 3 バイト) でも文字数で数え、途中で
+        // 切れない
+        let text = "あ".repeat(150);
+        let shown = truncate_for_log(&text, 100);
+        assert_eq!(shown, format!("{}…（全150文字）", "あ".repeat(100)));
+        // 上限以下ならそのまま
+        let exact = "あ".repeat(100);
+        assert_eq!(truncate_for_log(&exact, 100), exact);
+    }
+
+    #[test]
+    fn type_text_display_uses_the_real_limit() {
+        let text = "x".repeat(TYPE_TEXT_LOG_MAX_CHARS + 1);
+        let shown = type_text_log_display(&text);
+        assert!(shown.ends_with(&format!(
+            "…（全{}文字）",
+            TYPE_TEXT_LOG_MAX_CHARS + 1
+        )));
+        assert_eq!(
+            shown.chars().count(),
+            TYPE_TEXT_LOG_MAX_CHARS + "…（全101文字）".chars().count()
+        );
+    }
 
     #[test]
     fn under_limit_is_unchanged() {

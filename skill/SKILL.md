@@ -80,7 +80,8 @@ the sharing scope),
 `activate_window {"title_contains": "..."}` or `{"hwnd": N}` (bring a
 window to the front, restoring it first if minimized; scope rules
 match screenshot_window),
-`type_text {"text":"..."}`, `key {"keys":"ctrl+l"}`,
+`type_text {"text":"..."}` (add `"secure": true` for secrets — see
+the note in the Working loop section), `key {"keys":"ctrl+l"}`,
 `ui_list`, `ui_detail {"title_contains": "...", "name_contains": "..."}`
 and `ui_invoke {"name": "...", "action": "invoke"}` (UI Automation —
 see the dedicated section below; the client passes these through
@@ -187,6 +188,14 @@ shared window, monitor scope to windows on the shared monitor
   a capture or a fresh `ui_detail` afterwards, as with any action.
 
 ## Working loop
+
+Secrets and `type_text`: the bridge keeps an audit log on the PC
+(console and the bridge window's log tab) that normally includes
+what `type_text` typed (first 100 characters, plus the total
+length). When typing a password, a one-time code, or anything
+else secret, pass `"secure": true` — the log then records only
+`type_text: (secure, N chars)` and never the content. The flag
+also works for `type_text` ops inside `batch`.
 
 Note on `type_text`: injected Unicode text can be re-interpreted by
 the receiving app's IME. Verified on 2026-12-05: in the new Windows
