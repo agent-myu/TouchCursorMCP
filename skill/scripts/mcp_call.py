@@ -23,6 +23,10 @@ pair は初回の鍵登録: ブリッジに要求を送り、コードを表示�
 PC の画面のコードと一致を確認して「許可」を押してもらう。
 screenshot 系は画像を ~/workspace/touchcursor-mcp-shots/ に保存し、
 そのパスを表示する (myu はそれを読んで画面を見る)。
+保存した画像がたまったら (100 件以上または 50MB 以上)、保存のたびに
+蓄積を知らせる notice を出すので、ユーザーに古いものを消してよいか
+尋ねること。自動では消さない。断られたらしばらく再通知しない
+(目安は .pileup_notice に記録する)。
 """
 import base64
 import hashlib
@@ -303,6 +307,43 @@ def cmd_pair(url: str, name: str, seed: bytes) -> None:
     sys.exit("pairing timed out waiting for approval")
 
 
+def note_shots_pileup() -> None:
+    """スクショの蓄積が目安を超えたら、ユーザーへ削除可否を尋ねるよう
+    呼び出し側エージェントへの通知を出す (自動では消さない)。
+    前回の通知から 7 日以内かつ増加が 50 件未満なら再通知しない
+    (断られた場合に繰り返し尋ねないため)。"""
+    try:
+        count = 0
+        total = 0
+        for e in os.scandir(SHOTS_DIR):
+            if e.is_file() and e.name.startswith("shot-"):
+                count += 1
+                total += e.stat().st_size
+        if count < 100 and total < 50 * 1024 * 1024:
+            return
+        marker = os.path.join(SHOTS_DIR, ".pileup_notice")
+        now = time.time()
+        try:
+            with open(marker) as f:
+                last_at, last_count = (float(x) for x in f.read().split())
+            # 件数が前回通知時より減っていたら掃除済みとみなし、新しい
+            # 蓄積サイクルとして通知してよい。
+            if count >= last_count and now - last_at < 7 * 86400 and count - last_count < 50:
+                return
+        except Exception:
+            pass
+        with open(marker, "w") as f:
+            f.write(f"{now} {count}")
+        print(
+            f"notice: screenshots accumulated: {count} files, "
+            f"{total // (1024 * 1024)} MB in {SHOTS_DIR}. "
+            "Ask the user whether to delete old screenshots "
+            "(do not delete without asking)."
+        )
+    except Exception:
+        pass
+
+
 def main() -> None:
     argv = sys.argv[1:]
     url = os.environ.get("TCMCP_URL", "http://127.0.0.1:8377/mcp")
@@ -347,6 +388,7 @@ def main() -> None:
             with open(name, "wb") as f:
                 f.write(base64.b64decode(item["data"]))
             print(f"image saved: {name}")
+            note_shots_pileup()
         elif item.get("type") == "text":
             print(item["text"])
     if result.get("result", {}).get("isError"):

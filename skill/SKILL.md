@@ -109,6 +109,13 @@ back into screen coordinates for a click:
 `x = left + px * screen_width / width`, `y = top + py * screen_height / height`
 (use window_width / window_height for screenshot_window).
 
+Saved screenshots accumulate in the client's shots directory and are
+never deleted automatically. When a save prints a `notice: screenshots
+accumulated: ...` line (100+ files or 50+ MB), relay it to the user and
+ask whether to delete the old ones; delete only with their OK. If they
+decline, the client stays quiet for a while (it re-asks after 7 days or
+50 more files), so do not nag on your own either.
+
 Batch: `batch {"ops": [{"tool": "click", "args": {"x": .., "y": ..}}, ...]}`
 runs input tools in order as a single signed call — one round trip
 instead of one per action. Only `click`, `mouse_move`, `scroll`,
