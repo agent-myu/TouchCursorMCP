@@ -150,9 +150,10 @@ UI Automation (`ui_list` / `ui_detail` / `ui_invoke`): these read the
 OS element tree instead of pixels, so they can see elements that are
 covered by other windows or scrolled off-screen. That is exactly why
 they sit behind two owner checkboxes in the bridge window, both off
-by default: "UI Automation" (read) gates `ui_list` / `ui_detail`,
-and "UIA による操作も有効にする" (operate) additionally gates
-`ui_invoke`. If a call is refused with "UI Automation is disabled",
+by default: "読取を有効にする" (read) gates `ui_list` / `ui_detail`,
+and "操作を有効にする" (operate) additionally gates `ui_invoke`.
+Operate is subordinate to read: turning read off also unchecks and
+disables operate. If a call is refused with "UI Automation is disabled",
 the owner has not enabled it — do not retry around it. Region-scope
 sharing excludes all three tools entirely (an element tree cannot be
 cut by an arbitrary rectangle); window scope limits them to the

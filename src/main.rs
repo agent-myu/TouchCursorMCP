@@ -1383,7 +1383,7 @@ fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_jso
             if !*shared.uia_invoke_enabled.lock().unwrap() {
                 return err_logged(
                     name,
-                    "UIA operation is disabled: enable \"UIA による操作も有効にする\" in the TouchCursorMCP window first".into(),
+                    "UIA operation is disabled: enable \"読取を有効にする\" and \"操作を有効にする\" in the TouchCursorMCP window first".into(),
                 );
             }
             let Some(action_str) = args.get("action").and_then(|v| v.as_str()) else {
@@ -2112,9 +2112,12 @@ mod gui {
     const ID_WIDTH_SPIN: i32 = 233;
     /// 「前回の範囲で共有を開始する」チェックボックス
     const ID_AUTO_START: i32 = 234;
-    /// 「UI Automation を有効にする」チェックボックス (読み取り)
+    /// 「UI Automation の使用」見出し (STATIC)
+    const ID_UIA_HEADING: i32 = 239;
+    /// 「読取を有効にする」チェックボックス (UIA 読み取り)
     const ID_UIA_ENABLE: i32 = 235;
-    /// 「UIA による操作も有効にする」チェックボックス
+    /// 「操作を有効にする」チェックボックス (UIA 操作)。
+    /// 読み取りがオフの間は無効化され、チェックも外れる
     const ID_UIA_INVOKE: i32 = 236;
     /// 「コンソールを表示する」チェックボックス (「ログ」タブ置き)
     const ID_CONSOLE: i32 = 237;
@@ -2748,6 +2751,7 @@ mod gui {
             ID_START,
             ID_STOP,
             ID_AUTO_START,
+            ID_UIA_HEADING,
             ID_UIA_ENABLE,
             ID_UIA_INVOKE,
             ID_FRAME_LABEL,
@@ -3803,12 +3807,25 @@ mod gui {
                             "UI Automation (read): {}",
                             if on { "enabled" } else { "disabled" }
                         ));
+                        // 操作は読み取りの下位: 読み取りを切ったら
+                        // 操作も外して無効化する。読み取りを入れ直
+                        // しても操作は自動では戻らない (チェック
+                        // し直すのが明示の許可になる)
+                        let invoke_h = GetDlgItem(hwnd, ID_UIA_INVOKE);
+                        if !on && *s.uia_invoke_enabled.lock().unwrap() {
+                            SendMessageW(invoke_h, BM_SETCHECK as u32, 0, 0);
+                            *s.uia_invoke_enabled.lock().unwrap() = false;
+                            persist_bool_flag("uia_invoke_enabled", false);
+                            log_line("UI Automation (operate): disabled");
+                        }
+                        EnableWindow(invoke_h, if on { 1 } else { 0 });
                     }
                     ID_UIA_INVOKE => {
-                        // UIA の操作 (ui_invoke) の切り替え。読み取り
-                        // の切り替えと独立で、その場で ini に保存し
-                        // 門番へ即反映される。読み取りがオフの間は
-                        // オンにしても ui_invoke は動かない
+                        // UIA の操作 (ui_invoke) の切り替え。その場で
+                        // ini に保存し門番へ即反映される。読み取りが
+                        // オフの間はこのチェック自体が無効化されて
+                        // いるので、ここに来るのは読み取りがオンの
+                        // ときだけ
                         let s = shared();
                         let on = SendMessageW(GetDlgItem(hwnd, ID_UIA_INVOKE), BM_GETCHECK as u32, 0, 0) == 1;
                         *s.uia_invoke_enabled.lock().unwrap() = on;
@@ -4104,18 +4121,19 @@ mod gui {
             // 枠設定と同じく共有中でも切り替えられ、変更はその場
             // で ini に保存される (効くのは次回起動時)
             child(hwnd, "BUTTON", "前回の範囲で共有を開始する", 0x00000003, 16, 330, 250, 22, ID_AUTO_START); // BS_AUTOCHECKBOX
-            // UIA の読み取り (ui_list / ui_detail) の有効化 (既定
-            // オフ)。要素ツリーは画面に見えていない要素も対象に
-            // なることを、ラベルで正直に伝える。自動開始と同じく
-            // 共有中でも切り替えられ、変更はその場で ini に保存
-            // されてツールの門番へ即反映される。ラベルが長いので
-            // 折り返し (BS_MULTILINE) で 2 行に取る
-            child(hwnd, "BUTTON", "UI Automation を有効にする（見えていない要素も対象になります）", 0x00000003 | 0x00002000, 16, 354, 368, 34, ID_UIA_ENABLE); // BS_AUTOCHECKBOX | BS_MULTILINE
-            // UIA の操作 (ui_invoke) の有効化 (既定オフ)。読み取り
-            // とは別のチェックで、ピクセル経路を通らず要素を直接
-            // 叩く操作を許可するかどうか。読み取りがオフの間は
-            // チェックが入っていても効かない (門番は両方を見る)
-            child(hwnd, "BUTTON", "UIA による操作も有効にする", 0x00000003, 16, 390, 368, 22, ID_UIA_INVOKE); // BS_AUTOCHECKBOX
+            // UIA の見出し。要素ツリーは画面に見えていない要素も
+            // 対象になることを、見出しの注記で伝える。下の 2 つの
+            // チェックが読み取り / 操作の門番で、どちらも自動開始
+            // と同じく共有中でも切り替えられ、変更はその場で ini
+            // に保存されて門番へ即反映される
+            child(hwnd, "STATIC", "UI Automation の使用（見えていない要素も対象になります）", 0, 16, 354, 368, 34, ID_UIA_HEADING);
+            // UIA の読み取り (ui_list / ui_detail) の有効化 (既定オフ)
+            child(hwnd, "BUTTON", "読取を有効にする", 0x00000003, 32, 388, 352, 22, ID_UIA_ENABLE); // BS_AUTOCHECKBOX
+            // UIA の操作 (ui_invoke) の有効化 (既定オフ)。ピクセル
+            // 経路を通らず要素を直接叩く操作の許可で、読み取りの
+            // 下位: 読み取りがオフの間はこのチェック自体が無効
+            // (グレー) になり、チェックも外れた状態になる
+            child(hwnd, "BUTTON", "操作を有効にする", 0x00000003, 32, 412, 352, 22, ID_UIA_INVOKE); // BS_AUTOCHECKBOX
             // --- 枠 (プレビュー/共有中) の色と太さ。両枠で共通の
             // 設定で、変更はプレビューへ即反映され ini にも残る。
             // 共有中でも変えられるよう、set_sharing_ui の無効化
@@ -4214,6 +4232,15 @@ mod gui {
             }
             if *shared.uia_invoke_enabled.lock().unwrap() {
                 SendMessageW(GetDlgItem(hwnd, ID_UIA_INVOKE), BM_SETCHECK as u32, 1, 0);
+            }
+            // 操作は読み取りの下位: 読み取りがオフで始まるなら、
+            // 操作はチェックを外して無効化した状態にする (ini に
+            // 操作だけオンが残っていても、見た目と実効を一致させ
+            // る。共有状態への反映だけで ini は書き換えない)
+            if !*shared.uia_enabled.lock().unwrap() {
+                SendMessageW(GetDlgItem(hwnd, ID_UIA_INVOKE), BM_SETCHECK as u32, 0, 0);
+                *shared.uia_invoke_enabled.lock().unwrap() = false;
+                EnableWindow(GetDlgItem(hwnd, ID_UIA_INVOKE), 0);
             }
             if *shared.show_console.lock().unwrap() {
                 SendMessageW(GetDlgItem(hwnd, ID_CONSOLE), BM_SETCHECK as u32, 1, 0);
