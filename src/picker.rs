@@ -1,19 +1,18 @@
 // ---------- 共有ピッカー窓 ----------
 
+use std::ffi::c_void;
+use std::sync::{Arc, Mutex};
+
 use touchcursor_mcp::auth;
+use touchcursor_mcp::frame;
+use touchcursor_mcp::scope;
+use touchcursor_mcp::uia;
 
 use crate::config::{persist_bool_flag, persist_frame_settings, persist_keys, persist_scope_settings};
 use crate::pairing::begin_pairing_cooldown;
 use crate::state::{log_line, register_log_edit, PairStatus, Shared, UiaSnapshot};
 use crate::uia_bridge::{publish_uia_fetch_error, publish_uia_snapshot, uia_acquire_detail, uia_acquire_list};
 use crate::win32;
-
-
-use touchcursor_mcp::frame;
-use touchcursor_mcp::scope;
-use touchcursor_mcp::uia;
-use std::ffi::c_void;
-use std::sync::{Arc, Mutex};
 
 type Hwnd = isize;
 const WM_DESTROY: u32 = 0x0002;

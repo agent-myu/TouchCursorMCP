@@ -6,7 +6,6 @@ use touchcursor_mcp::logtext;
 use touchcursor_mcp::scope;
 use touchcursor_mcp::uia;
 
-use crate::tools::tool_error;
 use crate::win32::{self, Rect};
 
 
@@ -173,12 +172,12 @@ impl Shared {
 
 // ---------- アクションログ (コンソール + 「ログ」タブ) ----------
 
-/// ピッカーの「ログ」タブの編集コントロールの HWND。gui が
+/// ピッカーの「ログ」タブの編集コントロールの HWND。picker が
 /// コントロール作成時に登録する。0 の間 (ピッカー作成前) は
 /// タブへの出力先が無いので、その分の行は stdout だけに出る
 pub static LOG_EDIT_HWND: Mutex<isize> = Mutex::new(0);
 
-/// gui が「ログ」タブの編集コントロールを作ったときに登録する
+/// picker が「ログ」タブの編集コントロールを作ったときに登録する
 pub fn register_log_edit(hwnd: isize) {
     *LOG_EDIT_HWND.lock().unwrap() = hwnd;
 }
@@ -189,7 +188,7 @@ pub fn register_log_edit(hwnd: isize) {
 /// ピッカーの「ログ」タブ。HTTP の命令口は stdout ではない
 /// ので println で問題ない。タブ側はコントロールが作られて
 /// から受け取り始める。起動バナーと listening 行はタブにも
-/// 出すため、表示をコントロール登録後に寄せてある (gui の
+/// 出すため、表示をコントロール登録後に寄せてある (picker の
 /// 作成部と run_server を参照)。それ以外の作成前の行は
 /// コンソールだけに出る
 pub fn log_line(msg: &str) {
@@ -215,12 +214,6 @@ pub fn trim_log_edit(edit: isize) {
     if kept.len() != text.len() {
         win32::set_edit_text(edit, kept);
     }
-}
-
-/// ログに残してからツールエラーを返す (call_tool の失敗経路用)
-pub fn err_logged(tool: &str, msg: String) -> serde_json::Value {
-    log_line(&format!("{} -> error: {}", tool, msg));
-    tool_error(msg)
 }
 
 /// ログを 1 行に収めるため改行をエスケープする (type_text 用)

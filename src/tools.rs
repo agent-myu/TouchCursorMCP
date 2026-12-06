@@ -8,7 +8,7 @@ use touchcursor_mcp::logtext;
 use touchcursor_mcp::pointer;
 use touchcursor_mcp::uia;
 
-use crate::state::{err_logged, log_line, one_line, Shared, UiaSnapshot};
+use crate::state::{log_line, one_line, Shared, UiaSnapshot};
 use crate::uia_bridge::{publish_uia_snapshot, uia_acquire_detail, uia_acquire_list, uia_gate, uia_target_window};
 use crate::uia_client;
 use crate::win32::{self, Rect};
@@ -46,6 +46,12 @@ pub fn tool_error(msg: String) -> serde_json::Value {
         "content": [{"type": "text", "text": msg}],
         "isError": true
     })
+}
+
+/// ログに残してからツールエラーを返す (call_tool の失敗経路用)
+pub fn err_logged(tool: &str, msg: String) -> serde_json::Value {
+    log_line(&format!("{} -> error: {}", tool, msg));
+    tool_error(msg)
 }
 
 pub fn tool_text(text: String) -> serde_json::Value {

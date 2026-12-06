@@ -4,7 +4,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use touchcursor_mcp::auth;
 
 use crate::picker;
-use crate::server::{rpc_error, rpc_result};
+use crate::rpc::{rpc_error, rpc_result};
 use crate::state::{log_line, PairStatus, Pairing, Shared};
 
 

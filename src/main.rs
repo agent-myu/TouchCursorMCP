@@ -4,6 +4,7 @@
 mod config;
 mod pairing;
 mod picker;
+mod rpc;
 mod server;
 mod state;
 mod tools;
@@ -16,8 +17,6 @@ use std::sync::{Arc, Mutex};
 use config::load_config;
 use server::run_server;
 use state::{Shared, UiaViewState};
-
-// ---------- MCP中フラグ (TouchCursor 連携) ----------
 
 fn main() {
     // 窓を作る前に DPI 対応を宣言する (Per-Monitor V2)。スケーリング
@@ -53,7 +52,7 @@ fn main() {
             return;
         }
     }
-    // 起動バナー (版数と鍵の数) は gui 側で、ログタブの編集
+    // 起動バナー (版数と鍵の数) は picker 側で、ログタブの編集
     // コントロールを登録した直後に log_line で出す (ここで
     // println すると窓がまだ無く、タブに届かないため)
     let initial_scope = "screen".to_string(); // 初期値。範囲は窓で選ぶ
