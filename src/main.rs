@@ -9,6 +9,7 @@ use touchcursor_mcp::batch;
 use touchcursor_mcp::capture;
 use touchcursor_mcp::frame;
 use touchcursor_mcp::ime;
+use touchcursor_mcp::logtext;
 use touchcursor_mcp::pointer;
 use touchcursor_mcp::scope;
 use touchcursor_mcp::uia;
@@ -90,11 +91,11 @@ uia_enabled=0
 # actuated. Only takes effect while uia_enabled is also on.
 # Default 0; toggled from the sharing window.
 uia_invoke_enabled=0
-# show_console=0 hides the console window (the action log's
-# display) from the sharing window's checkbox, applied at
-# startup. The console is only hidden, never detached:
-# logging keeps flowing and its history is intact when the
-# window is shown again. Default 1 (shown).
+# show_console=0 hides the console window, applied at
+# startup. Toggled from the sharing window's Log tab. The
+# console is only hidden, never detached: logging keeps
+# flowing and its history is intact when the window is
+# shown again. Default 1 (shown).
 show_console=1
 ";
 
@@ -515,13 +516,48 @@ fn check_point_scope(shared: &Shared, x: i32, y: i32) -> Result<(), String> {
     }
 }
 
-// ---------- アクションログ (コンソール) ----------
+// ---------- アクションログ (コンソール + 「ログ」タブ) ----------
 
-/// 時刻 (ローカル) つきでコンソールに 1 行出す。持ち主が自分の PC で
-/// 「何をされたか」を後から追えるようにするための監査ログ (v0.2.1)。
-/// HTTP の命令口は stdout ではないので println で問題ない
+/// ピッカーの「ログ」タブの編集コントロールの HWND。gui が
+/// コントロール作成時に登録する。0 の間 (ピッカー作成前) は
+/// タブへの出力先が無いので、その分の行は stdout だけに出る
+static LOG_EDIT_HWND: Mutex<isize> = Mutex::new(0);
+
+/// gui が「ログ」タブの編集コントロールを作ったときに登録する
+fn register_log_edit(hwnd: isize) {
+    *LOG_EDIT_HWND.lock().unwrap() = hwnd;
+}
+
+/// 時刻 (ローカル) つきで 1 行出す。持ち主が自分の PC で
+/// 「何をされたか」を後から追えるようにするための監査ログ
+/// (v0.2.1)。行き先は 2 つ (tee): コンソール (stdout) と、
+/// ピッカーの「ログ」タブ。HTTP の命令口は stdout ではない
+/// ので println で問題ない。タブ側はコントロールが作られて
+/// から受け取り始め、それ以前の行 (起動直後の数行) は
+/// コンソールだけに出る
 fn log_line(msg: &str) {
-    println!("[{}] {}", win32::local_time_hms(), msg);
+    let line = format!("[{}] {}", win32::local_time_hms(), msg);
+    println!("{}", line);
+    let edit = *LOG_EDIT_HWND.lock().unwrap();
+    if edit != 0 {
+        win32::append_edit_text(edit, &format!("{}\r\n", line));
+        trim_log_edit(edit);
+    }
+}
+
+/// ログタブのテキストが上限を超えたら、古い方を行境界で
+/// 切り落とす (際限なく大きくならないための衛生管理)。
+/// 文字数 (UTF-16 単位) で安く当たりを付けてから全文を取り、
+/// 実際の切り落とし判定は lib の logtext がバイト数で行う
+fn trim_log_edit(edit: isize) {
+    if (win32::edit_text_len(edit) as usize).saturating_mul(2) <= logtext::MAX_LOG_TEXT_BYTES {
+        return;
+    }
+    let text = win32::edit_text(edit);
+    let kept = logtext::trim_oldest(&text, logtext::MAX_LOG_TEXT_BYTES, logtext::TRIM_DROP_BYTES);
+    if kept.len() != text.len() {
+        win32::set_edit_text(edit, kept);
+    }
 }
 
 /// ログに残してからツールエラーを返す (call_tool の失敗経路用)
@@ -2012,7 +2048,7 @@ fn main() {
 // ---------- 共有ピッカー窓 ----------
 
 mod gui {
-    use super::{auth, begin_pairing_cooldown, log_line, persist_bool_flag, persist_frame_settings, persist_keys, persist_scope_settings, win32, PairStatus, Shared};
+    use super::{auth, begin_pairing_cooldown, log_line, persist_bool_flag, persist_frame_settings, persist_keys, persist_scope_settings, register_log_edit, win32, PairStatus, Shared};
     use touchcursor_mcp::frame;
     use touchcursor_mcp::scope;
     use std::ffi::c_void;
@@ -2074,8 +2110,10 @@ mod gui {
     const ID_UIA_ENABLE: i32 = 235;
     /// 「UIA による操作も有効にする」チェックボックス
     const ID_UIA_INVOKE: i32 = 236;
-    /// 「コンソールを表示する」チェックボックス
+    /// 「コンソールを表示する」チェックボックス (「ログ」タブ置き)
     const ID_CONSOLE: i32 = 237;
+    /// 「ログ」タブのログ表示 (読み取り専用の編集コントロール)
+    const ID_LOG_EDIT: i32 = 238;
 
     const WM_DRAWITEM: u32 = 0x002B;
     /// WM_COMMAND の通知コード (wparam 上位ワード)
@@ -2669,7 +2707,7 @@ mod gui {
         update_frame();
     }
 
-    /// 現在のタブ (0 = 共有 / 1 = ペアリング・鍵)
+    /// 現在のタブ (0 = 共有 / 1 = ペアリング・鍵 / 2 = ログ)
     unsafe fn current_tab(hwnd: Hwnd) -> isize {
         let tab = GetDlgItem(hwnd, ID_TAB);
         if tab == 0 {
@@ -2682,12 +2720,17 @@ mod gui {
     /// タブの選択に合わせて、表示するグループを切り替える。
     /// コントロールは全部この窓の子で、グループごとに表示/非表示する
     unsafe fn apply_tab(hwnd: Hwnd) {
-        let keys_tab = current_tab(hwnd) == 1;
+        let tab = current_tab(hwnd);
+        let keys_tab = tab == 1;
+        let log_tab = tab == 2;
         for id in [ID_PAIR, ID_KEY_LABEL, ID_KEY_LIST, ID_KEY_DELETE] {
             ShowWindow(GetDlgItem(hwnd, id), if keys_tab { 5 } else { 0 });
         }
+        for id in [ID_CONSOLE, ID_LOG_EDIT] {
+            ShowWindow(GetDlgItem(hwnd, id), if log_tab { 5 } else { 0 });
+        }
         // 状態行 (ID_STATUS) はタブの外 (窓の下部固定) にあるので、
-        // どちらのグループにも入れず常に見せたままにする
+        // どのグループにも入れず常に見せたままにする
         for id in [
             ID_SCOPE_LABEL,
             ID_RADIO_SCREEN,
@@ -2701,26 +2744,25 @@ mod gui {
             ID_AUTO_START,
             ID_UIA_ENABLE,
             ID_UIA_INVOKE,
-            ID_CONSOLE,
             ID_FRAME_LABEL,
             ID_FRAME_CUSTOM,
             ID_WIDTH_LABEL,
             ID_WIDTH_EDIT,
             ID_WIDTH_SPIN,
         ] {
-            ShowWindow(GetDlgItem(hwnd, id), if keys_tab { 0 } else { 5 });
+            ShowWindow(GetDlgItem(hwnd, id), if tab == 0 { 5 } else { 0 });
         }
         for i in 0..FRAME_PRESETS.len() {
             let sw = GetDlgItem(hwnd, ID_SWATCH_BASE + i as i32);
             if sw != 0 {
-                ShowWindow(sw, if keys_tab { 0 } else { 5 });
+                ShowWindow(sw, if tab == 0 { 5 } else { 0 });
             }
         }
-        if keys_tab {
+        if tab == 0 {
+            sync_list_visibility(hwnd);
+        } else {
             ShowWindow(GetDlgItem(hwnd, ID_LIST), 0);
             ShowWindow(GetDlgItem(hwnd, ID_MONITOR_LIST), 0);
-        } else {
-            sync_list_visibility(hwnd);
         }
     }
 
@@ -2948,7 +2990,7 @@ mod gui {
     /// プレビュー枠を、ピッカーで選択中の候補に合わせる (250ms タイマ
     /// から update_frame と一緒に呼ばれる)。共有中は実線の赤枠が
     /// 出るのでプレビューは隠す。矩形選択オーバーレイの表示中と、
-    /// 「ペアリング・鍵」タブの表示中も隠す (候補は共有タブのもの
+    /// 「共有」以外のタブの表示中も隠す (候補は共有タブのもの
     /// なので)。候補はモードごとに: 窓リストの選択行 / モニタの
     /// 選択 / 選択済みの自由矩形 / 画面全体 (プライマリ画面)
     unsafe fn update_preview() {
@@ -2959,7 +3001,7 @@ mod gui {
         let s = shared();
         let main = *MAIN_HWND.lock().unwrap();
         let target: Option<win32::Rect> = if main == 0
-            || current_tab(main) == 1
+            || current_tab(main) != 0
             || s.sharing.load(std::sync::atomic::Ordering::Relaxed)
             || *REGION_HWND.lock().unwrap() != 0
         {
@@ -4009,8 +4051,9 @@ mod gui {
                 std::ptr::null_mut(),
             );
             *PREVIEW_HWND.lock().unwrap() = ph;
-            // 上部のタブで「共有」と「ペアリング・鍵」を切り替える
-            // (鍵まわりを同じ窓に積んだら縦に収まらなくなったため)。
+            // 上部のタブで「共有」「ペアリング・鍵」「ログ」を切り
+            // 替える (鍵まわりを同じ窓に積んだら縦に収まらなくなった
+            // ため)。
             // コントロールは全部この窓の子で、タブ切替時は apply_tab が
             // グループごとに表示/非表示する。
             // タブは TC の設定ウィンドウと同じくツマミの帯だけを
@@ -4024,7 +4067,7 @@ mod gui {
                 icc: 0x00000008 | 0x00000010, // ICC_TAB_CLASSES | ICC_UPDOWN_CLASS
             });
             let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 34, ID_TAB);
-            for (i, label) in ["共有", "ペアリング・鍵"].iter().enumerate() {
+            for (i, label) in ["共有", "ペアリング・鍵", "ログ"].iter().enumerate() {
                 let mut text = wide(label);
                 let item = TcItemW {
                     mask: 0x00000001, // TCIF_TEXT
@@ -4067,12 +4110,6 @@ mod gui {
             // 叩く操作を許可するかどうか。読み取りがオフの間は
             // チェックが入っていても効かない (門番は両方を見る)
             child(hwnd, "BUTTON", "UIA による操作も有効にする", 0x00000003, 16, 390, 368, 22, ID_UIA_INVOKE); // BS_AUTOCHECKBOX
-            // コンソール窓 (アクションログの表示先) の表示切り替え
-            // (既定オン)。オフにしても窓を隠すだけで、コンソール
-            // は切り離さずログは裏で流れ続け、オンに戻すと履歴
-            // ごと再表示される。変更はその場で ini に保存され、
-            // 起動時は main が読み込んで最初から適用する
-            child(hwnd, "BUTTON", "コンソールを表示する", 0x00000003, 16, 416, 250, 22, ID_CONSOLE); // BS_AUTOCHECKBOX
             // --- 枠 (プレビュー/共有中) の色と太さ。両枠で共通の
             // 設定で、変更はプレビューへ即反映され ini にも残る。
             // 共有中でも変えられるよう、set_sharing_ui の無効化
@@ -4108,6 +4145,31 @@ mod gui {
             child(hwnd, "STATIC", "登録済み鍵", 0, 16, 84, 200, 20, ID_KEY_LABEL);
             child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 108, 368, 120, ID_KEY_LIST);
             child(hwnd, "BUTTON", "選択した鍵を削除", 0, 16, 236, 180, 26, ID_KEY_DELETE);
+            // --- 「ログ」タブ ---
+            // コンソール窓の表示切り替え (既定オン)。v0.9.1 までは
+            // 「共有」タブにあったが、ログの表示まわりはこのタブに
+            // 集約する。意味は従来どおり: オフにしても窓を隠す
+            // だけで、コンソールは切り離さずログは裏で流れ続け、
+            // オンに戻すと履歴ごと再表示される。変更はその場で
+            // ini に保存され、起動時は main が読み込んで最初から
+            // 適用する
+            child(hwnd, "BUTTON", "コンソールを表示する", 0x00000003, 16, 44, 250, 22, ID_CONSOLE); // BS_AUTOCHECKBOX
+            // アクションログの表示 (読み取り専用)。log_line が
+            // コンソールとこのコントロールの両方へ同じ行を出す
+            // (tee)。作成した時点で行き先として登録し、以降の行
+            // がここにも流れる (作成前の行はコンソールだけ)
+            let log_edit = child(
+                hwnd,
+                "EDIT",
+                "",
+                0x0004 | 0x0040 | 0x0800 | 0x00800000 | 0x00200000, // ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_BORDER | WS_VSCROLL
+                16,
+                74,
+                368,
+                400,
+                ID_LOG_EDIT,
+            );
+            register_log_edit(log_edit);
             // --- 状態行はタブの外 (窓の下部に固定) ---
             // 共有の状態も鍵操作のフィードバックもここ1か所に出す。
             // どちらのタブを見ていても常に読めるよう、apply_tab の

@@ -112,6 +112,8 @@ extern "system" {
     fn SetForegroundWindow(hwnd: Hwnd) -> i32;
     fn BringWindowToTop(hwnd: Hwnd) -> i32;
     fn GetWindowPlacement(hwnd: Hwnd, placement: *mut WindowPlacement) -> i32;
+    fn SetWindowTextW(hwnd: Hwnd, text: *const u16) -> i32;
+    fn SendMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
     fn SendInput(count: u32, inputs: *const Input, size: i32) -> u32;
     fn MapVirtualKeyW(code: u32, map_type: u32) -> u32;
     fn SetProcessDpiAwarenessContext(ctx: isize) -> i32;
@@ -848,6 +850,72 @@ pub fn set_console_visible(visible: bool) {
         } else {
             ShowWindow(h, 0); // SW_HIDE
         }
+    }
+}
+
+const WM_GETTEXTLENGTH: u32 = 0x000E;
+const EM_SETSEL: u32 = 0x00B1;
+const EM_REPLACESEL: u32 = 0x00C2;
+const EM_SCROLLCARET: u32 = 0x00B7;
+
+/// 編集コントロール (ピッカーの「ログ」タブ) の末尾にテキストを
+/// 足す。EM_SETSEL で選択を末尾へ移してから EM_REPLACESEL で
+/// 差し込む。ワーカースレッドから SendMessageW で直接呼んでよい
+/// (メッセージは窓のスレッドで 1 件ずつ処理されるので、複数
+/// スレッドから同時に呼ばれてもテキストが壊れることはない。
+/// 並びが前後する可能性だけある)。最後に EM_SCROLLCARET で
+/// 表示を末尾へ追随させる
+pub fn append_edit_text(hwnd: Hwnd, text: &str) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let len = SendMessageW(hwnd, WM_GETTEXTLENGTH, 0, 0);
+        SendMessageW(hwnd, EM_SETSEL, len as usize, len);
+        SendMessageW(hwnd, EM_REPLACESEL, 0, wide_z(text).as_ptr() as isize);
+        SendMessageW(hwnd, EM_SCROLLCARET, 0, 0);
+    }
+}
+
+/// 編集コントロールの文字数 (UTF-16 コード単位)。全文取得の
+/// 前に、切り落としが要るかどうかを安く判定するために使う
+pub fn edit_text_len(hwnd: Hwnd) -> isize {
+    if hwnd == 0 {
+        return 0;
+    }
+    unsafe { SendMessageW(hwnd, WM_GETTEXTLENGTH, 0, 0) }
+}
+
+/// 編集コントロールの全文を返す (切り落としの適用用)
+pub fn edit_text(hwnd: Hwnd) -> String {
+    if hwnd == 0 {
+        return String::new();
+    }
+    unsafe {
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; len as usize + 1];
+        let got = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if got <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..got as usize])
+    }
+}
+
+/// 編集コントロールの全文を差し替える (切り落としの適用用)。
+/// 差し替え後は選択が先頭へ戻るので、末尾へ移して表示も追随させる
+pub fn set_edit_text(hwnd: Hwnd, text: &str) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        SetWindowTextW(hwnd, wide_z(text).as_ptr());
+        let len = SendMessageW(hwnd, WM_GETTEXTLENGTH, 0, 0);
+        SendMessageW(hwnd, EM_SETSEL, len as usize, len);
+        SendMessageW(hwnd, EM_SCROLLCARET, 0, 0);
     }
 }
 
