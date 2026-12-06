@@ -862,25 +862,32 @@ pub fn set_console_visible(visible: bool) {
     }
 }
 
-/// 起動直後専用: コンソール窓が現れるまでポーリングし、現れたら隠す。
+/// 起動直後専用: コンソール窓が現れて見えている間は隠し続ける。
 /// 既定のターミナルが Windows Terminal の環境では、コンソール窓の
-/// 出現がプロセス開始 (main の冒頭で GetConsoleWindow が 0 を返す
-/// ことがある) より遅れるため、その場で1回隠すだけでは取りこぼす。
+/// 出現がプロセス開始より遅れるうえ、ハンドルが取れた直後に1回
+/// 隠しても、その後に実窓が作られて見えたままになることがある
+/// (v0.11.2 の実機で確認)。そのため一定時間 (約10秒) ポーリングし、
+/// 見えていたらその都度隠す。隠せた状態が約2秒続けば終わる。
 /// 表示への明示操作 (set_console_visible(true)) があれば取り消す
 pub fn hide_console_when_ready() {
     std::thread::spawn(|| {
-        for _ in 0..50 {
+        let mut hidden_streak = 0u32;
+        for _ in 0..40 {
             if CONSOLE_HIDE_CANCELLED.load(std::sync::atomic::Ordering::SeqCst) {
                 return;
             }
             let h = unsafe { GetConsoleWindow() };
-            if h != 0 {
-                if !CONSOLE_HIDE_CANCELLED.load(std::sync::atomic::Ordering::SeqCst) {
-                    unsafe { ShowWindow(h, 0) }; // SW_HIDE
+            if h != 0 && unsafe { IsWindowVisible(h) } != 0 {
+                unsafe { ShowWindow(h, 0) }; // SW_HIDE
+                hidden_streak = 0;
+            } else if h != 0 {
+                // 窓はあり、隠れた状態。少し続けば実窓の出現は終わった
+                hidden_streak += 1;
+                if hidden_streak >= 8 {
+                    return;
                 }
-                return;
             }
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::thread::sleep(std::time::Duration::from_millis(250));
         }
     });
 }
