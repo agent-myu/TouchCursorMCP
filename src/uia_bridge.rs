@@ -1,0 +1,194 @@
+//! UI Automation 取得の橋渡し (門番・対象窓の解決・取得本体と、ピッカー「UIA」タブへの公開)。
+
+use touchcursor_mcp::uia;
+
+use crate::state::{Shared, UiaSnapshot};
+use crate::uia_client;
+use crate::win32::{self, Rect};
+
+
+/// UIA 取得の成功をピッカー「UIA」タブへ公開する (RPC・手動
+/// 共通)。失敗理由は消え、GUI が次のタイマで表へ反映する
+pub fn publish_uia_snapshot(shared: &Shared, snap: UiaSnapshot) {
+    let mut v = shared.uia_view.lock().unwrap();
+    v.snapshot = Some(snap);
+    v.fetch_error = None;
+    v.seq += 1;
+}
+
+/// 手動取得の失敗をピッカー「UIA」タブへ公開する。表の中身は
+/// 変えず、GUI がラベルに理由だけを出す
+pub fn publish_uia_fetch_error(shared: &Shared, reason: String) {
+    let mut v = shared.uia_view.lock().unwrap();
+    v.fetch_error = Some(reason);
+    v.seq += 1;
+}
+
+/// win32 の矩形を lib (uia) の矩形へ写す
+pub fn ui_rect(r: Rect) -> uia::UiRect {
+    uia::UiRect {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    }
+}
+
+/// ui_list / ui_detail / ui_invoke 共通の門番。共有ゲートは
+/// call_tool の冒頭で済んでいる前提で、ここでは UIA の有効化と
+/// scope を確認する。UIA はピクセルではなく要素ツリーの経路で、
+/// 画面に見えていない要素も対象になり得るため、既定オフで
+/// 持ち主の明示的な有効化が要る。region では要素ツリーを任意の
+/// 矩形で切ることができないので、UIA 自体を提供しない
+/// (矩形と交差する要素、では意味が決まらないため)
+pub fn uia_gate(shared: &Shared, scope: &str) -> Result<(), String> {
+    if !*shared.uia_enabled.lock().unwrap() {
+        return Err(
+            "UI Automation is disabled: enable it in the TouchCursorMCP window first".into(),
+        );
+    }
+    if scope == "region" {
+        return Err("scope=region: UI Automation is not available for a free-form region scope (element trees cannot be cut by an arbitrary rectangle)".into());
+    }
+    Ok(())
+}
+
+/// ui_detail / ui_invoke の対象窓を scope 規則で解決する。
+/// 規則は screenshot_window と同じ方向: 窓モードは共有窓だけ
+/// (引数が無ければ共有窓、引数で別の窓を指したら拒否)、
+/// モニタモードは共有モニタ上の窓だけ (所属は窓の中心で判定
+/// する。lib の uia::window_on_monitor)、画面モードは任意。
+/// モニタ/画面モードで引数が無ければエラー (ui_list で一覧を
+/// 取ってから指定するのが前提)
+pub fn uia_target_window(
+    shared: &Shared,
+    scope: &str,
+    args: &serde_json::Value,
+) -> Result<win32::WindowInfo, String> {
+    let wins = win32::list_windows();
+    let find = |wins: &Vec<win32::WindowInfo>| -> Option<win32::WindowInfo> {
+        if let Some(hwnd) = args.get("hwnd").and_then(|v| v.as_i64()) {
+            wins.iter().find(|w| w.hwnd == hwnd).cloned()
+        } else if let Some(title) = args.get("title_contains").and_then(|v| v.as_str()) {
+            wins.iter().find(|w| w.title.contains(title)).cloned()
+        } else {
+            None
+        }
+    };
+    if scope == "window" {
+        let Some(shared_hwnd) = *shared.shared_hwnd.lock().unwrap() else {
+            return Err("scope=window: the shared window is gone".into());
+        };
+        if args.get("hwnd").is_some() || args.get("title_contains").is_some() {
+            return match find(&wins) {
+                Some(w) if w.hwnd == shared_hwnd => Ok(w),
+                Some(_) => Err("scope=window: only the shared window can be inspected".into()),
+                None => Err("window not found".into()),
+            };
+        }
+        return match wins.iter().find(|w| w.hwnd == shared_hwnd) {
+            Some(w) => Ok(w.clone()),
+            None => Err("scope=window: the shared window is gone".into()),
+        };
+    }
+    let Some(target) = find(&wins) else {
+        return Err("window not found: specify hwnd or title_contains (see ui_list)".into());
+    };
+    if scope == "monitor" {
+        let Some(mon) = shared.fixed_scope_rect() else {
+            return Err("scope=monitor: no monitor selected".into());
+        };
+        // 最小化窓は復元後の矩形で判定する (現在の矩形は画面外
+        // ダミーで、中心がモニタ外に出てしまうため)
+        let check = if target.minimized {
+            win32::window_normal_rect(target.hwnd).unwrap_or(target.rect)
+        } else {
+            target.rect
+        };
+        if !uia::window_on_monitor(ui_rect(check), ui_rect(mon)) {
+            return Err(format!(
+                "scope=monitor: window is not on the shared monitor: \"{}\"",
+                target.title
+            ));
+        }
+    }
+    Ok(target)
+}
+
+/// ui_list の取得本体: 門番 → scope での窓の絞り込み → UIA
+/// プローブ。RPC ハンドラとピッカー「UIA」タブの手動取得が
+/// 共用し、制約は完全に同じになる (門番・scope 規則・プローブ
+/// の期限)。共有ゲート (sharing の確認) はこの関数には含め
+/// ない: RPC は call_tool の冒頭で、手動取得は開始時に確認する
+pub fn uia_acquire_list(shared: &Shared, scope: &str) -> Result<Vec<uia::ListRow>, String> {
+    uia_gate(shared, scope)?;
+    let mut wins = win32::list_windows();
+    if scope == "window" {
+        let hwnd = *shared.shared_hwnd.lock().unwrap();
+        wins.retain(|w| Some(w.hwnd) == hwnd);
+    } else if scope == "monitor" {
+        match shared.fixed_scope_rect() {
+            Some(mon) => {
+                let mon = ui_rect(mon);
+                wins.retain(|w| {
+                    let check = if w.minimized {
+                        win32::window_normal_rect(w.hwnd).unwrap_or(w.rect)
+                    } else {
+                        w.rect
+                    };
+                    uia::window_on_monitor(ui_rect(check), mon)
+                });
+            }
+            None => wins.clear(),
+        }
+    }
+    let hwnds: Vec<i64> = wins.iter().map(|w| w.hwnd).collect();
+    let probes = uia_client::probe_windows(&hwnds);
+    Ok(wins
+        .iter()
+        .zip(probes.iter())
+        .map(|(w, p)| uia::ListRow {
+            hwnd: w.hwnd,
+            title: w.title.clone(),
+            rect: ui_rect(w.rect),
+            minimized: w.minimized,
+            responded: p.responded,
+            element_count: p.element_count,
+        })
+        .collect())
+}
+
+/// ui_detail の取得結果一式
+pub struct UiaDetailData {
+    pub target: win32::WindowInfo,
+    pub rows: Vec<uia::ElementRow>,
+    pub truncated: bool,
+    pub notes: Vec<String>,
+}
+
+/// ui_detail の取得本体: 門番 → 対象窓の解決 → 要素ツリーの
+/// 走査。RPC ハンドラとピッカー「UIA」タブの手動取得が共用し、
+/// 制約は完全に同じになる (門番・対象の scope 規則・走査の
+/// 上限と時間予算)。共有ゲートは uia_acquire_list と同じく
+/// 呼び出し側の責務。1 件も取れず理由 (notes) がある場合は
+/// Err として理由を返す (空の成功と区別する、従来の規則)
+pub fn uia_acquire_detail(
+    shared: &Shared,
+    scope: &str,
+    args: &serde_json::Value,
+    filter: &uia::DetailFilter,
+    caps: uia::WalkCaps,
+) -> Result<UiaDetailData, String> {
+    uia_gate(shared, scope)?;
+    let target = uia_target_window(shared, scope, args)?;
+    let out = uia_client::walk_window(target.hwnd, filter, caps);
+    if out.rows.is_empty() && !out.notes.is_empty() {
+        return Err(out.notes[0].clone());
+    }
+    Ok(UiaDetailData {
+        target,
+        rows: out.rows,
+        truncated: out.truncated,
+        notes: out.notes,
+    })
+}

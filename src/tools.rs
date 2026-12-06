@@ -1,0 +1,1010 @@
+//! MCP ツールの実装 (call_tool / tools_list) と、その補助関数。
+
+use base64::{engine::general_purpose::STANDARD, Engine};
+use touchcursor_mcp::batch;
+use touchcursor_mcp::capture;
+use touchcursor_mcp::ime;
+use touchcursor_mcp::logtext;
+use touchcursor_mcp::pointer;
+use touchcursor_mcp::uia;
+
+use crate::state::{err_logged, log_line, one_line, Shared, UiaSnapshot};
+use crate::uia_bridge::{publish_uia_snapshot, uia_acquire_detail, uia_acquire_list, uia_gate, uia_target_window};
+use crate::uia_client;
+use crate::win32::{self, Rect};
+
+
+// ---------- 画像エンコード ----------
+
+pub fn encode_capture(rgb: Vec<u8>, w: i32, h: i32, max_width: Option<i32>, format: &str) -> Result<(Vec<u8>, String, i32, i32), String> {
+    let img = image::ImageBuffer::<image::Rgb<u8>, Vec<u8>>::from_raw(w as u32, h as u32, rgb)
+        .ok_or("image buffer size mismatch")?;
+    let img = match max_width {
+        Some(mw) if mw > 0 && w > mw => {
+            let nh = (h as f64 * mw as f64 / w as f64).round() as u32;
+            image::imageops::resize(&img, mw as u32, nh, image::imageops::FilterType::Triangle)
+        }
+        _ => img,
+    };
+    let (ow, oh) = (img.width() as i32, img.height() as i32);
+    let mut out: Vec<u8> = Vec::new();
+    if format == "png" {
+        let enc = image::codecs::png::PngEncoder::new(&mut out);
+        image::ImageEncoder::write_image(enc, img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgb8)
+            .map_err(|e| e.to_string())?;
+        Ok((out, "image/png".into(), ow, oh))
+    } else {
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80);
+        enc.encode(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgb8)
+            .map_err(|e| e.to_string())?;
+        Ok((out, "image/jpeg".into(), ow, oh))
+    }
+}
+
+pub fn tool_error(msg: String) -> serde_json::Value {
+    serde_json::json!({
+        "content": [{"type": "text", "text": msg}],
+        "isError": true
+    })
+}
+
+pub fn tool_text(text: String) -> serde_json::Value {
+    serde_json::json!({
+        "content": [{"type": "text", "text": text}],
+        "isError": false
+    })
+}
+
+pub fn tool_image(bytes: Vec<u8>, mime: &str, meta: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "content": [
+            {"type": "image", "data": STANDARD.encode(&bytes), "mimeType": mime},
+            {"type": "text", "text": meta.to_string()}
+        ],
+        "isError": false
+    })
+}
+
+pub fn check_point_scope(shared: &Shared, x: i32, y: i32) -> Result<(), String> {
+    let scope = shared.scope.lock().unwrap().clone();
+    match scope.as_str() {
+        "window" => match shared.shared_rect() {
+            Some(r) if r.contains(x, y) => Ok(()),
+            Some(_) => Err("scope=window: point is outside the shared window".into()),
+            None => Err("scope=window: the shared window is gone".into()),
+        },
+        "region" | "monitor" => match shared.fixed_scope_rect() {
+            Some(r) if r.contains(x, y) => Ok(()),
+            Some(_) => Err(format!("scope={}: point is outside the shared {}", scope, scope)),
+            None => Err(format!("scope={}: no {} selected", scope, scope)),
+        },
+        _ => Ok(()),
+    }
+}
+
+/// screenshot / screenshot_window の部分キャプチャ指定 {x, y, w, h} を、
+/// 基準矩形 (画面上の絶対座標) に対して解決する。{x, y} は基準矩形の
+/// 左上を原点とする相対座標。指定が全く無ければ基準矩形そのまま、
+/// 一部だけの指定は残りを基準矩形全体として補う (計算は lib の
+/// capture::clip_subrect)。基準矩形と重ならない・空になる指定はエラー
+pub fn sub_rect(args: &serde_json::Value, base: Rect) -> Result<Rect, String> {
+    let get = |k: &str| {
+        args.get(k)
+            .and_then(|v| v.as_i64())
+            .map(|v| v.clamp(i32::MIN as i64, i32::MAX as i64) as i32)
+    };
+    if ["x", "y", "w", "h"].iter().all(|k| args.get(k).is_none()) {
+        return Ok(base);
+    }
+    match capture::clip_subrect(
+        base.left,
+        base.top,
+        base.width(),
+        base.height(),
+        get("x"),
+        get("y"),
+        get("w"),
+        get("h"),
+    ) {
+        Some(r) => Ok(Rect {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        }),
+        None => Err(
+            "capture region {x, y, w, h} is empty or outside the capturable area".into(),
+        ),
+    }
+}
+
+/// ポインタ系ツール (click / mouse_move / scroll / mouse_down /
+/// mouse_up / drag) の対象窓指定 (hwnd / title_contains) を解決し、
+/// 窓内座標の原点 (その窓の現在の左上) を返す。指定が無ければ
+/// None で、座標は従来どおり画面の絶対座標として扱う。
+///
+/// 窓の探し方と scope 規則は screenshot_window / activate_window
+/// と同じ: 窓モードでは共有窓だけ、矩形/モニタモードでは共有
+/// 矩形と交差する窓だけが対象にでき、最小化された窓はエラーに
+/// する。原点は列挙時点の矩形ではなく実行時点の現在位置
+/// (window_rect で引き直す) から取るので、対象の窓が動いても
+/// 相対座標は古くならない
+pub fn pointer_origin(
+    shared: &Shared,
+    scope: &str,
+    args: &serde_json::Value,
+) -> Result<Option<(i32, i32)>, String> {
+    let hwnd_arg = args.get("hwnd").and_then(|v| v.as_i64());
+    let title_arg = args.get("title_contains").and_then(|v| v.as_str());
+    if hwnd_arg.is_none() && title_arg.is_none() {
+        return Ok(None);
+    }
+    let wins = win32::list_windows();
+    let target = if let Some(hwnd) = hwnd_arg {
+        wins.iter().find(|w| w.hwnd == hwnd)
+    } else {
+        wins.iter().find(|w| w.title.contains(title_arg.unwrap()))
+    };
+    let Some(target) = target else {
+        return Err("window not found".into());
+    };
+    if scope == "window" && Some(target.hwnd) != *shared.shared_hwnd.lock().unwrap() {
+        return Err("scope=window: only the shared window can be targeted".into());
+    }
+    if scope == "region" || scope == "monitor" {
+        let Some(region) = shared.fixed_scope_rect() else {
+            return Err(format!("scope={}: no {} selected", scope, scope));
+        };
+        // 最小化窓の現在の矩形は画面外ダミーなので、交差判定は
+        // 復元後の矩形で行う (activate_window と同じ)
+        let check_rect = if target.minimized {
+            win32::window_normal_rect(target.hwnd).unwrap_or(target.rect)
+        } else {
+            target.rect
+        };
+        if check_rect.intersect(&region).is_none() {
+            return Err(format!(
+                "scope={}: window is outside the shared {}: \"{}\"",
+                scope, scope, target.title
+            ));
+        }
+    }
+    if target.minimized {
+        return Err(format!(
+            "window is minimized: \"{}\" - restore it before operating",
+            target.title
+        ));
+    }
+    match win32::window_rect(target.hwnd) {
+        Some(r) => Ok(Some((r.left, r.top))),
+        None => Err(format!("window is gone: \"{}\"", target.title)),
+    }
+}
+
+/// mouse_up の例外経路 (共有ゲートより前) 専用の窓解決。scope
+/// 規則は適用せず、対象窓の現在位置だけを返す。窓指定が無い、
+/// または窓が見つからない・消えている場合は None
+pub fn pointer_origin_unchecked(args: &serde_json::Value) -> Option<(i32, i32)> {
+    let hwnd_arg = args.get("hwnd").and_then(|v| v.as_i64());
+    let title_arg = args.get("title_contains").and_then(|v| v.as_str());
+    if hwnd_arg.is_none() && title_arg.is_none() {
+        return None;
+    }
+    let wins = win32::list_windows();
+    let target = if let Some(hwnd) = hwnd_arg {
+        wins.iter().find(|w| w.hwnd == hwnd)
+    } else {
+        wins.iter().find(|w| w.title.contains(title_arg.unwrap()))
+    }?;
+    win32::window_rect(target.hwnd).map(|r| (r.left, r.top))
+}
+
+/// 原点があれば窓内座標として絶対座標へ直し、無ければ
+/// (絶対座標指定なら) そのまま返す
+pub fn resolve_point(origin: Option<(i32, i32)>, x: i32, y: i32) -> (i32, i32) {
+    match origin {
+        Some((ox, oy)) => pointer::to_absolute(ox, oy, x, y),
+        None => (x, y),
+    }
+}
+
+pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_json::Value {
+    let get_i = |key: &str| args.get(key).and_then(|v| v.as_i64()).map(|v| v as i32);
+    // mouse_up は例外扱い: ブリッジが mouse_down で押したままの
+    // ボタンは、共有が止まっていても・共有範囲の外でも必ず離せる。
+    // 離す操作は安全側であり、弾くとボタンが押されたまま残る
+    // 実害があるため、共有ゲートと scope チェックの前に処理する
+    // (v0.4.1)
+    if name == "mouse_up" {
+        let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
+        if shared.pressed_buttons.lock().unwrap().contains(button) {
+            let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
+                return err_logged(name, "x and y are required".into());
+            };
+            // 窓指定があれば窓内座標として解決する。ただし離す
+            // 操作は何があっても通すのがこの例外経路の役目なので、
+            // 窓が見つからない・消えているときは解決を諦め、渡
+            // された座標を絶対座標としてそのまま使う (解決の
+            // 失敗でボタンが離せなくなることは決してしない)
+            let (x, y) = match pointer_origin_unchecked(args) {
+                Some((ox, oy)) => pointer::to_absolute(ox, oy, x, y),
+                None => (x, y),
+            };
+            // 離せたときだけ押下記録を消す。失敗したら記録を残し、
+            // 次の mouse_up でもこの例外経路で再試行できるように
+            return match win32::mouse_up(x, y, button) {
+                Ok(()) => {
+                    shared.take_pressed(button);
+                    log_line(&format!("mouse_up: ({}, {}) {}", x, y, button));
+                    tool_text("released".into())
+                }
+                Err(e) => err_logged(name, e),
+            };
+        }
+    }
+    if !shared.sharing.load(std::sync::atomic::Ordering::SeqCst) {
+        return err_logged(name, "not sharing: start sharing from the TouchCursorMCP window first".into());
+    }
+    let scope = shared.scope.lock().unwrap().clone();
+    match name {
+        "screenshot" => {
+            let (target_rect, label) = if scope == "window" {
+                let hwnd = *shared.shared_hwnd.lock().unwrap();
+                let Some(h) = hwnd else {
+                    return err_logged(name, "scope=window: the shared window is gone".into());
+                };
+                if win32::is_iconic(h) {
+                    return err_logged(name, "scope=window: the shared window is minimized".into());
+                }
+                match shared.shared_rect() {
+                    Some(r) => (r, win32::window_title(h).unwrap_or_default()),
+                    None => return err_logged(name, "scope=window: the shared window is gone".into()),
+                }
+            } else if scope == "region" || scope == "monitor" {
+                // 矩形/モニタモード: 共有範囲は固定矩形そのもの
+                // (矩形はドラッグ選択、モニタは開始時点のモニタ矩形)
+                match shared.fixed_scope_rect() {
+                    Some(r) => (r, scope.clone()),
+                    None => {
+                        return err_logged(
+                            name,
+                            format!("scope={}: no {} selected", scope, scope),
+                        )
+                    }
+                }
+            } else {
+                let (sw, sh) = win32::screen_size();
+                (Rect { left: 0, top: 0, right: sw, bottom: sh }, "screen".to_string())
+            };
+            // 部分キャプチャ {x, y, w, h}: 原点はこのキャプチャ可能
+            // 範囲 (scope) の左上。範囲外は切り取られ、重ならなければ
+            // エラーになる
+            let target_rect = match sub_rect(args, target_rect) {
+                Ok(r) => r,
+                Err(e) => return err_logged(name, e),
+            };
+            match win32::capture_rect(target_rect) {
+                Ok((rgb, w, h)) => {
+                    let format = args.get("format").and_then(|v| v.as_str()).unwrap_or("jpeg");
+                    match encode_capture(rgb, w, h, get_i("max_width").or(Some(1280)), format) {
+                        Ok((bytes, mime, ow, oh)) => {
+                            log_line(&format!("screenshot: \"{}\" {}x{}", label, w, h));
+                            tool_image(
+                                bytes,
+                                &mime,
+                                serde_json::json!({
+                                    "left": target_rect.left, "top": target_rect.top,
+                                    "width": ow, "height": oh, "screen_width": w, "screen_height": h
+                                }),
+                            )
+                        }
+                        Err(e) => err_logged(name, e),
+                    }
+                }
+                Err(e) => err_logged(name, e),
+            }
+        }
+        "list_windows" => {
+            let mut wins = win32::list_windows();
+            if scope == "region" || scope == "monitor" {
+                // 矩形/モニタモードは「面積の委譲」: 共有矩形と交差する
+                // 窓だけを返す。矩形と無関係な窓の題名は渡さない
+                // (窓モードのプライバシー方針は維持)
+                match shared.fixed_scope_rect() {
+                    Some(region) => wins.retain(|w| w.rect.intersect(&region).is_some()),
+                    None => wins.clear(),
+                }
+            } else if scope == "window" {
+                // 窓モードでは共有窓だけを返す。他の窓の題名は持ち主の
+                // プライバシーなので、共有していない窓は操作側に渡さない
+                let hwnd = *shared.shared_hwnd.lock().unwrap();
+                wins.retain(|w| Some(w.hwnd) == hwnd);
+            }
+            log_line(&format!("list_windows: {} window(s)", wins.len()));
+            let wins_json: Vec<serde_json::Value> = wins
+                .iter()
+                .map(|w| {
+                    serde_json::json!({
+                        "hwnd": w.hwnd, "title": w.title,
+                        "left": w.rect.left, "top": w.rect.top,
+                        "right": w.rect.right, "bottom": w.rect.bottom,
+                        "minimized": w.minimized
+                    })
+                })
+                .collect();
+            tool_text(serde_json::json!({"windows": wins_json}).to_string())
+        }
+        "screenshot_window" => {
+            let wins = win32::list_windows();
+            let target = if let Some(hwnd) = args.get("hwnd").and_then(|v| v.as_i64()) {
+                wins.iter().find(|w| w.hwnd == hwnd)
+            } else if let Some(title) = args.get("title_contains").and_then(|v| v.as_str()) {
+                wins.iter().find(|w| w.title.contains(title))
+            } else {
+                None
+            };
+            let Some(target) = target else {
+                return err_logged(name, "window not found".into());
+            };
+            if scope == "window" && Some(target.hwnd) != *shared.shared_hwnd.lock().unwrap() {
+                return err_logged(name, "scope=window: only the shared window can be captured".into());
+            }
+            if win32::is_iconic(target.hwnd) {
+                return err_logged(
+                    name,
+                    format!("window is minimized: \"{}\" - restore it before capturing", target.title),
+                );
+            }
+            // 矩形/モニタモードでは、窓と共有矩形の交差部分だけを撮る
+            // (矩形の外は決して出さない)。まったく交差しなければ拒否
+            let rect = if scope == "region" || scope == "monitor" {
+                let region = shared.fixed_scope_rect();
+                let Some(region) = region else {
+                    return err_logged(
+                        name,
+                        format!("scope={}: no {} selected", scope, scope),
+                    );
+                };
+                match target.rect.intersect(&region) {
+                    Some(r) => r,
+                    None => {
+                        return err_logged(
+                            name,
+                            format!(
+                                "scope={}: window is outside the shared {}: \"{}\"",
+                                scope, scope, target.title
+                            ),
+                        )
+                    }
+                }
+            } else {
+                target.rect
+            };
+            // 部分キャプチャ {x, y, w, h}: 原点は対象ウィンドウの左上。
+            // まず窓基準で解決し、次にキャプチャ可能矩形 (scope との
+            // 交差) で切り取る。交差しなければエラー
+            let rect = match sub_rect(args, target.rect) {
+                Ok(r) => match r.intersect(&rect) {
+                    Some(r) => r,
+                    None => {
+                        return err_logged(
+                            name,
+                            "capture region {x, y, w, h} is outside the capturable area".into(),
+                        )
+                    }
+                },
+                Err(e) => return err_logged(name, e),
+            };
+            match win32::capture_rect(rect) {
+                Ok((rgb, w, h)) => {
+                    let format = args.get("format").and_then(|v| v.as_str()).unwrap_or("jpeg");
+                    match encode_capture(rgb, w, h, get_i("max_width"), format) {
+                        Ok((bytes, mime, ow, oh)) => {
+                            log_line(&format!("screenshot_window: \"{}\" {}x{}", target.title, w, h));
+                            tool_image(
+                                bytes,
+                                &mime,
+                                serde_json::json!({
+                                    "hwnd": target.hwnd, "title": target.title,
+                                    "left": rect.left, "top": rect.top,
+                                    "width": ow, "height": oh,
+                                    "window_width": w, "window_height": h
+                                }),
+                            )
+                        }
+                        Err(e) => err_logged(name, e),
+                    }
+                }
+                Err(e) => err_logged(name, e),
+            }
+        }
+        "click" => {
+            let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
+                return err_logged(name, "x and y are required".into());
+            };
+            let origin = match pointer_origin(shared, &scope, args) {
+                Ok(o) => o,
+                Err(e) => return err_logged(name, e),
+            };
+            let (x, y) = resolve_point(origin, x, y);
+            if let Err(e) = check_point_scope(shared, x, y) {
+                return err_logged(name, e);
+            }
+            let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
+            let double = args.get("double").and_then(|v| v.as_bool()).unwrap_or(false);
+            match win32::click(x, y, button, double) {
+                Ok(()) => {
+                    log_line(&format!("click: ({}, {}) {}{}", x, y, button, if double { " double" } else { "" }));
+                    tool_text("clicked".into())
+                }
+                Err(e) => err_logged(name, e),
+            }
+        }
+        "mouse_move" => {
+            let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
+                return err_logged(name, "x and y are required".into());
+            };
+            let origin = match pointer_origin(shared, &scope, args) {
+                Ok(o) => o,
+                Err(e) => return err_logged(name, e),
+            };
+            let (x, y) = resolve_point(origin, x, y);
+            // 押下中の移動は手動ドラッグの一部なので scope を免除
+            // する (窓モードで窓自身を掴んで現在矩形の外へ動かせる
+            // ように)。押していないときは従来どおりチェックする
+            if !shared.any_pressed() {
+                if let Err(e) = check_point_scope(shared, x, y) {
+                    return err_logged(name, e);
+                }
+            }
+            match win32::mouse_move(x, y) {
+                Ok(()) => {
+                    log_line(&format!("mouse_move: ({}, {})", x, y));
+                    tool_text("moved".into())
+                }
+                Err(e) => err_logged(name, e),
+            }
+        }
+        "scroll" => {
+            let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
+                return err_logged(name, "x and y are required".into());
+            };
+            let origin = match pointer_origin(shared, &scope, args) {
+                Ok(o) => o,
+                Err(e) => return err_logged(name, e),
+            };
+            let (x, y) = resolve_point(origin, x, y);
+            if let Err(e) = check_point_scope(shared, x, y) {
+                return err_logged(name, e);
+            }
+            let notches = get_i("notches").unwrap_or(-3);
+            match win32::scroll(x, y, notches) {
+                Ok(()) => {
+                    log_line(&format!("scroll: ({}, {}) notches={}", x, y, notches));
+                    tool_text("scrolled".into())
+                }
+                Err(e) => err_logged(name, e),
+            }
+        }
+        "mouse_down" => {
+            let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
+                return err_logged(name, "x and y are required".into());
+            };
+            let origin = match pointer_origin(shared, &scope, args) {
+                Ok(o) => o,
+                Err(e) => return err_logged(name, e),
+            };
+            let (x, y) = resolve_point(origin, x, y);
+            if let Err(e) = check_point_scope(shared, x, y) {
+                return err_logged(name, e);
+            }
+            let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
+            match win32::mouse_down(x, y, button) {
+                Ok(()) => {
+                    shared.mark_pressed(button);
+                    log_line(&format!("mouse_down: ({}, {}) {}", x, y, button));
+                    tool_text("pressed".into())
+                }
+                Err(e) => err_logged(name, e),
+            }
+        }
+        "mouse_up" => {
+            let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
+                return err_logged(name, "x and y are required".into());
+            };
+            let origin = match pointer_origin(shared, &scope, args) {
+                Ok(o) => o,
+                Err(e) => return err_logged(name, e),
+            };
+            let (x, y) = resolve_point(origin, x, y);
+            if let Err(e) = check_point_scope(shared, x, y) {
+                return err_logged(name, e);
+            }
+            let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
+            match win32::mouse_up(x, y, button) {
+                Ok(()) => {
+                    // 押下中のボタンは冒頭の例外経路で処理されるため通常は
+                    // ここに来ないが、記録が残っていたら掃除しておく
+                    shared.take_pressed(button);
+                    log_line(&format!("mouse_up: ({}, {}) {}", x, y, button));
+                    tool_text("released".into())
+                }
+                Err(e) => err_logged(name, e),
+            }
+        }
+        "drag" => {
+            let (Some(fx), Some(fy), Some(tx), Some(ty)) = (
+                get_i("from_x"),
+                get_i("from_y"),
+                get_i("to_x"),
+                get_i("to_y"),
+            ) else {
+                return err_logged(name, "from_x, from_y, to_x and to_y are required".into());
+            };
+            // 窓指定があれば、始点・終点とも同じ窓の窓内座標として
+            // 実行時点の現在位置から解決する
+            let origin = match pointer_origin(shared, &scope, args) {
+                Ok(o) => o,
+                Err(e) => return err_logged(name, e),
+            };
+            let (fx, fy) = resolve_point(origin, fx, fy);
+            let (tx, ty) = resolve_point(origin, tx, ty);
+            // 両端とも共有範囲の中だけを許可する
+            if let Err(e) = check_point_scope(shared, fx, fy) {
+                return err_logged(name, e);
+            }
+            if let Err(e) = check_point_scope(shared, tx, ty) {
+                return err_logged(name, e);
+            }
+            let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
+            match win32::drag(fx, fy, tx, ty, button) {
+                Ok(()) => {
+                    log_line(&format!("drag: ({}, {}) -> ({}, {}) {}", fx, fy, tx, ty, button));
+                    tool_text("dragged".into())
+                }
+                Err(e) => err_logged(name, e),
+            }
+        }
+        "activate_window" => {
+            let wins = win32::list_windows();
+            let target = if let Some(hwnd) = args.get("hwnd").and_then(|v| v.as_i64()) {
+                wins.iter().find(|w| w.hwnd == hwnd)
+            } else if let Some(title) = args.get("title_contains").and_then(|v| v.as_str()) {
+                wins.iter().find(|w| w.title.contains(title))
+            } else {
+                None
+            };
+            let Some(target) = target else {
+                return err_logged(name, "window not found".into());
+            };
+            // scope 規則は screenshot_window と同じ: 窓モードは共有窓
+            // のみ、矩形/モニタモードは共有矩形と交差する窓のみ
+            if scope == "window" && Some(target.hwnd) != *shared.shared_hwnd.lock().unwrap() {
+                return err_logged(name, "scope=window: only the shared window can be activated".into());
+            }
+            if scope == "region" || scope == "monitor" {
+                let Some(region) = shared.fixed_scope_rect() else {
+                    return err_logged(name, format!("scope={}: no {} selected", scope, scope));
+                };
+                // 最小化窓は復元後の矩形で判定する (今の矩形は画面外
+                // ダミーなので、そのままでは交差を測れない)
+                let check_rect = if target.minimized {
+                    win32::window_normal_rect(target.hwnd).unwrap_or(target.rect)
+                } else {
+                    target.rect
+                };
+                if check_rect.intersect(&region).is_none() {
+                    return err_logged(
+                        name,
+                        format!(
+                            "scope={}: window is outside the shared {}: \"{}\"",
+                            scope, scope, target.title
+                        ),
+                    );
+                }
+            }
+            if win32::activate_window(target.hwnd) {
+                log_line(&format!("activate_window: \"{}\"", target.title));
+                tool_text("activated".into())
+            } else {
+                err_logged(name, format!("window is gone: \"{}\"", target.title))
+            }
+        }
+        "type_text" => {
+            let Some(text) = args.get("text").and_then(|v| v.as_str()) else {
+                return err_logged(name, "text is required".into());
+            };
+            // secure: true なら内容をログに一切出さない (パスワード
+            // や認証コード用)。省略時は false
+            let secure = args
+                .get("secure")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            // 対象窓の IME 状態を先に読み、成功時のログに併記する
+            // (読み取りのみ。v0.4.2 の一時クローズの挙動は変えない)
+            let st = win32::ime_status();
+            let ime_label = ime::describe(st.open, st.conversion_mode);
+            // IME の一時クローズにまつわる注意はアクションログへ出す
+            match win32::type_text(text, &|msg| log_line(msg)) {
+                Ok(()) => {
+                    if secure {
+                        // 秘密は文字数だけを記録する (v0.11.5)
+                        log_line(&format!(
+                            "type_text: (secure, {} chars)",
+                            text.chars().count()
+                        ));
+                    } else {
+                        // 内容は先頭 100 文字まで＋全文字数の併記
+                        // (v0.11.5 で全文表示から変更。長い貼り付け
+                        // 1 件でログ欄が埋まるのを防ぐ)
+                        log_line(&format!(
+                            "type_text: \"{}\" (ime: {})",
+                            one_line(&logtext::type_text_log_display(text)),
+                            ime_label
+                        ));
+                    }
+                    tool_text("typed".into())
+                }
+                Err(e) => err_logged(name, e),
+            }
+        }
+        "ime_status" => {
+            // 読み取り専用: 対象窓の IME の状態 (開閉と変換モード)
+            // を返すだけで、状態は一切変更しない。読めない場合
+            // (IME 窓が無いコンソール窓など) はエラーにせず、
+            // mode: "unavailable" と note で状態として返す
+            let st = win32::ime_status();
+            let value = match st.conversion_mode {
+                Some(cm) => {
+                    let d = ime::decode_conversion_mode(cm);
+                    serde_json::json!({
+                        "open": st.open,
+                        "conversion_mode": cm,
+                        "native": d.native,
+                        "katakana": d.katakana,
+                        "fullshape": d.fullshape,
+                        "mode": d.mode_name(),
+                    })
+                }
+                None => serde_json::json!({
+                    "open": st.open,
+                    "mode": "unavailable",
+                    "note": st
+                        .note
+                        .clone()
+                        .unwrap_or_else(|| "IME state unavailable".into()),
+                }),
+            };
+            log_line(&format!(
+                "ime_status: {}",
+                ime::describe(st.open, st.conversion_mode)
+            ));
+            tool_text(value.to_string())
+        }
+        "key" => {
+            let Some(keys) = args.get("keys").and_then(|v| v.as_str()) else {
+                return err_logged(name, "keys is required".into());
+            };
+            match win32::key_combo(keys) {
+                Ok(()) => {
+                    log_line(&format!("key: {}", keys));
+                    tool_text("key sent".into())
+                }
+                Err(e) => err_logged(name, e),
+            }
+        }
+        "ui_list" => {
+            // UIA で見える窓の一覧 (読み取り専用)。対象集合は
+            // scope で決まる: 窓モードは共有窓だけ (他の窓の題名を
+            // 渡さない方針は list_windows と同じ)、モニタモードは
+            // 共有モニタ上の窓だけ (中心で判定)、画面モードは全部。
+            // region は門番で拒否される。取得本体はピッカーの
+            // 手動取得と共用の uia_acquire_list
+            let rows = match uia_acquire_list(shared, &scope) {
+                Ok(rows) => rows,
+                Err(e) => return err_logged(name, e),
+            };
+            let answered = rows.iter().filter(|r| r.responded).count();
+            log_line(&format!(
+                "ui_list: {} window(s), {} answered UI Automation",
+                rows.len(),
+                answered
+            ));
+            // ピッカー「UIA」タブの表にも同じ内容を出す
+            publish_uia_snapshot(
+                shared,
+                UiaSnapshot {
+                    kind: uia::AcquireKind::WindowList,
+                    source: uia::AcquireSource::Remote,
+                    title: String::new(),
+                    time: win32::local_time_hms(),
+                    list_rows: rows.clone(),
+                    element_rows: Vec::new(),
+                    truncated: false,
+                },
+            );
+            let wins_json: Vec<serde_json::Value> = rows
+                .iter()
+                .map(|r| {
+                    serde_json::json!({
+                        "hwnd": r.hwnd, "title": r.title,
+                        "process_id": win32::window_process_id(r.hwnd),
+                        "left": r.rect.left, "top": r.rect.top,
+                        "right": r.rect.right, "bottom": r.rect.bottom,
+                        "minimized": r.minimized,
+                        "uia": r.responded, "element_count": r.element_count
+                    })
+                })
+                .collect();
+            tool_text(serde_json::json!({"windows": wins_json}).to_string())
+        }
+        "ui_detail" => {
+            // 1 窓の要素ツリー (読み取り専用)。要素は「地図」で、
+            // 実際の操作は矩形を使った通常の入力ツールで行う
+            // (ピクセル経路の scope・遮蔽の意味論を保つため)。
+            // 取得本体はピッカーの手動取得と共用の uia_acquire_detail
+            let filter = uia::DetailFilter {
+                name_contains: args
+                    .get("name_contains")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
+                control_type: args
+                    .get("control_type")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
+            };
+            let caps = uia::WalkCaps::from_args(
+                get_i("max_depth").map(|v| v as i64),
+                get_i("max_items").map(|v| v as i64),
+            );
+            let data = match uia_acquire_detail(shared, &scope, args, &filter, caps) {
+                Ok(d) => d,
+                Err(e) => return err_logged(name, e),
+            };
+            log_line(&format!(
+                "ui_detail: \"{}\" {} element(s){}",
+                data.target.title,
+                data.rows.len(),
+                if data.truncated { " (truncated)" } else { "" }
+            ));
+            // ピッカー「UIA」タブの表にも同じ内容を出す
+            publish_uia_snapshot(
+                shared,
+                UiaSnapshot {
+                    kind: uia::AcquireKind::ElementTree,
+                    source: uia::AcquireSource::Remote,
+                    title: data.target.title.clone(),
+                    time: win32::local_time_hms(),
+                    list_rows: Vec::new(),
+                    element_rows: data.rows.clone(),
+                    truncated: data.truncated,
+                },
+            );
+            let elems: Vec<serde_json::Value> = data
+                .rows
+                .iter()
+                .map(|r| {
+                    serde_json::json!({
+                        "name": r.name, "control_type": r.control_type,
+                        "left": r.rect.left, "top": r.rect.top,
+                        "right": r.rect.right, "bottom": r.rect.bottom,
+                        "is_enabled": r.is_enabled, "is_offscreen": r.is_offscreen,
+                        "depth": r.depth
+                    })
+                })
+                .collect();
+            tool_text(
+                serde_json::json!({
+                    "hwnd": data.target.hwnd, "title": data.target.title,
+                    "elements": elems, "truncated": data.truncated, "notes": data.notes
+                })
+                .to_string(),
+            )
+        }
+        "ui_invoke" => {
+            // UIA パターンで要素を直接操作する。ピクセル経路を
+            // 通らないので、他の窓に隠れた要素や画面外の要素にも
+            // 届く。それがこのツールの性質であり、だからこそ
+            // 読み取り (uia_enabled) とは別の有効化
+            // (uia_invoke_enabled) が両方要る
+            if let Err(e) = uia_gate(shared, &scope) {
+                return err_logged(name, e);
+            }
+            if !*shared.uia_invoke_enabled.lock().unwrap() {
+                return err_logged(
+                    name,
+                    "UIA operation is disabled: enable \"読取を有効にする\" and \"操作を有効にする\" in the TouchCursorMCP window first".into(),
+                );
+            }
+            let Some(action_str) = args.get("action").and_then(|v| v.as_str()) else {
+                return err_logged(name, "action is required".into());
+            };
+            let Some(action) = uia::InvokeAction::parse(action_str) else {
+                return err_logged(
+                    name,
+                    format!(
+                        "unknown action: {} (expected invoke / toggle / expand / collapse / select / set_value)",
+                        action_str
+                    ),
+                );
+            };
+            let Some(elem_name) = args.get("name").and_then(|v| v.as_str()) else {
+                return err_logged(name, "name is required".into());
+            };
+            let value = args.get("value").and_then(|v| v.as_str());
+            if action.needs_value() && value.is_none() {
+                return err_logged(name, "value is required for set_value".into());
+            }
+            let target = match uia_target_window(shared, &scope, args) {
+                Ok(w) => w,
+                Err(e) => return err_logged(name, e),
+            };
+            let query = uia::TargetQuery {
+                name: elem_name.to_string(),
+                contains: args
+                    .get("name_contains")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                control_type: args
+                    .get("control_type")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
+            };
+            match uia_client::invoke_on_element(
+                target.hwnd,
+                &query,
+                action,
+                value,
+                std::time::Duration::from_secs(6),
+            ) {
+                Ok(out) => {
+                    // 入力系ツールと同様、監査ログに 1 行残す
+                    log_line(&format!(
+                        "ui_invoke: \"{}\" element \"{}\" ({}) action={}",
+                        target.title,
+                        out.element_name,
+                        out.control_type,
+                        action.as_str()
+                    ));
+                    tool_text(
+                        serde_json::json!({
+                            "hwnd": target.hwnd, "title": target.title,
+                            "element": out.element_name,
+                            "control_type": out.control_type,
+                            "action": action.as_str(), "detail": "done"
+                        })
+                        .to_string(),
+                    )
+                }
+                Err(e) => err_logged(name, e),
+            }
+        }
+        "batch" => {
+            // 入力系ツールだけを 1 回の呼び出しで順に実行する。
+            // 各 op の実行はこの call_tool 自身を再帰で通すので、共有
+            // ゲート・scope チェック・アクションログは単体呼び出しと
+            // 完全に同じ経路になる。認証はこの batch 呼び出し自体が
+            // 署名検証を通して届いている (op ごとの署名はない)
+            let Some(ops) = args.get("ops").and_then(|v| v.as_array()) else {
+                return err_logged(name, "ops is required (an array of {tool, args})".into());
+            };
+            let mut results: Vec<serde_json::Value> = Vec::new();
+            let mut stopped_at: Option<usize> = None;
+            for (i, op) in ops.iter().enumerate() {
+                let op_name = op.get("tool").and_then(|v| v.as_str()).unwrap_or("");
+                if stopped_at.is_some() {
+                    // 停止後の op は実行せず skipped として返す
+                    results.push(serde_json::json!({
+                        "index": i, "tool": op_name, "status": "skipped",
+                    }));
+                    continue;
+                }
+                // op の形と対象ツールは先に判定する。対象外のツールは
+                // その op のエラーとして扱い、そこで停止する
+                let failure: Option<String> = if op_name.is_empty() {
+                    Some("op must be an object with a \"tool\" name".into())
+                } else if !batch::is_batchable(op_name) {
+                    Some(format!("tool is not allowed in batch: {}", op_name))
+                } else {
+                    None
+                };
+                let (status, detail) = match failure {
+                    Some(msg) => {
+                        stopped_at = Some(i);
+                        ("error", msg)
+                    }
+                    None => {
+                        let op_args = op.get("args").cloned().unwrap_or(serde_json::json!({}));
+                        let r = call_tool(shared, op_name, &op_args);
+                        let text = r
+                            .get("content")
+                            .and_then(|c| c.get(0))
+                            .and_then(|c| c.get("text"))
+                            .and_then(|t| t.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        if r.get("isError").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            stopped_at = Some(i);
+                            ("error", text)
+                        } else {
+                            ("ok", text)
+                        }
+                    }
+                };
+                results.push(serde_json::json!({
+                    "index": i, "tool": op_name, "status": status, "detail": detail,
+                }));
+            }
+            let ok_count = results
+                .iter()
+                .filter(|r| r.get("status").and_then(|v| v.as_str()) == Some("ok"))
+                .count();
+            let payload = serde_json::json!({
+                "results": results,
+                "completed": ok_count,
+                "stopped_at": stopped_at,
+            });
+            match stopped_at {
+                None => {
+                    log_line(&format!("batch: {} ops, all ok", ops.len()));
+                    tool_text(payload.to_string())
+                }
+                Some(i) => {
+                    log_line(&format!(
+                        "batch: stopped at op {} ({} of {} ok)",
+                        i,
+                        ok_count,
+                        ops.len()
+                    ));
+                    // 全体の成否も isError で返す (明細は payload の JSON)
+                    tool_error(payload.to_string())
+                }
+            }
+        }
+        _ => err_logged(name, format!("unknown tool: {}", name)),
+    }
+}
+
+pub fn tools_list() -> serde_json::Value {
+    let s = |props: serde_json::Value, req: serde_json::Value| {
+        serde_json::json!({"type": "object", "properties": props, "required": req})
+    };
+    serde_json::json!({
+        "tools": [
+            {"name": "screenshot", "description": "Capture the whole screen (scaled). Returns an image. Optional {x, y, w, h} captures only that sub-rectangle, relative to the top-left of the captured area (the sharing scope), clipped to it; the metadata reports the absolute left/top and size actually captured.",
+             "inputSchema": s(serde_json::json!({"max_width": {"type": "integer"}, "format": {"type": "string", "enum": ["jpeg", "png"]}, "x": {"type": "integer"}, "y": {"type": "integer"}, "w": {"type": "integer"}, "h": {"type": "integer"}}), serde_json::json!([]))},
+            {"name": "list_windows", "description": "List visible top-level windows with titles and rectangles.",
+             "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},
+            {"name": "screenshot_window", "description": "Capture one window by hwnd or title_contains. Returns an image. Optional {x, y, w, h} captures only that sub-rectangle, relative to the window's top-left, clipped to the capturable area; the metadata reports the absolute left/top and size actually captured.",
+             "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "max_width": {"type": "integer"}, "format": {"type": "string", "enum": ["jpeg", "png"]}, "x": {"type": "integer"}, "y": {"type": "integer"}, "w": {"type": "integer"}, "h": {"type": "integer"}}), serde_json::json!([]))},
+            {"name": "click", "description": "Click at screen coordinates. Optional hwnd or title_contains targets a window instead: x/y are then relative to that window's top-left, resolved from the window's current position at execution time, so a moved window does not make coordinates stale. Scope rules for the target window match screenshot_window.",
+             "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}, "double": {"type": "boolean"}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["x", "y"]))},
+            {"name": "mouse_move", "description": "Move the cursor to screen coordinates. Optional hwnd or title_contains targets a window: x/y are then relative to that window's top-left, resolved at execution time.",
+             "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["x", "y"]))},
+            {"name": "mouse_down", "description": "Press and hold a mouse button at screen coordinates (release with mouse_up). Optional hwnd or title_contains targets a window: x/y are then relative to that window's top-left, resolved at execution time.",
+             "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["x", "y"]))},
+            {"name": "mouse_up", "description": "Release a mouse button held down by mouse_down, at screen coordinates. A button held by mouse_down can always be released, even outside the sharing scope or after sharing stops. Optional hwnd or title_contains targets a window: x/y are then relative to that window's top-left, resolved at execution time; if that window can no longer be found, the coordinates are used as absolute screen coordinates so the release is never blocked.",
+             "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["x", "y"]))},
+            {"name": "drag", "description": "Drag from one point to another (press, move in steps, release). For moving windows, selecting text, drag & drop. Optional hwnd or title_contains targets a window: both endpoints are then relative to that window's top-left, resolved at execution time.",
+             "inputSchema": s(serde_json::json!({"from_x": {"type": "integer"}, "from_y": {"type": "integer"}, "to_x": {"type": "integer"}, "to_y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["from_x", "from_y", "to_x", "to_y"]))},
+            {"name": "activate_window", "description": "Bring a window to the front by hwnd or title_contains (restores it first if minimized). Subject to the sharing scope.",
+             "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!([]))},
+            {"name": "scroll", "description": "Scroll the wheel at screen coordinates (notches, negative = down). Optional hwnd or title_contains targets a window: x/y are then relative to that window's top-left, resolved at execution time.",
+             "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "notches": {"type": "integer"}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["x", "y"]))},
+            {"name": "type_text", "description": "Type a Unicode string. While typing, the target window's IME is closed (and restored afterwards), so the text lands exactly as given instead of being caught by IME conversion. The action log normally records the typed text (first 100 characters plus the total length); pass \"secure\": true for secrets such as passwords or one-time codes - the log then records only \"(secure, N chars)\" and never the content.",
+             "inputSchema": s(serde_json::json!({"text": {"type": "string"}, "secure": {"type": "boolean"}}), serde_json::json!(["text"]))},
+            {"name": "key", "description": "Press a key or combo like \"ctrl+l\", \"enter\", \"alt+tab\".",
+             "inputSchema": s(serde_json::json!({"keys": {"type": "string"}}), serde_json::json!(["keys"]))},
+            {"name": "ime_status", "description": "Read the foreground window's IME state: open/closed and the conversion mode (hiragana / katakana / alphanumeric), decoded from the raw IME_CMODE flags. Read-only; never changes the IME state. Returns mode \"unavailable\" with a note when the state cannot be read (e.g. the foreground window has no IME window).",
+             "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},
+            {"name": "ui_list", "description": "List the windows UI Automation can see within the sharing scope (hwnd, title, process id, bounding rect, whether UIA answered, rough element count). Read-only. Requires the owner to have enabled UI Automation in the bridge window; not available in region scope.",
+             "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},
+            {"name": "ui_detail", "description": "Read the UI Automation element tree of one window (hwnd or title_contains; in window scope the shared window is the default and the only target). Returns compact rows (name, control type, absolute bounding rect, is_enabled, is_offscreen, depth), optionally filtered by name_contains / control_type, capped by max_depth / max_items and a time budget; \"truncated\": true means the walk was cut. Read-only: elements are a map - act on the returned rects with the normal input tools. Requires UI Automation enabled by the owner; not available in region scope.",
+             "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name_contains": {"type": "string"}, "control_type": {"type": "string"}, "max_depth": {"type": "integer"}, "max_items": {"type": "integer"}}), serde_json::json!([]))},
+            {"name": "ui_invoke", "description": "Act on ONE UI Automation element via its pattern - NOT via pixel input. The element is re-resolved at execution time within one window (hwnd or title_contains; in window scope the shared window is the default and the only target), matched by name (exact match unless name_contains is true) plus optional control_type; the call fails if zero or several elements match. Actions: invoke (Invoke pattern), toggle (Toggle), expand / collapse (ExpandCollapse), select (SelectionItem), set_value (Value; requires \"value\"). This bypasses the pixel path entirely: it can act on covered or off-screen elements. Requires BOTH UI Automation and UIA operation to be enabled by the owner in the bridge window; not available in region scope.",
+             "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name": {"type": "string"}, "name_contains": {"type": "boolean"}, "control_type": {"type": "string"}, "action": {"type": "string", "enum": ["invoke", "toggle", "expand", "collapse", "select", "set_value"]}, "value": {"type": "string"}}), serde_json::json!(["name", "action"]))},
+            {"name": "batch", "description": "Run several input tools in order as one call: {\"ops\": [{\"tool\": \"click\", \"args\": {...}}, ...]}. Only input tools are allowed (click, mouse_move, scroll, drag, mouse_down, mouse_up, key, type_text, activate_window). Each op goes through the normal dispatch (sharing gate, scope checks, action log). Stops at the first error; the result lists every op as ok / error / skipped.",
+             "inputSchema": s(serde_json::json!({"ops": {"type": "array", "items": {"type": "object", "properties": {"tool": {"type": "string"}, "args": {"type": "object"}}, "required": ["tool"]}}}), serde_json::json!(["ops"]))}
+        ]
+    })
+}

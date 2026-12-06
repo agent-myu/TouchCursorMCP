@@ -1,0 +1,229 @@
+//! サーバ・ピッカー間で共有する状態 (Shared) と、アクションログの配管。
+
+use std::sync::Mutex;
+
+use touchcursor_mcp::logtext;
+use touchcursor_mcp::scope;
+use touchcursor_mcp::uia;
+
+use crate::tools::tool_error;
+use crate::win32::{self, Rect};
+
+
+/// ペアリング (初回の鍵登録) の状態
+#[derive(Clone, Copy, PartialEq)]
+pub enum PairStatus {
+    Pending,
+    Approved,
+    Denied,
+    Expired,
+}
+
+pub struct Pairing {
+    pub id: String,
+    /// 接続を求めているクライアントの表示名
+    pub name: String,
+    /// 接続元 IP アドレス (ダイアログに表示する)
+    pub peer: String,
+    /// 正規化済みのクライアント公開鍵
+    pub key: ed25519_dalek::VerifyingKey,
+    /// 両側で見比べる 6 桁コード
+    pub code: String,
+    #[allow(dead_code)]
+    pub server_nonce: [u8; 16],
+    pub expires_at: std::time::Instant,
+    pub status: PairStatus,
+    pub finished_at: Option<std::time::Instant>,
+}
+
+pub struct Shared {
+    pub bind: String,
+    pub port: u16,
+    /// 登録済みの公開鍵 (ペアリング承認で増える)
+    pub keys: Mutex<Vec<ed25519_dalek::VerifyingKey>>,
+    /// 共有中かどうか (ピッカー窓の開始/停止で切り替える)
+    pub sharing: std::sync::atomic::AtomicBool,
+    /// 共有範囲 ("screen" | "window" | "region" | "monitor")。
+    /// ピッカー窓で持ち主が選ぶ
+    pub scope: Mutex<String>,
+    /// scope=window のときに共有する窓
+    pub shared_hwnd: Mutex<Option<i64>>,
+    /// scope=region のときに共有する固定矩形 (ピッカーで持ち主が選ぶ。
+    /// 窓には追随しない)
+    pub shared_region: Mutex<Option<Rect>>,
+    /// scope=monitor のときに共有するモニタの固定矩形 (共有開始時点の
+    /// もの。開始後にディスプレイ構成が変わっても追随しない)
+    pub shared_monitor: Mutex<Option<Rect>>,
+    /// scope=monitor のモニタ番号 (1 始まり。ログ表示用)
+    pub shared_monitor_index: Mutex<usize>,
+    /// ピッカー窓のリストと hwnd の対応表
+    pub picker_windows: Mutex<Vec<i64>>,
+    /// ピッカー窓のモニタリストと (番号, 矩形) の対応表
+    pub picker_monitors: Mutex<Vec<(usize, Rect)>>,
+    /// 進行中/直近のペアリング (1 件だけ)
+    pub pairing: Mutex<Option<Pairing>>,
+    /// 窓から「ペアリングを受け付ける」を押したときの受付期限
+    pub pairing_armed_until: Mutex<Option<std::time::Instant>>,
+    /// ペアリングの拒否・期限切れ後のクールダウン期限。この間は
+    /// pair_request を受け付けない (ダイアログ連打・なりすまし対策)
+    pub pairing_cooldown_until: Mutex<Option<std::time::Instant>>,
+    /// 検証済み署名の記録 (key_id + 署名値, 受付時刻)。同一署名の
+    /// 再送 (リプレイ) を拒否するための短期キャッシュ
+    pub seen_signatures: Mutex<Vec<(String, std::time::Instant)>>,
+    /// mouse_down ツールで押したままになっているボタン名の集合。
+    /// mouse_up と押下中の mouse_move を scope から免除するために
+    /// 保持する (v0.4.1: 窓モードで窓自身を掴むと move/up が範囲外に
+    /// なり、up まで弾かれてボタンが押されたまま残った実機不具合)
+    pub pressed_buttons: Mutex<std::collections::HashSet<String>>,
+    /// 枠（共有中の実線枠と未共有時のドット線プレビュー枠で共通）
+    /// の色 (COLORREF)。ピッカーで持ち主が変え、ini に保存される
+    pub frame_color: Mutex<u32>,
+    /// 枠の太さ (物理ピクセル、1〜10)
+    pub frame_width: Mutex<i32>,
+    /// 前回共有した範囲 (ini から読み、共有開始のたびに更新して
+    /// ini へ書き戻す)。ピッカーの初期選択と自動開始の対象
+    pub last_scope: Mutex<Option<scope::SavedScope>>,
+    /// 起動時に前回の範囲で共有を自動開始するか (ピッカーの
+    /// チェックボックスで持ち主が切り替え、ini に保存される)。
+    /// 既定オフで、オフの間は従来どおり自動では再開しない
+    pub auto_start_scope: Mutex<bool>,
+    /// UI Automation の読み取り (ui_list / ui_detail) が有効か
+    /// (ピッカーのチェックボックスで持ち主が切り替え、ini に
+    /// 保存される)。既定オフで、オフの間は UIA 系ツールは
+    /// すべて拒否される。変更はその場で門番に反映される
+    pub uia_enabled: Mutex<bool>,
+    /// UI Automation の操作 (ui_invoke) が有効か。読み取りとは
+    /// 別のチェックボックス (ini の uia_invoke_enabled、既定
+    /// オフ) で、uia_enabled もオンのときだけ効く。ui_invoke は
+    /// ピクセル経路を通らず要素を直接叩くため、門番を分けてある
+    pub uia_invoke_enabled: Mutex<bool>,
+    /// コンソール窓 (アクションログの表示先) を表示するか
+    /// (ピッカーのチェックボックスで持ち主が切り替え、ini に
+    /// 保存される)。既定オン。オフでもログ出力自体は止まらず、
+    /// 窓を隠すだけ (起動時は main が読み込んで最初から適用する)
+    pub show_console: Mutex<bool>,
+    /// ピッカー「UIA」タブの表示状態: 最後に成功した UIA 取得の
+    /// スナップショットと、手動取得の失敗理由。RPC (ui_list /
+    /// ui_detail) とピッカーの手動取得の両方がここへ公開し、
+    /// GUI はタイマで seq の変化を見て表へ反映する。メモリ上
+    /// だけの状態で、ini にもアクションログにも残さない
+    pub uia_view: Mutex<UiaViewState>,
+}
+
+/// UIA 取得 1 回分のスナップショット。ピッカー「UIA」タブの
+/// 表がそのまま表示する内容で、行データは RPC が返すものと
+/// 同じ (窓一覧は uia::ListRow、要素ツリーは uia::ElementRow)
+#[derive(Clone)]
+pub struct UiaSnapshot {
+    pub kind: uia::AcquireKind,
+    pub source: uia::AcquireSource,
+    /// 要素ツリーのときの対象窓タイトル (窓一覧では空)
+    pub title: String,
+    /// 取得時刻 (ローカル時刻 "HH:MM:SS")
+    pub time: String,
+    /// 窓一覧の行 (kind == WindowList のときだけ中身がある)
+    pub list_rows: Vec<uia::ListRow>,
+    /// 要素ツリーの行 (kind == ElementTree のときだけ中身がある)
+    pub element_rows: Vec<uia::ElementRow>,
+    pub truncated: bool,
+}
+
+/// ピッカー「UIA」タブの表示状態一式
+pub struct UiaViewState {
+    /// 表示内容が変わるたびに増える通し番号。GUI のタイマが
+    /// 反映済みの番号と比較し、変わっていたら表を作り直す
+    pub seq: u64,
+    /// 最後に成功した取得 (無ければ None)
+    pub snapshot: Option<UiaSnapshot>,
+    /// 直近の手動取得の失敗理由 (ラベル表示用)。成功したら消える
+    pub fetch_error: Option<String>,
+}
+
+impl Shared {
+    pub fn shared_rect(&self) -> Option<Rect> {
+        let hwnd = *self.shared_hwnd.lock().unwrap();
+        hwnd.and_then(win32::window_rect)
+    }
+
+    /// 固定矩形で表せる scope (region / monitor) の共有矩形。
+    /// それ以外の scope では None
+    pub fn fixed_scope_rect(&self) -> Option<Rect> {
+        match self.scope.lock().unwrap().as_str() {
+            "region" => *self.shared_region.lock().unwrap(),
+            "monitor" => *self.shared_monitor.lock().unwrap(),
+            _ => None,
+        }
+    }
+
+    /// mouse_down でボタンを押下状態として記録する
+    pub fn mark_pressed(&self, button: &str) {
+        self.pressed_buttons.lock().unwrap().insert(button.to_string());
+    }
+
+    /// ボタンが押下状態なら記録を外して true を返す
+    pub fn take_pressed(&self, button: &str) -> bool {
+        self.pressed_buttons.lock().unwrap().remove(button)
+    }
+
+    /// いずれかのボタンが押下中のままかどうか
+    pub fn any_pressed(&self) -> bool {
+        !self.pressed_buttons.lock().unwrap().is_empty()
+    }
+}
+
+// ---------- アクションログ (コンソール + 「ログ」タブ) ----------
+
+/// ピッカーの「ログ」タブの編集コントロールの HWND。gui が
+/// コントロール作成時に登録する。0 の間 (ピッカー作成前) は
+/// タブへの出力先が無いので、その分の行は stdout だけに出る
+pub static LOG_EDIT_HWND: Mutex<isize> = Mutex::new(0);
+
+/// gui が「ログ」タブの編集コントロールを作ったときに登録する
+pub fn register_log_edit(hwnd: isize) {
+    *LOG_EDIT_HWND.lock().unwrap() = hwnd;
+}
+
+/// 時刻 (ローカル) つきで 1 行出す。持ち主が自分の PC で
+/// 「何をされたか」を後から追えるようにするための監査ログ
+/// (v0.2.1)。行き先は 2 つ (tee): コンソール (stdout) と、
+/// ピッカーの「ログ」タブ。HTTP の命令口は stdout ではない
+/// ので println で問題ない。タブ側はコントロールが作られて
+/// から受け取り始める。起動バナーと listening 行はタブにも
+/// 出すため、表示をコントロール登録後に寄せてある (gui の
+/// 作成部と run_server を参照)。それ以外の作成前の行は
+/// コンソールだけに出る
+pub fn log_line(msg: &str) {
+    let line = format!("[{}] {}", win32::local_time_hms(), msg);
+    println!("{}", line);
+    let edit = *LOG_EDIT_HWND.lock().unwrap();
+    if edit != 0 {
+        win32::append_edit_text(edit, &format!("{}\r\n", line));
+        trim_log_edit(edit);
+    }
+}
+
+/// ログタブのテキストが上限を超えたら、古い方を行境界で
+/// 切り落とす (際限なく大きくならないための衛生管理)。
+/// 文字数 (UTF-16 単位) で安く当たりを付けてから全文を取り、
+/// 実際の切り落とし判定は lib の logtext がバイト数で行う
+pub fn trim_log_edit(edit: isize) {
+    if (win32::edit_text_len(edit) as usize).saturating_mul(2) <= logtext::MAX_LOG_TEXT_BYTES {
+        return;
+    }
+    let text = win32::edit_text(edit);
+    let kept = logtext::trim_oldest(&text, logtext::MAX_LOG_TEXT_BYTES, logtext::TRIM_DROP_BYTES);
+    if kept.len() != text.len() {
+        win32::set_edit_text(edit, kept);
+    }
+}
+
+/// ログに残してからツールエラーを返す (call_tool の失敗経路用)
+pub fn err_logged(tool: &str, msg: String) -> serde_json::Value {
+    log_line(&format!("{} -> error: {}", tool, msg));
+    tool_error(msg)
+}
+
+/// ログを 1 行に収めるため改行をエスケープする (type_text 用)
+pub fn one_line(s: &str) -> String {
+    s.replace('\r', "\\r").replace('\n', "\\n")
+}

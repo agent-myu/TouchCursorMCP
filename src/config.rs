@@ -1,0 +1,305 @@
+//! 設定 (ini) の読み込みと書き戻し。
+
+use base64::{engine::general_purpose::STANDARD, Engine};
+use touchcursor_mcp::auth;
+use touchcursor_mcp::frame;
+use touchcursor_mcp::scope;
+use touchcursor_mcp::uia;
+
+
+// ---------- 設定 ----------
+
+pub struct Config {
+    pub bind: String,
+    pub port: u16,
+    pub keys: Vec<ed25519_dalek::VerifyingKey>,
+    /// 枠（共有中の実線枠／プレビュー枠）の色 (COLORREF)
+    pub frame_color: u32,
+    /// 枠の太さ (物理ピクセル)
+    pub frame_width: i32,
+    /// 前回共有した範囲 (ピッカーの初期選択と自動開始の対象)
+    pub last_scope: Option<scope::SavedScope>,
+    /// 起動時に前回の範囲で共有を自動開始するか (既定オフ)
+    pub auto_start_scope: bool,
+    /// UI Automation の読み取り (ui_list / ui_detail) を有効にするか
+    /// (既定オフ。ピッカーのチェックボックスで持ち主が切り替える)
+    pub uia_enabled: bool,
+    /// UI Automation の操作 (ui_invoke) も有効にするか (既定オフ。
+    /// 読み取りとは別のチェックボックスで、uia_enabled がオンの
+    /// ときだけ効く)
+    pub uia_invoke_enabled: bool,
+    /// コンソール窓 (アクションログの表示先) を表示するか
+    /// (既定オン。ピッカーのチェックボックスで持ち主が切り替え、
+    /// オフでも窓を隠すだけでログ出力自体は止まらない)
+    pub show_console: bool,
+}
+
+pub fn exe_dir() -> std::path::PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
+pub const DEFAULT_INI: &str = "\
+# TouchCursorMCP settings - this file is managed by TouchCursorMCP itself.
+# You normally never need to edit it: authorized_keys is written for you
+# when you approve a pairing in the TouchCursorMCP window.
+# bind: 0.0.0.0 (all interfaces). Set to 127.0.0.1 for local only, or to
+# this machine's Tailscale address to restrict listening to the tailnet.
+bind=0.0.0.0
+port=8377
+# authorized_keys: comma-separated Ed25519 public keys (base64, 32 bytes each)
+authorized_keys=
+# frame_color (RRGGBB hex) and frame_width (1-10 px) set the colour
+# and thickness of the sharing frame and the preview frame. Both are
+# editable from the sharing window.
+frame_color=FF0000
+frame_width=4
+# last_scope* records the scope most recently shared, written by the
+# bridge itself. The picker opens with it pre-selected.
+# auto_start_scope=1 additionally begins sharing with it at launch;
+# the default 0 never auto-starts (sharing always begins from the
+# picker button).
+last_scope=
+last_scope_window_title=
+last_scope_rect=
+last_scope_monitor_index=
+auto_start_scope=0
+# uia_enabled=1 lets operators read UI Automation element trees
+# (ui_list / ui_detail). The trees include elements that are not
+# visible on screen (covered or scrolled out). Default 0; toggled
+# from the sharing window, never by editing this file.
+uia_enabled=0
+# uia_invoke_enabled=1 additionally lets operators ACT on elements
+# via UI Automation patterns (ui_invoke), bypassing the pixel
+# input path entirely - covered and off-screen elements can be
+# actuated. Only takes effect while uia_enabled is also on.
+# Default 0; toggled from the sharing window.
+uia_invoke_enabled=0
+# show_console=0 hides the console window, applied at
+# startup. Toggled from the sharing window's Log tab. The
+# console is only hidden, never detached: logging keeps
+# flowing and its history is intact when the window is
+# shown again. Default 1 (shown).
+show_console=1
+";
+
+pub fn load_config() -> Config {
+    let path = exe_dir().join("TouchCursorMCP.ini");
+    if !path.exists() {
+        let _ = std::fs::write(&path, DEFAULT_INI);
+        println!("[TouchCursorMCP] wrote default ini: {}", path.display());
+    }
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut cfg = Config {
+        bind: "0.0.0.0".into(),
+        port: 8377,
+        keys: Vec::new(),
+        frame_color: frame::DEFAULT_FRAME_COLOR,
+        frame_width: frame::DEFAULT_FRAME_WIDTH,
+        last_scope: None,
+        auto_start_scope: false,
+        uia_enabled: false,
+        uia_invoke_enabled: false,
+        show_console: true,
+    };
+    // 前回範囲は複数行に分かれているので、生の値を集めてから
+    // 最後に組み立てる (組み立て規則は lib の scope が担う)
+    let mut last_kind: Option<String> = None;
+    let mut last_title: Option<String> = None;
+    let mut last_rect: Option<String> = None;
+    let mut last_monitor: Option<String> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        match k.trim() {
+            "bind" => cfg.bind = v.trim().to_string(),
+            "port" => cfg.port = v.trim().parse().unwrap_or(8377),
+            "authorized_keys" => cfg.keys = auth::parse_keys(v),
+            // 不正な値は既定にフォールバックする (パース規則は lib 側)
+            "frame_color" => {
+                if let Some(c) = frame::parse_frame_color(v) {
+                    cfg.frame_color = c;
+                }
+            }
+            "frame_width" => {
+                if let Some(w) = frame::parse_frame_width(v) {
+                    cfg.frame_width = w;
+                }
+            }
+            "last_scope" => last_kind = Some(v.trim().to_string()),
+            // タイトルは前後の空白も含めてそのまま保持する
+            // ('=' を含むタイトルも、最初の '=' で割るので残る)
+            "last_scope_window_title" => last_title = Some(v.to_string()),
+            "last_scope_rect" => last_rect = Some(v.trim().to_string()),
+            "last_scope_monitor_index" => last_monitor = Some(v.trim().to_string()),
+            "auto_start_scope" => cfg.auto_start_scope = scope::parse_auto_start(v),
+            "uia_enabled" => cfg.uia_enabled = uia::parse_uia_flag(v),
+            "uia_invoke_enabled" => cfg.uia_invoke_enabled = uia::parse_uia_flag(v),
+            // 既定がオンのフラグなので、明示的な 0 のときだけ
+            // オフにする (行が無い旧 ini でも従来どおり表示する)
+            "show_console" => cfg.show_console = v.trim() != "0",
+            _ => {}
+        }
+    }
+    cfg.last_scope = scope::build_saved_scope(
+        last_kind.as_deref(),
+        last_title.as_deref(),
+        last_rect.as_deref(),
+        last_monitor.as_deref(),
+    );
+    cfg
+}
+
+/// 登録済み鍵を ini に書き戻す (ペアリング承認時)。
+/// bind / port など他の行はそのまま残し、authorized_keys 行だけ差し替える
+pub fn persist_keys(keys: &[ed25519_dalek::VerifyingKey]) {
+    let path = exe_dir().join("TouchCursorMCP.ini");
+    let line = format!(
+        "authorized_keys={}",
+        keys.iter()
+            .map(|k| STANDARD.encode(k.to_bytes()))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_INI.to_string());
+    let mut out: Vec<String> = Vec::new();
+    let mut replaced = false;
+    for l in text.lines() {
+        if l.trim_start().starts_with("authorized_keys=") {
+            if !replaced {
+                out.push(line.clone());
+                replaced = true;
+            }
+        } else {
+            out.push(l.to_string());
+        }
+    }
+    if !replaced {
+        out.push(line);
+    }
+    let _ = std::fs::write(&path, out.join("\n") + "\n");
+}
+
+/// 枠の色と太さを ini に書き戻す (ピッカーでの変更時)。
+/// 他の行はそのまま残し、frame_color / frame_width 行だけ
+/// 差し替える (無ければ末尾に足す)
+pub fn persist_frame_settings(color: u32, width: i32) {
+    let path = exe_dir().join("TouchCursorMCP.ini");
+    let updates = [
+        ("frame_color", frame::format_frame_color(color)),
+        ("frame_width", width.to_string()),
+    ];
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_INI.to_string());
+    let mut out: Vec<String> = Vec::new();
+    let mut done = [false; 2];
+    for l in text.lines() {
+        let key = l.split('=').next().map(|k| k.trim());
+        let mut replaced = false;
+        for (i, (k, v)) in updates.iter().enumerate() {
+            if key == Some(k) {
+                if !done[i] {
+                    out.push(format!("{}={}", k, v));
+                    done[i] = true;
+                }
+                replaced = true;
+            }
+        }
+        if !replaced {
+            out.push(l.to_string());
+        }
+    }
+    for (i, (k, v)) in updates.iter().enumerate() {
+        if !done[i] {
+            out.push(format!("{}={}", k, v));
+        }
+    }
+    let _ = std::fs::write(&path, out.join("\n") + "\n");
+}
+
+/// 前回範囲と自動開始の有効/無効を ini に書き戻す (共有開始時と
+/// チェックボックスの変更時)。他の行はそのまま残し、対象の行
+/// だけ差し替える (無ければ末尾に足す)
+pub fn persist_scope_settings(saved: Option<&scope::SavedScope>, auto_start: bool) {
+    let path = exe_dir().join("TouchCursorMCP.ini");
+    let (kind, title, rect, monitor) = match saved {
+        Some(s) => (
+            s.kind.clone(),
+            s.window_title.clone(),
+            s.rect.map(scope::format_rect).unwrap_or_default(),
+            if s.monitor_index > 0 {
+                s.monitor_index.to_string()
+            } else {
+                String::new()
+            },
+        ),
+        None => (String::new(), String::new(), String::new(), String::new()),
+    };
+    let updates = [
+        ("last_scope", kind),
+        ("last_scope_window_title", title),
+        ("last_scope_rect", rect),
+        ("last_scope_monitor_index", monitor),
+        (
+            "auto_start_scope",
+            if auto_start { "1".to_string() } else { "0".to_string() },
+        ),
+    ];
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_INI.to_string());
+    let mut out: Vec<String> = Vec::new();
+    let mut done = [false; 5];
+    for l in text.lines() {
+        let key = l.split('=').next().map(|k| k.trim());
+        let mut replaced = false;
+        for (i, (k, v)) in updates.iter().enumerate() {
+            if key == Some(k) {
+                if !done[i] {
+                    out.push(format!("{}={}", k, v));
+                    done[i] = true;
+                }
+                replaced = true;
+            }
+        }
+        if !replaced {
+            out.push(l.to_string());
+        }
+    }
+    for (i, (k, v)) in updates.iter().enumerate() {
+        if !done[i] {
+            out.push(format!("{}={}", k, v));
+        }
+    }
+    let _ = std::fs::write(&path, out.join("\n") + "\n");
+}
+
+/// 有効/無効フラグ 1 行を ini に書き戻す (ピッカーでのチェック
+/// 変更時。uia_enabled / uia_invoke_enabled / show_console が共用)。
+/// persist_keys と同じく、対象行だけ差し替える (無ければ末尾に足す)
+pub fn persist_bool_flag(key: &str, on: bool) {
+    let path = exe_dir().join("TouchCursorMCP.ini");
+    let line = format!("{}={}", key, if on { "1" } else { "0" });
+    let prefix = format!("{}=", key);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_INI.to_string());
+    let mut out: Vec<String> = Vec::new();
+    let mut replaced = false;
+    for l in text.lines() {
+        if l.trim_start().starts_with(&prefix) {
+            if !replaced {
+                out.push(line.clone());
+                replaced = true;
+            }
+        } else {
+            out.push(l.to_string());
+        }
+    }
+    if !replaced {
+        out.push(line);
+    }
+    let _ = std::fs::write(&path, out.join("\n") + "\n");
+}
