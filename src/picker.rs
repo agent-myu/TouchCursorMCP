@@ -2140,9 +2140,9 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
 pub fn run(shared: Arc<Shared>) {
     *SHARED.lock().unwrap() = Some(Arc::clone(&shared));
     unsafe {
-        let font = CreateFontW(-px(13), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 3, 0, wide("Yu Gothic UI").as_ptr());
+        let font = CreateFontW(-px(13), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, wide("Yu Gothic UI").as_ptr());
         *FONT.lock().unwrap() = font;
-        let big = CreateFontW(-px(40), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 3, 0, wide("Yu Gothic UI").as_ptr());
+        let big = CreateFontW(-px(40), 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 0, 0, wide("Yu Gothic UI").as_ptr());
         *BIG_FONT.lock().unwrap() = big;
         let class_name = wide("TouchCursorMCPicker");
         let cls = WndClassW {
