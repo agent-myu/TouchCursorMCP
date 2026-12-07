@@ -5,12 +5,13 @@ use std::sync::{Arc, Mutex};
 
 use touchcursor_mcp::auth;
 use touchcursor_mcp::frame;
+use touchcursor_mcp::netprofile;
 use touchcursor_mcp::scope;
 use touchcursor_mcp::uia;
 
 use touchcursor_mcp::update;
 
-use crate::config::{persist_bool_flag, persist_frame_settings, persist_keys, persist_scope_settings};
+use crate::config::{persist_bool_flag, persist_frame_settings, persist_gate_token_hash, persist_keys, persist_public_settings, persist_scope_settings};
 use crate::pairing::begin_pairing_cooldown;
 use crate::state::{log_line, register_log_edit, PairStatus, Shared, UiaSnapshot};
 use crate::updater;
@@ -98,6 +99,24 @@ const ID_SET_UPDATE: i32 = 251;
 const ID_SET_UPDATE_STATUS: i32 = 252;
 /// 「設定」タブの「Windows の起動時に自動で立ち上げる」チェック
 const ID_SET_AUTOSTART: i32 = 253;
+/// 「ペアリング・鍵」タブの公開ポート (Funnel 用) 節
+const ID_PUB_HEADING: i32 = 260;
+/// 公開ポートを有効にするか
+const ID_PUB_ENABLE: i32 = 261;
+/// ポート番号のラベル
+const ID_PUB_PORT_LABEL: i32 = 262;
+/// ポート番号の入力欄
+const ID_PUB_PORT_EDIT: i32 = 263;
+/// ゲートトークンの発行状態の表示
+const ID_PUB_TOKEN_LABEL: i32 = 264;
+/// ゲートトークンの発行ボタン
+const ID_PUB_TOKEN_NEW: i32 = 265;
+/// ゲートトークンの無効化ボタン
+const ID_PUB_TOKEN_REVOKE: i32 = 266;
+/// 発行したトークンの表示欄 (この窓でのみ・読み取り専用)
+const ID_PUB_TOKEN_EDIT: i32 = 267;
+/// 公開ポート節の注記
+const ID_PUB_NOTE: i32 = 268;
 /// トレイメニューの項目 ID (WM_COMMAND ではなく TrackPopupMenu の
 /// 戻り値で受けるので、コントロール ID とは別枠でよい)
 const ID_TRAY_OPEN: i32 = 401;
@@ -1221,7 +1240,21 @@ unsafe fn apply_tab(hwnd: Hwnd) {
     let uia_tab = tab == 2;
     let log_tab = tab == 3;
     let settings_tab = tab == 4;
-    for id in [ID_PAIR, ID_KEY_LABEL, ID_KEY_LIST, ID_KEY_DELETE] {
+    for id in [
+        ID_PAIR,
+        ID_KEY_LABEL,
+        ID_KEY_LIST,
+        ID_KEY_DELETE,
+        ID_PUB_HEADING,
+        ID_PUB_ENABLE,
+        ID_PUB_PORT_LABEL,
+        ID_PUB_PORT_EDIT,
+        ID_PUB_TOKEN_LABEL,
+        ID_PUB_TOKEN_NEW,
+        ID_PUB_TOKEN_REVOKE,
+        ID_PUB_TOKEN_EDIT,
+        ID_PUB_NOTE,
+    ] {
         ShowWindow(GetDlgItem(hwnd, id), if keys_tab { 5 } else { 0 });
     }
     for id in [
@@ -1790,6 +1823,34 @@ unsafe fn refresh_pair_button(hwnd: Hwnd) {
 /// 登録鍵の一覧を最新の状態に作り直す。各行は鍵の
 /// フィンガープリント (持ち主が「どの鍵か」を見分ける識別子)。
 /// 行の並びは shared.keys の順そのまま (削除はこの行番号で引く)
+/// ゲートトークンの発行状態の表示を Shared の現在値に合わせる
+unsafe fn refresh_gate_ui(hwnd: Hwnd) {
+    let issued = !shared().gate_token_hash.lock().unwrap().is_empty();
+    SetWindowTextW(
+        GetDlgItem(hwnd, ID_PUB_TOKEN_LABEL),
+        wide(if issued {
+            "ゲートトークン: 発行済み"
+        } else {
+            "ゲートトークン: 未発行"
+        })
+        .as_ptr(),
+    );
+}
+
+/// 公開ポート節の入力 (チェックとポート欄) の現在値を読む
+unsafe fn public_settings_from_ui(hwnd: Hwnd) -> (bool, u16) {
+    let on = SendMessageW(GetDlgItem(hwnd, ID_PUB_ENABLE), BM_GETCHECK as u32, 0, 0) == 1;
+    let edit = GetDlgItem(hwnd, ID_PUB_PORT_EDIT);
+    let mut buf = [0u16; 16];
+    let n = GetWindowTextW(edit, buf.as_mut_ptr(), buf.len() as i32);
+    let text = if n > 0 {
+        String::from_utf16_lossy(&buf[..n as usize])
+    } else {
+        String::new()
+    };
+    (on, netprofile::parse_public_port(&text))
+}
+
 unsafe fn refresh_key_list(hwnd: Hwnd) {
     let list = GetDlgItem(hwnd, ID_KEY_LIST);
     if list == 0 {
@@ -2681,6 +2742,54 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
                 ID_KEY_DELETE => {
                     delete_selected_key(hwnd);
                 }
+                ID_PUB_ENABLE => {
+                    // 公開ポートの有効/無効。ini に保存し、反映は
+                    // 再起動後 (待ち受けは起動時に決まるため)
+                    let (on, port) = public_settings_from_ui(hwnd);
+                    persist_public_settings(on, port);
+                    log_line(&format!(
+                        "public port (Funnel): {} (port {}, applies at restart)",
+                        if on { "enabled" } else { "disabled" },
+                        port
+                    ));
+                }
+                ID_PUB_PORT_EDIT if code == EN_CHANGE => {
+                    // ポート欄の変更を ini へ (範囲内の値に
+                    // なったときだけ)。起動時の初期値セットでも
+                    // ここを通るが、同じ値の保存なので無害
+                    let (on, port) = public_settings_from_ui(hwnd);
+                    persist_public_settings(on, port);
+                }
+                ID_PUB_TOKEN_NEW => {
+                    // ゲートトークンの発行 (再発行で旧トークンは
+                    // 失効する)。トークンそのものはこの窓の欄に
+                    // 一度出すだけで、保存はハッシュのみ。即反映
+                    match netprofile::generate_gate_token() {
+                        Some(token) => {
+                            let hash = netprofile::hash_gate_token(&token);
+                            *shared().gate_token_hash.lock().unwrap() = hash.clone();
+                            persist_gate_token_hash(&hash);
+                            SetWindowTextW(
+                                GetDlgItem(hwnd, ID_PUB_TOKEN_EDIT),
+                                wide(&token).as_ptr(),
+                            );
+                            refresh_gate_ui(hwnd);
+                            log_line("gate token issued");
+                        }
+                        None => {
+                            set_status(hwnd, "トークンの発行に失敗しました");
+                        }
+                    }
+                }
+                ID_PUB_TOKEN_REVOKE => {
+                    // ゲートトークンの無効化。以後の公開口への
+                    // 接続は (再発行まで) 全部落ちる。即反映
+                    *shared().gate_token_hash.lock().unwrap() = String::new();
+                    persist_gate_token_hash("");
+                    SetWindowTextW(GetDlgItem(hwnd, ID_PUB_TOKEN_EDIT), wide("").as_ptr());
+                    refresh_gate_ui(hwnd);
+                    log_line("gate token revoked");
+                }
                 ID_FRAME_CUSTOM => {
                     pick_custom_frame_color(hwnd);
                 }
@@ -2979,6 +3088,22 @@ pub fn run(shared: Arc<Shared>) {
         child(hwnd, "STATIC", "登録済み鍵", 0, 16, 84, 200, 20, ID_KEY_LABEL);
         child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 108, 368, 120, ID_KEY_LIST);
         child(hwnd, "BUTTON", "選択した鍵を削除", 0, 16, 236, 180, 26, ID_KEY_DELETE);
+        // 公開ポート (Tailscale Funnel の転送先) の節。有効化と
+        // ポートとゲートトークンの管理だけを置き、Funnel 自体の
+        // 設定は Tailscale 側の仕事として切り分ける。変更は ini
+        // に保存され、待ち受けへの反映は再起動後 (bind / port と
+        // 同じ扱い)。ゲートトークンの発行/無効化だけは即反映
+        child(hwnd, "STATIC", "公開ポート（Tailscale Funnel 用）", 0, 16, 280, 300, 20, ID_PUB_HEADING);
+        child(hwnd, "BUTTON", "公開ポートを有効にする", 0x00000003, 32, 304, 300, 22, ID_PUB_ENABLE); // BS_AUTOCHECKBOX
+        child(hwnd, "STATIC", "ポート:", 0, 32, 334, 50, 20, ID_PUB_PORT_LABEL);
+        child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 88, 332, 64, 22, ID_PUB_PORT_EDIT); // ES_NUMBER | WS_BORDER
+        child(hwnd, "STATIC", "ゲートトークン: 未発行", 0, 16, 362, 368, 20, ID_PUB_TOKEN_LABEL);
+        child(hwnd, "BUTTON", "トークンを発行", 0, 16, 388, 150, 26, ID_PUB_TOKEN_NEW);
+        child(hwnd, "BUTTON", "トークンを無効化", 0, 174, 388, 150, 26, ID_PUB_TOKEN_REVOKE);
+        // 発行したトークンはこの欄に一度だけ出す (ini には
+        // ハッシュしか残らない)。ES_READONLY | WS_BORDER
+        child(hwnd, "EDIT", "", 0x00000800 | 0x00800000, 16, 422, 368, 22, ID_PUB_TOKEN_EDIT);
+        child(hwnd, "STATIC", "発行したトークンは上の欄に表示されます（再表示はできません）。公開ポートの変更は再起動後に反映されます", 0, 16, 450, 368, 32, ID_PUB_NOTE);
         // --- 「UIA」タブ ---
         // UIA の見出し。要素ツリーは画面に見えていない要素も
         // 対象になることを、見出しの注記で伝える。下の 2 つの
@@ -3142,6 +3267,17 @@ pub fn run(shared: Arc<Shared>) {
         if *shared.uia_include_minimized.lock().unwrap() {
             SendMessageW(GetDlgItem(hwnd, ID_UIA_MINIMIZED), BM_SETCHECK as u32, 1, 0);
         }
+        // 公開ポート節の初期状態 (チェックとポートとトークンの
+        // 発行状態)。待ち受け自体は起動時に決まっているので、
+        // ここは表示と ini の現在値を合わせるだけ
+        if shared.public_enabled {
+            SendMessageW(GetDlgItem(hwnd, ID_PUB_ENABLE), BM_SETCHECK as u32, 1, 0);
+        }
+        SetWindowTextW(
+            GetDlgItem(hwnd, ID_PUB_PORT_EDIT),
+            wide(&shared.public_port.to_string()).as_ptr(),
+        );
+        refresh_gate_ui(hwnd);
         // 操作と最小化は読み取りの下位: 読み取りがオフで始まる
         // なら、両方ともチェックを外して無効化した状態にする
         // (ini に下位だけオンが残っていても、見た目と実効を

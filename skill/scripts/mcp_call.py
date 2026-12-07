@@ -37,6 +37,16 @@ import urllib.request
 SEED_PATH = os.path.expanduser("~/.ssh/mcp_ed25519_seed")
 SHOTS_DIR = os.path.expanduser("~/workspace/touchcursor-mcp-shots")
 
+# 公開口 (Funnel の転送先) へ接続するときのゲートトークン。
+# 環境変数 TCMCP_GATE_TOKEN か --gate-token で渡す。標準口では
+# 使わない (付けてもサーバは無視する)
+GATE_TOKEN = os.environ.get("TCMCP_GATE_TOKEN", "")
+
+
+def _add_gate(req: urllib.request.Request) -> None:
+    if GATE_TOKEN:
+        req.add_header("X-Gate-Token", GATE_TOKEN)
+
 # ---------------- 純 Python Ed25519 (RFC 8032、tc_mcp.py 由来) ----------------
 _b = 256
 _q = 2**255 - 19
@@ -237,6 +247,7 @@ def signed_rpc(url: str, method: str, params: dict, seed: bytes) -> dict:
     req.add_header("X-Key-Id", base64.b64encode(pub).decode())
     req.add_header("X-Signature", base64.b64encode(sig).decode())
     req.add_header("X-Timestamp", str(ts))
+    _add_gate(req)
     _status, data = _open(req, timeout=30)
     return json.loads(data.decode("utf-8"))
 
@@ -245,6 +256,7 @@ def unsigned_rpc(url: str, method: str, params: dict) -> dict:
     body = _rpc_body(method, params)
     req = urllib.request.Request(url, data=body, method="POST")
     req.add_header("Content-Type", "application/json")
+    _add_gate(req)
     _status, data = _open(req, timeout=30)
     return json.loads(data.decode("utf-8"))
 
@@ -307,13 +319,16 @@ def main() -> None:
     argv = sys.argv[1:]
     url = os.environ.get("TCMCP_URL", "http://127.0.0.1:8377/mcp")
     key_file = SEED_PATH
-    for flag in ("--url", "--key-file"):
+    global GATE_TOKEN
+    for flag in ("--url", "--key-file", "--gate-token"):
         if flag in argv:
             i = argv.index(flag)
             if flag == "--url":
                 url = argv[i + 1]
-            else:
+            elif flag == "--key-file":
                 key_file = argv[i + 1]
+            else:
+                GATE_TOKEN = argv[i + 1]
             argv = argv[:i] + argv[i + 2 :]
     if not argv:
         sys.exit(__doc__)
@@ -321,8 +336,10 @@ def main() -> None:
 
     if tool == "health":
         hurl = url.rsplit("/mcp", 1)[0] + "/health"
+        hreq = urllib.request.Request(hurl, method="GET")
+        _add_gate(hreq)
         try:
-            with _OPENER.open(hurl, timeout=10) as resp:
+            with _OPENER.open(hreq, timeout=10) as resp:
                 print(resp.status, resp.read().decode())
         except Exception as e:  # noqa: BLE001
             sys.exit(f"health failed: {e}")

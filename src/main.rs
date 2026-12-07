@@ -103,6 +103,9 @@ fn main() {
         uia_invoke_enabled: Mutex::new(loaded.uia_invoke_enabled),
         uia_include_minimized: Mutex::new(loaded.uia_include_minimized),
         show_console: Mutex::new(loaded.show_console),
+        public_enabled: loaded.public_enabled,
+        public_port: loaded.public_port,
+        gate_token_hash: Mutex::new(loaded.gate_token_hash),
         uia_view: Mutex::new(UiaViewState {
             seq: 0,
             snapshot: None,
@@ -112,6 +115,12 @@ fn main() {
     {
         let s = Arc::clone(&shared);
         std::thread::spawn(move || run_server(s));
+    }
+    // 公開口 (Funnel の転送先) は有効なときだけ、標準口とは
+    // 別のプロファイルで待ち受ける
+    if shared.public_enabled {
+        let s = Arc::clone(&shared);
+        std::thread::spawn(move || server::run_public_server(s));
     }
     picker::run(Arc::clone(&shared));
 }

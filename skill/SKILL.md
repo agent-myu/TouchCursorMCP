@@ -29,6 +29,31 @@ Use this when the user asks myu to look at or operate their Windows PC
   control at any moment from its tray ("MCPを終了"). The local user
   always wins; never treat that as an error to retry around.
 
+## Public port (Tailscale Funnel) — unreleased, branch only
+
+The bridge can additionally listen on a public port (default
+`127.0.0.1:8378`) as the target of `tailscale funnel`. It is disabled
+by default; the owner enables it in the picker's "ペアリング・鍵" tab
+("公開ポート（Tailscale Funnel 用）" section), and the change takes
+effect after a restart. Funnel itself is toggled with the Tailscale
+CLI, not the bridge.
+
+- Every request on the public port must carry the gate token in an
+  `X-Gate-Token` header, checked before signature auth — including
+  `/health`. A missing or wrong token gets 403. Pass it with the
+  `TCMCP_GATE_TOKEN` environment variable or `--gate-token` on
+  `mcp_call.py`; it is added to signed RPC, unsigned RPC and health
+  requests. On the standard port the header is ignored.
+- The gate token is issued from the picker ("トークンを発行"); it is
+  shown once in a read-only field and never stored — only its SHA-256
+  hash goes into the ini. Re-issuing invalidates the old token;
+  "トークンを無効化" revokes it. Issuing/revoking applies immediately.
+- Pairing is never accepted on the public port (`pair_request` /
+  `pair_status` return JSON-RPC error -32000). Register keys via the
+  tailnet (standard) port only.
+- Status: implemented on branch `feat/funnel-public-port`, not merged
+  or released. DE100 still runs v0.14.1, which has no public port.
+
 ## Pairing from this VM: read the code from a log file
 
 In this environment, a command's output reaches myu only when the

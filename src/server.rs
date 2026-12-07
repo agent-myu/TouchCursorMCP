@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use touchcursor_mcp::auth;
+use touchcursor_mcp::netprofile::{gate_token_matches, ListenerProfile};
 
 use crate::pairing::{check_and_record_signature, pair_request_rpc, pair_status_rpc};
 use crate::state::{log_line, Shared, LOG_EDIT_HWND};
@@ -61,7 +62,7 @@ pub fn respond(stream: &mut TcpStream, status: &str, body: &[u8], content_type: 
 /// 未認証 DoS への対策)。通常の JSON-RPC は数 KB しかない
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 
-pub fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream) {
+pub fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream, profile: &ListenerProfile) {
     let peer = stream
         .peer_addr()
         .map(|a| a.ip().to_string())
@@ -94,6 +95,25 @@ pub fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream) {
                 }
             }
             Err(_) => return,
+        }
+    }
+    // 公開口のゲート: トークンの提示が無い接続は、/health を
+    // 含めて何も見せずに落とす (存在自体を隠すのが役目)。
+    // 署名認証より手前で、ヘッダだけで判定する
+    if profile.gate_required {
+        let presented = headers
+            .iter()
+            .find(|(k, _)| k == "x-gate-token")
+            .map(|(_, v)| v.trim().to_string())
+            .unwrap_or_default();
+        let stored = shared.gate_token_hash.lock().unwrap().clone();
+        if !gate_token_matches(&presented, &stored) {
+            log_line(&format!(
+                "gate refused on public port: {} {} from {}",
+                method, path, peer
+            ));
+            respond(&mut stream, "403 Forbidden", b"forbidden", "text/plain");
+            return;
         }
     }
     if method == "GET" && path == "/health" {
@@ -130,9 +150,21 @@ pub fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream) {
         return;
     };
     // ペアリングだけは認証なしで受ける (鍵登録そのものが目的なので)。
-    // それ以外のメソッドは従来どおり署名必須
+    // それ以外のメソッドは従来どおり署名必須。ただしペアリングを
+    // 受け付けるかどうかは口ごとの方針: 公開口からは受け付けない
+    // (鍵の登録は tailnet 側の口からだけ)
     let rpc_method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
     if rpc_method == "pair_request" || rpc_method == "pair_status" {
+        if !profile.allow_pairing {
+            let res = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": req.get("id").cloned().unwrap_or(serde_json::Value::Null),
+                "error": {"code": -32000, "message": "pairing is not accepted on this port"}
+            });
+            let bytes = serde_json::to_vec(&res).unwrap_or_default();
+            respond(&mut stream, "200 OK", &bytes, "application/json");
+            return;
+        }
         let res = if rpc_method == "pair_request" {
             pair_request_rpc(&shared, &req, &peer)
         } else {
@@ -199,8 +231,21 @@ pub fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream) {
     }
 }
 
+/// 標準口の待ち受け (従来どおり)
 pub fn run_server(shared: Arc<Shared>) {
-    let addr = format!("{}:{}", shared.bind, shared.port);
+    let profile = ListenerProfile::main(&shared.bind, shared.port);
+    serve(shared, profile, true);
+}
+
+/// 公開口の待ち受け (Funnel の転送先。プロファイルは
+/// 127.0.0.1 bind + ゲート必須 + ペアリング不可)
+pub fn run_public_server(shared: Arc<Shared>) {
+    let profile = ListenerProfile::public(shared.public_port);
+    serve(shared, profile, false);
+}
+
+fn serve(shared: Arc<Shared>, profile: ListenerProfile, is_main: bool) {
+    let addr = format!("{}:{}", profile.bind, profile.port);
     // バインドは少し粘る: 自己再起動 (更新の適用) では、後継
     // プロセスが先代の終了を待たずに上がってくるため、先代が
     // ポートを手放すまでの僅かな間、競合が起きうる。数秒だけ
@@ -224,9 +269,11 @@ pub fn run_server(shared: Arc<Shared>) {
             // する)。勝手に別ポートへは逃げない
             let msg = format!(
                 "ポート {} は使用中です。別の TouchCursorMCP が動いている可能性があります",
-                shared.port
+                profile.port
             );
-            *shared.server_error.lock().unwrap() = Some(msg.clone());
+            if is_main {
+                *shared.server_error.lock().unwrap() = Some(msg.clone());
+            }
             // ログタブにも届くよう、ピッカー (ログ欄) の登録を
             // 待ってから出す (listening 行と同じ扱い)
             for _ in 0..500 {
@@ -249,7 +296,14 @@ pub fn run_server(shared: Arc<Shared>) {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    log_line(&format!("[TouchCursorMCP] listening on {}", addr));
+    if profile.gate_required {
+        log_line(&format!(
+            "[TouchCursorMCP] listening on {} (public, gated)",
+            addr
+        ));
+    } else {
+        log_line(&format!("[TouchCursorMCP] listening on {}", addr));
+    }
     for stream in listener.incoming() {
         match stream {
             Ok(s) => {
@@ -258,7 +312,8 @@ pub fn run_server(shared: Arc<Shared>) {
                 // /health やペアリングも含め全経路で効く
                 let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(10)));
                 let shared = Arc::clone(&shared);
-                std::thread::spawn(move || handle_conn(shared, s));
+                let profile = profile.clone();
+                std::thread::spawn(move || handle_conn(shared, s, &profile));
             }
             Err(_) => continue,
         }

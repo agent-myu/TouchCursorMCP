@@ -3,6 +3,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use touchcursor_mcp::auth;
 use touchcursor_mcp::frame;
+use touchcursor_mcp::netprofile;
 use touchcursor_mcp::scope;
 use touchcursor_mcp::uia;
 
@@ -39,6 +40,17 @@ pub struct Config {
     /// (既定オン。ピッカーのチェックボックスで持ち主が切り替え、
     /// オフでも窓を隠すだけでログ出力自体は止まらない)
     pub show_console: bool,
+    /// 公開口 (Tailscale Funnel の転送先) を有効にするか
+    /// (既定オフ)。有効なときだけ、標準口とは別に 127.0.0.1 の
+    /// 公開口でも待ち受ける。ピッカーの「ペアリング・鍵」タブで
+    /// 持ち主が切り替え、反映は再起動後
+    pub public_enabled: bool,
+    /// 公開口のポート番号 (既定 8378)
+    pub public_port: u16,
+    /// ゲートトークンの SHA-256 ハッシュ (未発行なら空)。
+    /// 公開口ではこのトークンの提示 (X-Gate-Token ヘッダ) が
+    /// 無い接続を、署名認証より手前で全部落とす
+    pub gate_token_hash: String,
 }
 
 pub fn exe_dir() -> std::path::PathBuf {
@@ -98,6 +110,18 @@ uia_include_minimized=0
 # flowing and its history is intact when the window is
 # shown again. Default 1 (shown).
 show_console=1
+# Public listener for Tailscale Funnel. When public_enabled=1
+# the bridge additionally listens on 127.0.0.1:public_port,
+# meant to be the target of `tailscale funnel`. That port is
+# gated: every request must present the gate token in an
+# X-Gate-Token header before signature auth even runs, and
+# pairing is never accepted there. gate_token_hash is the
+# SHA-256 of the token (the token itself is never stored;
+# it is shown once in the sharing window when issued).
+# Toggled from the sharing window; applied at startup.
+public_enabled=0
+public_port=8378
+gate_token_hash=
 ";
 
 pub fn load_config() -> Config {
@@ -119,6 +143,9 @@ pub fn load_config() -> Config {
         uia_invoke_enabled: false,
         uia_include_minimized: false,
         show_console: true,
+        public_enabled: false,
+        public_port: netprofile::DEFAULT_PUBLIC_PORT,
+        gate_token_hash: String::new(),
     };
     // 前回範囲は複数行に分かれているので、生の値を集めてから
     // 最後に組み立てる (組み立て規則は lib の scope が担う)
@@ -162,6 +189,9 @@ pub fn load_config() -> Config {
             // 既定がオンのフラグなので、明示的な 0 のときだけ
             // オフにする (行が無い旧 ini でも従来どおり表示する)
             "show_console" => cfg.show_console = v.trim() != "0",
+            "public_enabled" => cfg.public_enabled = netprofile::parse_public_enabled(v),
+            "public_port" => cfg.public_port = netprofile::parse_public_port(v),
+            "gate_token_hash" => cfg.gate_token_hash = v.trim().to_string(),
             _ => {}
         }
     }
@@ -291,6 +321,69 @@ pub fn persist_scope_settings(saved: Option<&scope::SavedScope>, auto_start: boo
         if !done[i] {
             out.push(format!("{}={}", k, v));
         }
+    }
+    let _ = std::fs::write(&path, out.join("\n") + "\n");
+}
+
+/// 公開口の設定 (有効/無効とポート) を ini に書き戻す
+/// (ピッカーでの変更時)。persist_frame_settings と同じく、
+/// 対象の行だけ差し替える (無ければ末尾に足す)
+pub fn persist_public_settings(enabled: bool, port: u16) {
+    let path = exe_dir().join("TouchCursorMCP.ini");
+    let updates = [
+        (
+            "public_enabled",
+            if enabled { "1".to_string() } else { "0".to_string() },
+        ),
+        ("public_port", port.to_string()),
+    ];
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_INI.to_string());
+    let mut out: Vec<String> = Vec::new();
+    let mut done = [false; 2];
+    for l in text.lines() {
+        let key = l.split('=').next().map(|k| k.trim());
+        let mut replaced = false;
+        for (i, (k, v)) in updates.iter().enumerate() {
+            if key == Some(k) {
+                if !done[i] {
+                    out.push(format!("{}={}", k, v));
+                    done[i] = true;
+                }
+                replaced = true;
+            }
+        }
+        if !replaced {
+            out.push(l.to_string());
+        }
+    }
+    for (i, (k, v)) in updates.iter().enumerate() {
+        if !done[i] {
+            out.push(format!("{}={}", k, v));
+        }
+    }
+    let _ = std::fs::write(&path, out.join("\n") + "\n");
+}
+
+/// ゲートトークンのハッシュを ini に書き戻す (発行/無効化時)。
+/// persist_keys と同じく、対象行だけ差し替える
+pub fn persist_gate_token_hash(hash: &str) {
+    let path = exe_dir().join("TouchCursorMCP.ini");
+    let line = format!("gate_token_hash={}", hash);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_INI.to_string());
+    let mut out: Vec<String> = Vec::new();
+    let mut replaced = false;
+    for l in text.lines() {
+        if l.trim_start().starts_with("gate_token_hash=") {
+            if !replaced {
+                out.push(line.clone());
+                replaced = true;
+            }
+        } else {
+            out.push(l.to_string());
+        }
+    }
+    if !replaced {
+        out.push(line);
     }
     let _ = std::fs::write(&path, out.join("\n") + "\n");
 }

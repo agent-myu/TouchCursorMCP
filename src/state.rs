@@ -118,6 +118,16 @@ pub struct Shared {
     /// 保存される)。既定オン。オフでもログ出力自体は止まらず、
     /// 窓を隠すだけ (起動時は main が読み込んで最初から適用する)
     pub show_console: Mutex<bool>,
+    /// 公開口 (Tailscale Funnel の転送先) を有効にするか。
+    /// 起動時に ini から読み込んで決める (bind / port と同じ
+    /// 扱い: ピッカーでの変更は ini に保存され、反映は再起動後)
+    pub public_enabled: bool,
+    /// 公開口のポート番号 (起動時に ini から読み込む)
+    pub public_port: u16,
+    /// ゲートトークンの SHA-256 ハッシュ (未発行なら空)。
+    /// 発行/無効化はその場で差し替える (ピッカーが ini へも
+    /// 書き戻す)。公開口のゲート判定が参照する
+    pub gate_token_hash: Mutex<String>,
     /// ピッカー「UIA」タブの表示状態: 最後に成功した UIA 取得の
     /// スナップショットと、手動取得の失敗理由。RPC (ui_list /
     /// ui_detail) とピッカーの手動取得の両方がここへ公開し、
