@@ -66,8 +66,9 @@ pub fn scope_region(shared: &Shared, scope: &str) -> Option<uia::UiRect> {
 /// (引数が無ければ共有窓、引数で別の窓を指したら拒否)、
 /// モニタモードは共有モニタ上の窓だけ (所属は窓の中心で判定
 /// する。lib の uia::window_on_monitor)、region モードは
-/// 共有範囲と交差する窓だけ (要素単位の絞り込みは中心
-/// ルールが別に担う)、画面モードは任意。
+/// 共有範囲と交差する窓だけ (最小化中の窓は対象外。要素
+/// 単位の絞り込みは中心ルールが別に担う)、画面モードは
+/// 任意。
 /// モニタ/画面/region モードで引数が無ければエラー
 /// (ui_list で一覧を取ってから指定するのが前提)
 pub fn uia_target_window(
@@ -126,16 +127,20 @@ pub fn uia_target_window(
         let Some(region) = shared.fixed_scope_rect() else {
             return Err("scope=region: no region selected".into());
         };
+        // 最小化中の窓は範囲に存在しないものとして対象外
+        // (範囲はピクセル基準の共有で、最小化窓は範囲の
+        // どこにも映っていないため。モニタ scope の復元後
+        // 矩形で見る規則とはここだけ違う)
+        if target.minimized {
+            return Err(format!(
+                "scope=region: window is minimized: \"{}\"",
+                target.title
+            ));
+        }
         // 窓の採否は範囲との交差で見る (中心ルールは要素単位
         // の絞り込み用。範囲をすっぽり含む大きな窓でも、その
-        // 中の要素は対象になり得るため)。最小化窓は復元後の
-        // 矩形で判定する
-        let check = if target.minimized {
-            win32::window_normal_rect(target.hwnd).unwrap_or(target.rect)
-        } else {
-            target.rect
-        };
-        if check.intersect(&region).is_none() {
+        // 中の要素は対象になり得るため)
+        if target.rect.intersect(&region).is_none() {
             return Err(format!(
                 "scope=region: window does not overlap the shared region: \"{}\"",
                 target.title
@@ -157,18 +162,12 @@ pub fn uia_acquire_list(shared: &Shared, scope: &str) -> Result<Vec<uia::ListRow
         let hwnd = *shared.shared_hwnd.lock().unwrap();
         wins.retain(|w| Some(w.hwnd) == hwnd);
     } else if scope == "region" {
-        // 範囲と交差する窓だけ (要素単位の絞り込みは
+        // 範囲と交差する窓だけ。最小化中の窓は範囲に存在
+        // しないものとして省く (要素単位の絞り込みは
         // ui_detail / ui_invoke 側の中心ルールが担う)
         match shared.fixed_scope_rect() {
             Some(region) => {
-                wins.retain(|w| {
-                    let check = if w.minimized {
-                        win32::window_normal_rect(w.hwnd).unwrap_or(w.rect)
-                    } else {
-                        w.rect
-                    };
-                    check.intersect(&region).is_some()
-                });
+                wins.retain(|w| !w.minimized && w.rect.intersect(&region).is_some());
             }
             None => wins.clear(),
         }

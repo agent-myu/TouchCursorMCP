@@ -159,9 +159,11 @@ the owner has not enabled it — do not retry around it. Window scope
 limits the tools to the shared window, monitor scope to windows on
 the shared monitor (judged by the window's center). Region scope
 works by a center rule: `ui_list` lists only windows overlapping
-the shared region, and `ui_detail` / `ui_invoke` only return or act
-on elements whose bounding-rect center lies inside the region
-(the target window itself must overlap the region).
+the shared region (minimized windows are excluded — they are
+nowhere in the region), and `ui_detail` / `ui_invoke` only return
+or act on elements whose bounding-rect center lies inside the
+region (the target window itself must overlap the region and not
+be minimized).
 
 - `ui_list` orients you: windows with process ids, rects, whether
   UIA answered, and rough element counts.
