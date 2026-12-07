@@ -104,8 +104,9 @@ pub fn control_type_name(id: i32) -> String {
 /// モニタ scope で「その窓が共有モニタの窓か」を判定する。
 /// 規則は「窓の中心がモニタ矩形の中にあること」。2 面にまたがる
 /// 窓は、面積の過半ではなく中心の所属で決める (単純で、持ち主
-/// にも説明しやすい規則として選んだ)。最小化窓の矩形は画面外
-/// ダミーなので、呼び出し側は復元後の矩形を渡すこと
+/// にも説明しやすい規則として選んだ)。最小化窓は呼び出し側で
+/// 対象外にすること (矩形は画面外ダミーで、復元先モニタも
+/// 保存矩形どおりとは限らないため)
 pub fn window_on_monitor(win: UiRect, monitor: UiRect) -> bool {
     let (cx, cy) = win.center();
     cx >= monitor.left && cx < monitor.right && cy >= monitor.top && cy < monitor.bottom

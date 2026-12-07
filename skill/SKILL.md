@@ -157,10 +157,12 @@ Operate is subordinate to read: turning read off also unchecks and
 disables operate. If a call is refused with "UI Automation is disabled",
 the owner has not enabled it — do not retry around it. Window scope
 limits the tools to the shared window, monitor scope to windows on
-the shared monitor (judged by the window's center). Region scope
-works by a center rule: `ui_list` lists only windows overlapping
-the shared region (minimized windows are excluded — they are
-nowhere in the region), and `ui_detail` / `ui_invoke` only return
+the shared monitor (judged by the window's center; minimized
+windows are excluded there too — a minimized window is on no
+monitor, and where it will be restored is not guaranteed). Region
+scope works by a center rule: `ui_list` lists only windows
+overlapping the shared region (minimized windows are likewise
+excluded), and `ui_detail` / `ui_invoke` only return
 or act on elements whose bounding-rect center lies inside the
 region (the target window itself must overlap the region and not
 be minimized).

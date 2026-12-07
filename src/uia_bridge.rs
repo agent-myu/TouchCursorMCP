@@ -109,14 +109,17 @@ pub fn uia_target_window(
         let Some(mon) = shared.fixed_scope_rect() else {
             return Err("scope=monitor: no monitor selected".into());
         };
-        // 最小化窓は復元後の矩形で判定する (現在の矩形は画面外
-        // ダミーで、中心がモニタ外に出てしまうため)
-        let check = if target.minimized {
-            win32::window_normal_rect(target.hwnd).unwrap_or(target.rect)
-        } else {
-            target.rect
-        };
-        if !uia::window_on_monitor(ui_rect(check), ui_rect(mon)) {
+        // 最小化中の窓は対象外。復元後の矩形で所属を決める
+        // 旧規則は、復元先が保存矩形と違うモニタになることが
+        // あって当てにならない (最小化中はどのモニタにも
+        // 映っていない、で揃える)
+        if target.minimized {
+            return Err(format!(
+                "scope=monitor: window is minimized: \"{}\"",
+                target.title
+            ));
+        }
+        if !uia::window_on_monitor(ui_rect(target.rect), ui_rect(mon)) {
             return Err(format!(
                 "scope=monitor: window is not on the shared monitor: \"{}\"",
                 target.title
@@ -175,14 +178,8 @@ pub fn uia_acquire_list(shared: &Shared, scope: &str) -> Result<Vec<uia::ListRow
         match shared.fixed_scope_rect() {
             Some(mon) => {
                 let mon = ui_rect(mon);
-                wins.retain(|w| {
-                    let check = if w.minimized {
-                        win32::window_normal_rect(w.hwnd).unwrap_or(w.rect)
-                    } else {
-                        w.rect
-                    };
-                    uia::window_on_monitor(ui_rect(check), mon)
-                });
+                // 最小化中の窓は省く (対象窓の解決と同じ規則)
+                wins.retain(|w| !w.minimized && uia::window_on_monitor(ui_rect(w.rect), mon));
             }
             None => wins.clear(),
         }
