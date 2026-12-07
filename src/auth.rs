@@ -122,6 +122,11 @@ pub fn parse_openssh_private_key(pem: &str) -> Result<[u8; 32], String> {
     let end = "-----END OPENSSH PRIVATE KEY-----";
     let start = pem.find(begin).ok_or("not an OpenSSH private key")? + begin.len();
     let stop = pem.find(end).ok_or("not an OpenSSH private key")?;
+    // 終端マーカーが開始マーカーより前にあったら切り出し範囲が
+    // 逆転してパニックするので、先に弾く
+    if stop < start {
+        return Err("not an OpenSSH private key".into());
+    }
     let b64: String = pem[start..stop].chars().filter(|c| !c.is_whitespace()).collect();
     let raw = STANDARD.decode(b64).map_err(|_| "invalid base64 in key file")?;
     let magic = b"openssh-key-v1\0";
@@ -223,6 +228,14 @@ mod tests {
     // テスト専用の使い捨て鍵 (ssh-keygen で生成したもの)
     const TEST_PRIV: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\nQyNTUxOQAAACAIKWhDfq6GCuvQrvIALYTq/DWbeq5HMHCk2taAsLL8LAAAAJBqvSC5ar0g\nuQAAAAtzc2gtZWQyNTUxOQAAACAIKWhDfq6GCuvQrvIALYTq/DWbeq5HMHCk2taAsLL8LA\nAAAEC+ApogvqhWHSMfHi10eslXh2binyzcledUt+mDans/RAgpaEN+roYK69Cu8gAthOr8\nNZt6rkcwcKTa1oCwsvwsAAAAC3RjLW1jcC10ZXN0AQI=\n-----END OPENSSH PRIVATE KEY-----\n";
     const TEST_PUB_LINE: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAgpaEN+roYK69Cu8gAthOr8NZt6rkcwcKTa1oCwsvws tc-mcp-test";
+
+    #[test]
+    fn openssh_private_key_with_reversed_markers_is_rejected() {
+        // 終端マーカーが開始マーカーより前にある壊れた入力は、
+        // パニックせずエラーで返ること
+        let bad = "-----END OPENSSH PRIVATE KEY-----\nAAAA\n-----BEGIN OPENSSH PRIVATE KEY-----\n";
+        assert!(parse_openssh_private_key(bad).is_err());
+    }
 
     #[test]
     fn openssh_pubkey_line_parses() {

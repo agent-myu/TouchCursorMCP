@@ -119,7 +119,7 @@ mod win {
     use windows::core::BSTR;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
     };
     use windows::Win32::UI::Accessibility::{
         IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
@@ -136,12 +136,31 @@ mod win {
     const SEARCH_MAX_DEPTH: usize = 32;
     const SEARCH_MAX_VISITED: usize = 8192;
 
+    /// COM アパートメントの番人。CoInitializeEx したスレッドで
+    /// UIA オブジェクトより後に破棄される位置に置き、Drop で
+    /// CoUninitialize と対にする (従来は初期化だけで解放側が
+    /// 無かった)
+    struct ComApartment;
+
+    impl Drop for ComApartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
+    }
+
     /// ワーカースレッドで UIA を作る。COM はスレッドごとに
-    /// 初期化し、UIA オブジェクトは作ったスレッドからだけ使う
-    unsafe fn new_uia() -> Result<IUIAutomation, String> {
+    /// 初期化し、UIA オブジェクトは作ったスレッドからだけ使う。
+    /// 戻り値の番人は `let (_com, uia) = ...` のように UIA より
+    /// 先に束縛し、後に落とすこと (束縛の逆順に落ちる)
+    unsafe fn new_uia() -> Result<(ComApartment, IUIAutomation), String> {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL)
-            .map_err(|e| format!("UI Automation is unavailable: {}", e))
+        match CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL) {
+            Ok(uia) => Ok((ComApartment, uia)),
+            Err(e) => {
+                CoUninitialize();
+                Err(format!("UI Automation is unavailable: {}", e))
+            }
+        }
     }
 
     unsafe fn element_from_hwnd(uia: &IUIAutomation, hwnd: i64) -> Result<IUIAutomationElement, String> {
@@ -207,8 +226,8 @@ mod win {
         let (tx, rx) = mpsc::channel::<(usize, WindowProbe)>();
         let targets: Vec<i64> = hwnds.to_vec();
         std::thread::spawn(move || {
-            let uia = match unsafe { new_uia() } {
-                Ok(u) => u,
+            let (_com, uia) = match unsafe { new_uia() } {
+                Ok(pair) => pair,
                 Err(_) => return,
             };
             for (i, hwnd) in targets.iter().enumerate() {
@@ -284,8 +303,8 @@ mod win {
         let (tx, rx) = mpsc::channel::<WalkMsg>();
         let filter = filter.clone();
         std::thread::spawn(move || {
-            let uia = match unsafe { new_uia() } {
-                Ok(u) => u,
+            let (_com, uia) = match unsafe { new_uia() } {
+                Ok(pair) => pair,
                 Err(e) => {
                     let _ = tx.send(WalkMsg::Failed(e));
                     return;
@@ -436,7 +455,7 @@ mod win {
         move_req: Option<uia::MoveRequest>,
         dest_limit: Option<uia::UiRect>,
     ) -> Result<InvokeOutcome, String> {
-        let uia = new_uia()?;
+        let (_com, uia) = new_uia()?;
         let root = element_from_hwnd(&uia, hwnd)?;
         let walker = uia
             .ControlViewWalker()

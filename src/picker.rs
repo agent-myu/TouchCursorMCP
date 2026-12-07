@@ -322,6 +322,7 @@ extern "system" {
     fn PostQuitMessage(code: i32);
     fn DestroyWindow(hwnd: Hwnd) -> i32;
     fn PostMessageW(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> i32;
+    fn RegisterWindowMessageW(text: *const u16) -> u32;
     fn SetTimer(hwnd: Hwnd, id: usize, elapse: u32, proc_: usize) -> usize;
     fn SetWindowPos(hwnd: Hwnd, after: Hwnd, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
     fn SetLayeredWindowAttributes(hwnd: Hwnd, key: u32, alpha: u8, flags: u32) -> i32;
@@ -504,8 +505,11 @@ static TRAY_ICONS: Mutex<[isize; 3]> = Mutex::new([0; 3]);
 static SERVER_ERR_SHOWN: Mutex<bool> = Mutex::new(false);
 /// 更新確認の実行中フラグ (二重起動の防止)
 static UPDATE_BUSY: Mutex<bool> = Mutex::new(false);
-/// 更新ワーカーから窓へ渡す状態文面 (WM_APP_UPDATE で窓が読む)
-static UPDATE_STATUS_TEXT: Mutex<String> = Mutex::new(String::new());
+/// 更新ワーカーから窓へ渡す状態文面のキュー (WM_APP_UPDATE で
+/// 窓が先頭から 1 件ずつ取り出す)。文面と通知は対で積むので、
+/// 通知が連続しても前の文面が上書きで消えることはない
+static UPDATE_STATUS_TEXT: Mutex<std::collections::VecDeque<String>> =
+    Mutex::new(std::collections::VecDeque::new());
 /// 確認待ちの更新確認 (WM_APP_UPDATE_CONFIRM で窓が取り出す)。
 /// ワーカーが文面と返信チャネルを置いて窓へ知らせ、窓の
 /// スレッドがダイアログを出して結果をチャネルへ返す。窓が
@@ -831,6 +835,15 @@ unsafe fn tray_data(hwnd: Hwnd, state: i32) -> NotifyIconDataW {
     data
 }
 
+/// "TaskbarCreated" のメッセージ ID (RegisterWindowMessageW で
+/// 実行時に決まる)。explorer.exe が再起動するとタスクバーが
+/// 作り直され、登録済みのトレイアイコンは消えてしまう。その
+/// 知らせを受けて登録し直すために使う
+fn taskbar_created_msg() -> u32 {
+    static MSG: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MSG.get_or_init(|| unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) })
+}
+
 /// トレイアイコンを登録する (単独モードの起動時に 1 回)
 unsafe fn tray_add(hwnd: Hwnd) {
     let state = tray_state_now();
@@ -927,7 +940,7 @@ unsafe fn show_tray_menu(hwnd: Hwnd) {
 /// (code は WM_APP_UPDATE の wparam: 0 = 継続中 / 1 = 完了 /
 /// 2 = 完了 + 自己再起動 / 3 = 完了 (エラー))
 unsafe fn post_update(hwnd: Hwnd, code: usize, text: String) {
-    *UPDATE_STATUS_TEXT.lock().unwrap() = text;
+    UPDATE_STATUS_TEXT.lock().unwrap().push_back(text);
     PostMessageW(hwnd, WM_APP_UPDATE, code, 0);
 }
 
@@ -2220,6 +2233,15 @@ unsafe extern "system" fn pair_dialog_proc(hwnd: Hwnd, msg: u32, w: usize, _l: i
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
+    if msg == taskbar_created_msg() {
+        // explorer.exe の再起動でトレイアイコンが消えた。
+        // 登録済みだった場合だけ登録し直す (単独モードでは
+        // 起動時に登録している。お供モードでは出していない)
+        if shared().standalone && *TRAY_ADDED.lock().unwrap() {
+            tray_add(hwnd);
+        }
+        return 0;
+    }
     match msg {
         WM_ERASEBKGND => {
             // 窓の地はテーマ背景の単一色で塗る (クラスブラシは
@@ -2301,7 +2323,11 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
             // 途中経過用なので空へ戻す。2 (Standalone の適用)
             // ではダイアログを閉じた後に後継を起動して自分は
             // 終わる
-            let text = UPDATE_STATUS_TEXT.lock().unwrap().clone();
+            let text = UPDATE_STATUS_TEXT
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_default();
             if w == 0 {
                 SetWindowTextW(GetDlgItem(hwnd, ID_SET_UPDATE_STATUS), wide(&text).as_ptr());
             } else {

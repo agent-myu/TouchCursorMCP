@@ -1124,7 +1124,16 @@ pub fn capture_rect(rect: Rect) -> Result<(Vec<u8>, i32, i32), String> {
             return Err("GetDC failed".into());
         }
         let mem = CreateCompatibleDC(screen);
+        if mem == 0 {
+            ReleaseDC(0, screen);
+            return Err("CreateCompatibleDC failed".into());
+        }
         let bmp = CreateCompatibleBitmap(screen, w, h);
+        if bmp == 0 {
+            DeleteDC(mem);
+            ReleaseDC(0, screen);
+            return Err("CreateCompatibleBitmap failed".into());
+        }
         let old = SelectObject(mem, bmp);
         let ok = BitBlt(mem, 0, 0, w, h, screen, rect.left, rect.top, SRCCOPY | CAPTUREBLT);
         if ok == 0 {
@@ -1287,13 +1296,43 @@ pub fn parent_process() -> Option<(u32, String)> {
         .map(|(pid, _, name)| (*pid, name.clone()))
 }
 
-/// 親プロセスが終わるまで待つ (親の終了 = 自分も終わる前提)
+/// 親プロセスが終わるまで待つ (親の終了 = 自分も終わる前提)。
+/// OpenProcess が失敗しても即「親終了」とは決めつけない:
+/// ERROR_ACCESS_DENIED (5) は親が居るのに権限差で開けない
+/// (親が管理者権限で起動している等) 場合なので、間隔を空けて
+/// 開き直し、開けたところから通常の監視に入る。親が本当に
+/// 終われば、開き直しのどこかで ERROR_INVALID_PARAMETER (87)
+/// になり、そちらは終了として扱う。従来は失敗 = 無言で監視を
+/// 終えていた (お供が理由なく消える) ので、経緯はログに残す
 pub fn wait_parent_exit(parent_pid: u32) {
     unsafe {
-        let handle = OpenProcess(0x00100000, 0, parent_pid); // SYNCHRONIZE
-        if handle != 0 {
-            WaitForSingleObject(handle, 0xFFFF_FFFF);
-            CloseHandle(handle);
+        let mut logged_denied = false;
+        loop {
+            let handle = OpenProcess(0x00100000, 0, parent_pid); // SYNCHRONIZE
+            if handle != 0 {
+                WaitForSingleObject(handle, 0xFFFF_FFFF);
+                CloseHandle(handle);
+                return;
+            }
+            let err = GetLastError();
+            if err == 5 {
+                // ERROR_ACCESS_DENIED: 親は生きている。監視を
+                // 諦めず、少し待って開き直す
+                if !logged_denied {
+                    println!(
+                        "[TouchCursorMCP] cannot open parent process {} (access denied); retrying in background.",
+                        parent_pid
+                    );
+                    logged_denied = true;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                continue;
+            }
+            println!(
+                "[TouchCursorMCP] cannot watch parent process {} (OpenProcess error {}); treating it as exited.",
+                parent_pid, err
+            );
+            return;
         }
     }
 }

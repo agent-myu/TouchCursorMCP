@@ -174,6 +174,27 @@ pub fn load_config() -> Config {
     cfg
 }
 
+/// ini への書き戻しを一時ファイル経由にする (書いている途中で
+/// 落ちても、ini が壊れた状態で残らないように)。同じフォルダの
+/// 一時ファイルへ書き切ってから置き換える。置き換えの
+/// std::fs::rename は Windows では MoveFileEx の
+/// REPLACE_EXISTING に当たる。失敗したら一時ファイルを消す
+/// (呼び出し側は従来どおり結果を見ない)
+fn write_ini(path: &std::path::Path, content: &str) {
+    use std::io::Write;
+    let tmp = path.with_extension("ini.tmp");
+    let result = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(content.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
 /// 登録済み鍵を ini に書き戻す (ペアリング承認時)。
 /// bind / port など他の行はそのまま残し、authorized_keys 行だけ差し替える
 pub fn persist_keys(keys: &[ed25519_dalek::VerifyingKey]) {
@@ -201,7 +222,7 @@ pub fn persist_keys(keys: &[ed25519_dalek::VerifyingKey]) {
     if !replaced {
         out.push(line);
     }
-    let _ = std::fs::write(&path, out.join("\n") + "\n");
+    write_ini(&path, &(out.join("\n") + "\n"));
 }
 
 /// 枠の色と太さを ini に書き戻す (ピッカーでの変更時)。
@@ -237,7 +258,7 @@ pub fn persist_frame_settings(color: u32, width: i32) {
             out.push(format!("{}={}", k, v));
         }
     }
-    let _ = std::fs::write(&path, out.join("\n") + "\n");
+    write_ini(&path, &(out.join("\n") + "\n"));
 }
 
 /// 前回範囲と自動開始の有効/無効を ini に書き戻す (共有開始時と
@@ -292,7 +313,7 @@ pub fn persist_scope_settings(saved: Option<&scope::SavedScope>, auto_start: boo
             out.push(format!("{}={}", k, v));
         }
     }
-    let _ = std::fs::write(&path, out.join("\n") + "\n");
+    write_ini(&path, &(out.join("\n") + "\n"));
 }
 
 /// 有効/無効フラグ 1 行を ini に書き戻す (ピッカーでのチェック
@@ -318,5 +339,5 @@ pub fn persist_bool_flag(key: &str, on: bool) {
     if !replaced {
         out.push(line);
     }
-    let _ = std::fs::write(&path, out.join("\n") + "\n");
+    write_ini(&path, &(out.join("\n") + "\n"));
 }
