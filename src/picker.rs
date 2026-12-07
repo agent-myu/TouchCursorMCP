@@ -90,7 +90,7 @@ const ID_UIA_FETCH_DETAIL: i32 = 242;
 const ID_UIA_TABLE: i32 = 243;
 /// 「設定」タブのバージョン/モード表示 (STATIC)
 const ID_SET_VERSION: i32 = 250;
-/// 「設定」タブの「更新を確認」ボタン
+/// 「設定」タブの「アップデートを確認」ボタン
 const ID_SET_UPDATE: i32 = 251;
 /// 「設定」タブの更新状態表示 (STATIC)
 const ID_SET_UPDATE_STATUS: i32 = 252;
@@ -910,7 +910,7 @@ unsafe fn post_update(hwnd: Hwnd, code: usize, text: String) {
     PostMessageW(hwnd, WM_APP_UPDATE, code, 0);
 }
 
-/// 「更新を確認」の実処理 (ワーカースレッドで動く。curl が
+/// 「アップデートを確認」の実処理 (ワーカースレッドで動く。curl が
 /// 数十秒掛かっても GUI を固めないため)。確認のダイアログは
 /// このスレッドから出す (TC の確認ダイアログと同じ文面構成)
 fn run_update_check(hwnd: Hwnd) {
@@ -2502,7 +2502,7 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
                     stop_sharing(hwnd);
                 }
                 ID_SET_UPDATE => {
-                    // 「更新を確認」: 実処理はワーカースレッドで
+                    // 「アップデートを確認」: 実処理はワーカースレッドで
                     // 行い、結果は WM_APP_UPDATE で受け取る
                     let mut busy = UPDATE_BUSY.lock().unwrap();
                     if !*busy {
@@ -3061,9 +3061,11 @@ pub fn run(shared: Arc<Shared>) {
             20,
             ID_SET_VERSION,
         );
-        child(hwnd, "BUTTON", "更新を確認", 0, 16, 76, 180, 28, ID_SET_UPDATE);
-        child(hwnd, "STATIC", "", 0, 16, 112, 368, 40, ID_SET_UPDATE_STATUS);
-        child(hwnd, "BUTTON", "Windows の起動時に自動で立ち上げる", 0x00000003, 16, 160, 330, 22, ID_SET_AUTOSTART); // BS_AUTOCHECKBOX
+        // 状況テキスト (左) とボタン (右) を同じ行に置く
+        // (TC の設定画面の行の並びに合わせる)
+        child(hwnd, "STATIC", "", 0, 16, 74, 196, 42, ID_SET_UPDATE_STATUS);
+        child(hwnd, "BUTTON", "アップデートを確認", 0, 220, 76, 164, 28, ID_SET_UPDATE);
+        child(hwnd, "BUTTON", "Windows の起動時に自動で立ち上げる", 0x00000003, 16, 128, 330, 22, ID_SET_AUTOSTART); // BS_AUTOCHECKBOX
         if autostart_enabled() {
             SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_SETCHECK as u32, 1, 0);
         }
