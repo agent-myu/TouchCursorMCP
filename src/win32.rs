@@ -221,6 +221,7 @@ const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
 const MOUSEEVENTF_MIDDLEDOWN: u32 = 0x0020;
 const MOUSEEVENTF_MIDDLEUP: u32 = 0x0040;
 const MOUSEEVENTF_WHEEL: u32 = 0x0800;
+const MOUSEEVENTF_VIRTUALDESK: u32 = 0x4000;
 const MOUSEEVENTF_ABSOLUTE: u32 = 0x8000;
 const KEYEVENTF_KEYUP: u32 = 0x0002;
 const KEYEVENTF_UNICODE: u32 = 0x0004;
@@ -256,9 +257,24 @@ fn send(inputs: &[Input]) -> Result<(), String> {
 }
 
 fn mouse(flags: u32, x: i32, y: i32, data: u32) -> Input {
-    let (sw, sh) = screen_size();
-    let ax = if sw > 1 { (x * 65535 + sw / 2) / (sw - 1) } else { 0 };
-    let ay = if sh > 1 { (y * 65535 + sh / 2) / (sh - 1) } else { 0 };
+    // 絶対座標は仮想デスクトップ全体 (全モニタを包含する矩形)
+    // を基準に正規化し、MOUSEEVENTF_VIRTUALDESK を付ける。
+    // プライマリ画面基準だと、左・上に置いたサブモニタ
+    // (負座標) へのクリックやドラッグがずれる。単一モニタ
+    // では仮想画面 = プライマリ画面なので従来と一致する。
+    // 演算は i64 (x * 65535 が i32 では溢れるため)
+    let vs = virtual_screen_rect();
+    let (vw, vh) = (vs.width() as i64, vs.height() as i64);
+    let ax = if vw > 1 {
+        (((x as i64 - vs.left as i64) * 65535 + vw / 2) / (vw - 1)) as i32
+    } else {
+        0
+    };
+    let ay = if vh > 1 {
+        (((y as i64 - vs.top as i64) * 65535 + vh / 2) / (vh - 1)) as i32
+    } else {
+        0
+    };
     Input {
         kind: INPUT_MOUSE,
         u: InputUnion {
@@ -266,7 +282,7 @@ fn mouse(flags: u32, x: i32, y: i32, data: u32) -> Input {
                 dx: ax,
                 dy: ay,
                 mouse_data: data,
-                flags: flags | MOUSEEVENTF_ABSOLUTE,
+                flags: flags | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
                 time: 0,
                 extra_info: 0,
             },
@@ -840,11 +856,13 @@ pub fn activate_window(hwnd: i64) -> bool {
 static CONSOLE_HIDE_CANCELLED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// 自分のコンソールをホストしている実窓 (Windows Terminal の窓)。
-/// 列挙で集めた候補 (タイトルで照合する)
-static mut HOST_CANDIDATES: Vec<Hwnd> = Vec::new();
-
-extern "system" fn host_enum_cb(hwnd: Hwnd, _param: isize) -> i32 {
+/// 自分のコンソールをホストしている実窓 (Windows Terminal の窓)
+/// の列挙コールバック。候補は lparam で渡された呼び出し側の
+/// ローカル Vec に集める (以前は static mut のグローバルに
+/// 集めていたが、起動直後のバックグラウンドスレッド
+/// (hide_console_when_ready) と GUI スレッドの表示切替が
+/// 同時に列挙すると、無ロックの競合 = UB になるため廃止した)
+extern "system" fn host_enum_cb(hwnd: Hwnd, param: isize) -> i32 {
     unsafe {
         // 可視かどうかは問わない (隠れている窓を再表示するためにも要る)。
         // ツールウィンドウだけは対象外にする
@@ -864,8 +882,8 @@ extern "system" fn host_enum_cb(hwnd: Hwnd, _param: isize) -> i32 {
         let exe = std::env::current_exe()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
-        if !exe.is_empty() && title.eq_ignore_ascii_case(&exe) {
-            HOST_CANDIDATES.push(hwnd);
+        if !exe.is_empty() && title.eq_ignore_ascii_case(&exe) && param != 0 {
+            (*(param as *mut Vec<Hwnd>)).push(hwnd);
         }
         1
     }
@@ -879,11 +897,14 @@ extern "system" fn host_enum_cb(hwnd: Hwnd, _param: isize) -> i32 {
 /// そちらへの SW_HIDE は本当に隠れる。conhost 環境では実窓 =
 /// コンソール窓そのものなので、重ねて操作しても害はない
 fn console_host_window() -> Hwnd {
+    let mut candidates: Vec<Hwnd> = Vec::new();
     unsafe {
-        HOST_CANDIDATES = Vec::new();
-        EnumWindows(host_enum_cb as usize as isize, 0);
-        HOST_CANDIDATES.first().copied().unwrap_or(0)
+        EnumWindows(
+            host_enum_cb as usize as isize,
+            &mut candidates as *mut Vec<Hwnd> as isize,
+        );
     }
+    candidates.first().copied().unwrap_or(0)
 }
 
 pub fn set_console_visible(visible: bool) {

@@ -61,39 +61,83 @@ pub fn respond(stream: &mut TcpStream, status: &str, body: &[u8], content_type: 
 /// 未認証 DoS への対策)。通常の JSON-RPC は数 KB しかない
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 
+/// ヘッダ 1 行の長さ上限と、ヘッダ行数の上限。本文と同じく
+/// 未認証で届く入力なので、改行を送り続けてメモリとスレッドを
+/// 食わせる接続への対策として上限を設ける (通常のリクエストは
+/// 10 行程度・1 行も数百バイトしかない)
+pub const MAX_HEADER_LINE_BYTES: usize = 8192;
+pub const MAX_HEADER_LINES: usize = 100;
+
+/// 同時接続 (処理中スレッド) 数の上限。正規のクライアントは
+/// 逐次リクエストしか送らないので、これは未認証接続がスレッドを
+/// 増やし続けることへの歯止めでしかない
+pub const MAX_CONNECTIONS: usize = 32;
+static ACTIVE_CONNECTIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// ヘッダまわりの 1 行を読む (長さ上限付き)。EOF・読み取り
+/// エラー・上限超過 (改行に届く前に上限へ達した) はすべて
+/// None = 接続を打ち切る、として扱う。Take 経由で読むので、
+/// 改行を送らない相手でも確保するメモリは上限分まで
+fn read_header_line(reader: &mut BufReader<TcpStream>) -> Option<String> {
+    use std::io::Read as _;
+    let mut line = String::new();
+    match reader
+        .by_ref()
+        .take((MAX_HEADER_LINE_BYTES + 1) as u64)
+        .read_line(&mut line)
+    {
+        Ok(0) => None,
+        Ok(_) => {
+            if line.len() > MAX_HEADER_LINE_BYTES && !line.ends_with('\n') {
+                None
+            } else {
+                Some(line)
+            }
+        }
+        Err(_) => None,
+    }
+}
+
 pub fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream) {
     let peer = stream
         .peer_addr()
         .map(|a| a.ip().to_string())
         .unwrap_or_default();
-    let mut reader = BufReader::new(stream.try_clone().unwrap());
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line).is_err() {
+    let cloned = match stream.try_clone() {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let mut reader = BufReader::new(cloned);
+    let Some(request_line) = read_header_line(&mut reader) else {
         return;
-    }
+    };
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let path = parts.next().unwrap_or("").to_string();
     let mut headers: Vec<(String, String)> = Vec::new();
     let mut content_length = 0usize;
     loop {
-        let mut line = String::new();
-        match reader.read_line(&mut line) {
-            Ok(0) => return,
-            Ok(_) => {
-                let t = line.trim();
-                if t.is_empty() {
-                    break;
-                }
-                if let Some((k, v)) = t.split_once(':') {
-                    let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().to_string());
-                    if k == "content-length" {
-                        content_length = v.parse().unwrap_or(0);
-                    }
-                    headers.push((k, v));
-                }
+        let Some(line) = read_header_line(&mut reader) else {
+            return;
+        };
+        let t = line.trim();
+        if t.is_empty() {
+            break;
+        }
+        if headers.len() >= MAX_HEADER_LINES {
+            log_line(&format!(
+                "request refused: too many headers (limit {}) from {}",
+                MAX_HEADER_LINES, peer
+            ));
+            respond(&mut stream, "431 Request Header Fields Too Large", b"too many headers", "text/plain");
+            return;
+        }
+        if let Some((k, v)) = t.split_once(':') {
+            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().to_string());
+            if k == "content-length" {
+                content_length = v.parse().unwrap_or(0);
             }
-            Err(_) => return,
+            headers.push((k, v));
         }
     }
     if method == "GET" && path == "/health" {
@@ -253,12 +297,27 @@ pub fn run_server(shared: Arc<Shared>) {
     for stream in listener.incoming() {
         match stream {
             Ok(s) => {
+                // 同時接続の上限: 数えてから増やすのでは競合する
+                // ので、先に増やして上限を超えたら戻して切る
+                if ACTIVE_CONNECTIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                    >= MAX_CONNECTIONS
+                {
+                    ACTIVE_CONNECTIONS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    log_line(&format!(
+                        "connection refused: too many concurrent connections (limit {})",
+                        MAX_CONNECTIONS
+                    ));
+                    continue;
+                }
                 // 読み取りタイムアウト: ヘッダや本文を送り切らない
                 // 接続がスレッドを掴んだままにならないようにする。
                 // /health やペアリングも含め全経路で効く
                 let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(10)));
                 let shared = Arc::clone(&shared);
-                std::thread::spawn(move || handle_conn(shared, s));
+                std::thread::spawn(move || {
+                    handle_conn(shared, s);
+                    ACTIVE_CONNECTIONS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                });
             }
             Err(_) => continue,
         }

@@ -110,6 +110,14 @@ const WM_APP_TRAY: u32 = 0x8000 + 20;
 /// + 自己再起動 (Standalone での更新適用)、3 = 完了 (エラー)。
 /// 完了時はボタンを再有効化し、結果はダイアログで出す
 const WM_APP_UPDATE: u32 = 0x8000 + 21;
+/// 更新ワーカー → 窓への確認依頼 (WM_APP + 22)。更新するか
+/// どうかの確認ダイアログは窓のスレッドで出す (ワーカー
+/// スレッドから別スレッド所有の窓をオーナーにしてモーダル
+/// ダイアログを出すと、入力キューのアタッチによるデッド
+/// ロックやフォーカス異常の恐れがあり、確認中に窓が閉じ
+/// られると無効な HWND を参照する)。ワーカーは
+/// UPDATE_CONFIRM のチャネルで結果を待つ
+const WM_APP_UPDATE_CONFIRM: u32 = 0x8000 + 22;
 
 /// ListView (SysListView32) のメッセージと構造体まわり
 const LVM_FIRST: usize = 0x1000;
@@ -498,6 +506,16 @@ static SERVER_ERR_SHOWN: Mutex<bool> = Mutex::new(false);
 static UPDATE_BUSY: Mutex<bool> = Mutex::new(false);
 /// 更新ワーカーから窓へ渡す状態文面 (WM_APP_UPDATE で窓が読む)
 static UPDATE_STATUS_TEXT: Mutex<String> = Mutex::new(String::new());
+/// 確認待ちの更新確認 (WM_APP_UPDATE_CONFIRM で窓が取り出す)。
+/// ワーカーが文面と返信チャネルを置いて窓へ知らせ、窓の
+/// スレッドがダイアログを出して結果をチャネルへ返す。窓が
+/// 閉じられるときは取り出して落とし (送信側が消える)、
+/// ワーカーはキャンセル扱いで目覚める
+struct PendingUpdateConfirm {
+    text: String,
+    reply: std::sync::mpsc::Sender<bool>,
+}
+static UPDATE_CONFIRM: Mutex<Option<PendingUpdateConfirm>> = Mutex::new(None);
 static REGION_HWND: Mutex<Hwnd> = Mutex::new(0);
 /// 矩形選択オーバーレイの左上 = 仮想画面の原点 (クライアント座標を
 /// スクリーン座標へ直すために使う)
@@ -870,7 +888,7 @@ unsafe fn show_tray_menu(hwnd: Hwnd) {
     if menu == 0 {
         return;
     }
-    AppendMenuW(menu, 0, ID_TRAY_OPEN as usize, wide("ピッカーを開く").as_ptr());
+    AppendMenuW(menu, 0, ID_TRAY_OPEN as usize, wide("共有の設定を開く").as_ptr());
     let sharing = shared().sharing.load(std::sync::atomic::Ordering::Relaxed);
     // MF_GRAYED (0x1) | MF_DISABLED (0x2)
     AppendMenuW(menu, if sharing { 0 } else { 0x1 | 0x2 }, ID_TRAY_STOP as usize, wide("共有を止める").as_ptr());
@@ -913,9 +931,25 @@ unsafe fn post_update(hwnd: Hwnd, code: usize, text: String) {
     PostMessageW(hwnd, WM_APP_UPDATE, code, 0);
 }
 
+/// 更新するかどうかの確認を窓のスレッドへ委譲する。
+/// ダイアログ自体は WM_APP_UPDATE_CONFIRM を受けた wnd_proc が
+/// 出し、結果はチャネルで返る。窓が閉じられて返信側が消えた
+/// 場合はキャンセルとして扱う
+fn ask_update_confirm(hwnd: Hwnd, text: &str) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    *UPDATE_CONFIRM.lock().unwrap() = Some(PendingUpdateConfirm {
+        text: text.to_string(),
+        reply: tx,
+    });
+    unsafe {
+        PostMessageW(hwnd, WM_APP_UPDATE_CONFIRM, 0, 0);
+    }
+    rx.recv().unwrap_or(false)
+}
+
 /// 「アップデートを確認」の実処理 (ワーカースレッドで動く。curl が
 /// 数十秒掛かっても GUI を固めないため)。確認のダイアログは
-/// このスレッドから出す (TC の確認ダイアログと同じ文面構成)
+/// 窓のスレッドへ委譲する (ask_update_confirm)
 fn run_update_check(hwnd: Hwnd) {
     let current = env!("CARGO_PKG_VERSION");
     let tag = match updater::fetch_latest_tag() {
@@ -934,10 +968,9 @@ fn run_update_check(hwnd: Hwnd) {
         }
         return;
     }
-    let yes = win32::confirm_box(
+    let yes = ask_update_confirm(
         hwnd,
         &format!("新しいバージョン {} があります（現在 v{}）。更新しますか？", tag, current),
-        "TouchCursorMCP",
     );
     if !yes {
         unsafe {
@@ -954,7 +987,7 @@ fn run_update_check(hwnd: Hwnd) {
             if shared().standalone {
                 // 単独モード: その場で再起動して適用まで行う
                 unsafe {
-                    post_update(hwnd, 2, format!("{} に更新しました。再起動します", tag));
+                    post_update(hwnd, 2, format!("{} に更新しました。OK を押すと再起動します。", tag));
                 }
             } else {
                 // お供モード: 差し替えまでに留める。自分で再起動
@@ -964,7 +997,10 @@ fn run_update_check(hwnd: Hwnd) {
                     post_update(
                         hwnd,
                         1,
-                        format!("{} を配置しました。適用には TC の「MCPを再起動」が必要です", tag),
+                        format!(
+                            "{} の準備が完了しました。反映するには TouchCursor の「MCP」タブで「再起動」を押してください。",
+                            tag
+                        ),
                     );
                 }
             }
@@ -2092,7 +2128,7 @@ unsafe fn show_pair_dialog(owner: Hwnd) {
     *DIALOG_HWND.lock().unwrap() = dlg;
     *DIALOG_PAIRING_ID.lock().unwrap() = pairing_id;
     let who = if name.is_empty() {
-        "クライアント がペアリングを求めています".to_string()
+        "クライアントがペアリングを求めています".to_string()
     } else {
         format!("{} がペアリングを求めています", name)
     };
@@ -2244,6 +2280,17 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
                     show_tray_menu(hwnd);
                 }
                 _ => {}
+            }
+            0
+        }
+        WM_APP_UPDATE_CONFIRM => {
+            // 更新ワーカーからの確認依頼。ダイアログは窓の
+            // スレッドであるここで出す (ワーカーから直接出すと
+            // 他スレッド所有の窓をオーナーにする問題がある)。
+            // 結果はチャネルでワーカーへ返す
+            if let Some(pending) = UPDATE_CONFIRM.lock().unwrap().take() {
+                let yes = win32::confirm_box(hwnd, &pending.text, "TouchCursorMCP");
+                let _ = pending.reply.send(yes);
             }
             0
         }
@@ -2401,7 +2448,7 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
                         }
                     } else if region_mode {
                         if s.shared_region.lock().unwrap().is_none() {
-                            set_status(hwnd, "まず「範囲を選ぶ」で矩形を選んでください");
+                            set_status(hwnd, "まず「範囲を選ぶ」で範囲を指定してください");
                             return 0;
                         }
                         *s.scope.lock().unwrap() = "region".to_string();
@@ -2721,6 +2768,10 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
         }
         WM_DESTROY => {
             shared().sharing.store(false, std::sync::atomic::Ordering::SeqCst);
+            // 確認待ちの更新ワーカーがいたら、保留分を取り出して
+            // 落とす (送信側が消え、ワーカーはキャンセル扱いで
+            // 目覚める。窓が無くなるのでダイアログは出せない)
+            let _ = UPDATE_CONFIRM.lock().unwrap().take();
             // 単独モードではトレイアイコンも消す (お供モード
             // では登録されていないので何も起きない)
             tray_remove(hwnd);
@@ -2994,10 +3045,16 @@ pub fn run(shared: Arc<Shared>) {
         // 下位: 読み取りがオフの間はこのチェック自体が無効
         // (グレー) になり、チェックも外れた状態になる
         child(hwnd, "BUTTON", "操作を有効にする", 0x00000003, 32, 106, 352, 22, ID_UIA_INVOKE); // BS_AUTOCHECKBOX
-        // 最小化中の窓を前面に移動可能にするか (既定オフ)。範囲 / モニタ
-        // scope で最小化窓を一覧と対象に含める許可で、操作と
-        // 同じく読み取りの下位 (読み取りがオフの間は無効化
-        // され、チェックも外れる)
+        // 最小化中の窓を前面に移動可能にするか (既定オフ)。
+        // 最小化中の窓は範囲 / モニタ scope でも ui_list には
+        // 常に出る (存在の表示は許可の対象外) ので、この
+        // チェックが門番するのは ui_invoke の restore
+        // (前面への復元) だけ。restore は ui_invoke の
+        // アクションなので、実行には読み取り・操作・この
+        // チェックの 3 つすべてが入っていることが必要
+        // (並びは読み取りの下位に並列だが、条件は 3 つ)。
+        // 操作と同じく読み取りの下位で、読み取りがオフの間は
+        // 無効化され、チェックも外れる
         child(hwnd, "BUTTON", "最小化中の窓を前面に移動可能にする", 0x00000003, 32, 130, 352, 22, ID_UIA_MINIMIZED); // BS_AUTOCHECKBOX
         // 最後の取得の表示。RPC (ui_list / ui_detail) と、この
         // タブの手動取得の両方がここへ出す (Shared の

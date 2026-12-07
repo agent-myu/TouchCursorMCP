@@ -171,7 +171,10 @@ pub fn verify(
     body: &[u8],
     now: i64,
 ) -> bool {
-    if (now - timestamp).abs() > 120 {
+    // abs_diff を使う: (now - timestamp).abs() は timestamp が
+    // i64::MIN 級の値だと減算がオーバーフローする (未認証の
+    // 入力ヘッダなので、極端な値がそのまま届きうる)
+    if now.abs_diff(timestamp) > 120 {
         return false;
     }
     let Ok(key_raw) = STANDARD.decode(key_b64.trim()) else {

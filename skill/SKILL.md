@@ -82,6 +82,9 @@ window to the front, restoring it first if minimized; scope rules
 match screenshot_window),
 `type_text {"text":"..."}` (add `"secure": true` for secrets — see
 the note in the Working loop section), `key {"keys":"ctrl+l"}`,
+`ime_status` (read the foreground window's IME state — open/closed
+and the conversion mode; read-only, never changes the state — see
+the IME notes below),
 `ui_list`, `ui_detail {"title_contains": "...", "name_contains": "..."}`
 and `ui_invoke {"name": "...", "action": "invoke"}` (UI Automation —
 see the dedicated section below; the client passes these through

@@ -79,9 +79,20 @@ pub fn fetch_latest_tag() -> Result<String, String> {
 /// リネーム退避 (現 exe → *.old) の後に新しい exe を置く
 /// ことで差し替えられる。退避分の掃除は次回起動時の
 /// cleanup_stale_old が行う (実行中プロセスのイメージは
-/// 退避名の方に残っているので、その場では消せない)
+/// 退避名の方に残っているので、その場では消せない)。
+/// 差し替えに失敗したら、退避した旧 exe をその場で戻す
+/// (ロールバック。失敗したまま置くと exe が消えた状態に
+/// なる)。一時フォルダは成功・失敗どちらの経路でも最後に
+/// 消す (download_and_replace が担う)
 pub fn download_and_replace(tag: &str) -> Result<Vec<String>, String> {
     let dir = std::env::temp_dir().join("TouchCursorMCP-update");
+    let result = download_and_replace_in(tag, &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+fn download_and_replace_in(tag: &str, dir: &std::path::Path) -> Result<Vec<String>, String> {
+    let dir = dir.to_path_buf();
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
     let zip = dir.join("TouchCursorMCP.zip");
@@ -108,7 +119,10 @@ pub fn download_and_replace(tag: &str) -> Result<Vec<String>, String> {
         return Err("展開に失敗しました".to_string());
     }
     // 実行中でも差し替えられるよう、既存の exe はリネームで退ける
-    // (TC の install_mcp と同じ手順)
+    // (TC の install_mcp と同じ手順)。退避に失敗したらそこで
+    // やめる (退避できない = 差し替え先を掴まれている等で、
+    // 続けても中途半端な状態になるだけ)。配置に失敗したら
+    // 退避した旧 exe を戻してから失敗を返す
     let mut placed: Vec<String> = Vec::new();
     for name in EXE_NAMES {
         let srcf = dir.join(name);
@@ -116,12 +130,22 @@ pub fn download_and_replace(tag: &str) -> Result<Vec<String>, String> {
             continue;
         }
         let dst: PathBuf = exe_dir().join(name);
+        let old = dst.with_extension("old");
+        let mut backed_up = false;
         if dst.exists() {
-            let old = dst.with_extension("old");
             let _ = std::fs::remove_file(&old);
-            let _ = std::fs::rename(&dst, &old);
+            if std::fs::rename(&dst, &old).is_err() {
+                return Err(format!("{} を退避できませんでした", name));
+            }
+            backed_up = true;
         }
         if std::fs::copy(&srcf, &dst).is_err() {
+            if backed_up {
+                // ロールバック: 部分コピーの残骸を消してから
+                // 旧 exe を元の名前へ戻す
+                let _ = std::fs::remove_file(&dst);
+                let _ = std::fs::rename(&old, &dst);
+            }
             return Err("exe の配置に失敗しました".to_string());
         }
         placed.push(name.to_string());

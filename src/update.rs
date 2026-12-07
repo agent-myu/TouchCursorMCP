@@ -43,9 +43,12 @@ pub fn parse_version(s: &str) -> (u32, u32, u32, u32) {
 
 /// releases/latest のリダイレクト先 URL からタグを取り出す。
 /// ".../releases/tag/v0.11.7" の末尾がタグ。'v' で始まらない
-/// ものはタグとして扱わない (TC の install_mcp と同じ判定)
+/// ものはタグとして扱わない (TC の install_mcp と同じ判定)。
+/// "/tag/" の区切りが無い URL はタグではないので None
+/// (rsplit_once で区切りの存在自体を要求する。区切り無しで
+/// 末尾だけ見ると、'v' で始まるだけの文字列をタグと誤認する)
 pub fn extract_tag(final_url: &str) -> Option<String> {
-    let t = final_url.trim().rsplit("/tag/").next()?;
+    let t = final_url.trim().rsplit_once("/tag/")?.1;
     if t.starts_with('v') && t.len() > 1 {
         Some(t.to_string())
     } else {
@@ -105,6 +108,10 @@ mod tests {
         assert_eq!(extract_tag("https://github.com/agent-myu/TouchCursorMCP/releases"), None);
         assert_eq!(extract_tag("https://example.com/tag/abc"), None);
         assert_eq!(extract_tag(""), None);
+        // "/tag/" の区切りが無いのに 'v' で始まるだけの文字列は
+        // タグとして扱わない (rsplit だと誤マッチしていた)
+        assert_eq!(extract_tag("v9.9.9"), None);
+        assert_eq!(extract_tag("https://example.com/releases/v9.9.9"), None);
     }
 
     #[test]

@@ -215,7 +215,13 @@ pub fn resolve_point(origin: Option<(i32, i32)>, x: i32, y: i32) -> (i32, i32) {
 }
 
 pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_json::Value {
-    let get_i = |key: &str| args.get(key).and_then(|v| v.as_i64()).map(|v| v as i32);
+    // i32 に収まらない整数は「指定なし」として扱う (as i32 の
+    // 切り捨てで、巨大な座標が別の座標へ化けるのを防ぐ)
+    let get_i = |key: &str| {
+        args.get(key)
+            .and_then(|v| v.as_i64())
+            .and_then(|v| i32::try_from(v).ok())
+    };
     // mouse_up は例外扱い: ブリッジが mouse_down で押したままの
     // ボタンは、共有が止まっていても・共有範囲の外でも必ず離せる。
     // 離す操作は安全側であり、弾くとボタンが押されたまま残る
@@ -842,17 +848,18 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
                 return err_logged(name, "value is required for set_value".into());
             }
             // move は行き先 (x, y) が必須で、大きさは任意
-            // (省略したら現在の大きさを保つ)
+            // (省略したら現在の大きさを保つ)。大きさを指定する
+            // なら正の値でなければならない (0 以下は矩形として
+            // 意味を持たず、行き先判定も壊れるため先に弾く)
             let move_req = if action.needs_point() {
                 let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
                     return err_logged(name, "x and y are required for move".into());
                 };
-                Some(uia::MoveRequest {
-                    x,
-                    y,
-                    width: get_i("width"),
-                    height: get_i("height"),
-                })
+                let (width, height) = (get_i("width"), get_i("height"));
+                if width.map_or(false, |w| w <= 0) || height.map_or(false, |h| h <= 0) {
+                    return err_logged(name, "width and height for move must be positive".into());
+                }
+                Some(uia::MoveRequest { x, y, width, height })
             } else {
                 None
             };
@@ -1027,7 +1034,7 @@ pub fn tools_list() -> serde_json::Value {
              "inputSchema": s(serde_json::json!({"keys": {"type": "string"}}), serde_json::json!(["keys"]))},
             {"name": "ime_status", "description": "Read the foreground window's IME state: open/closed and the conversion mode (hiragana / katakana / alphanumeric), decoded from the raw IME_CMODE flags. Read-only; never changes the IME state. Returns mode \"unavailable\" with a note when the state cannot be read (e.g. the foreground window has no IME window).",
              "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},
-            {"name": "ui_list", "description": "List the windows UI Automation can see within the sharing scope (hwnd, title, process id, bounding rect, whether UIA answered, rough element count). Read-only. In region scope only windows overlapping the shared region are listed. Requires the owner to have enabled UI Automation in the bridge window.",
+            {"name": "ui_list", "description": "List the windows UI Automation can see within the sharing scope (hwnd, title, process id, bounding rect, whether UIA answered, rough element count). Read-only. In region scope only windows overlapping the shared region are listed - except minimized windows, which are always listed in region / monitor scope too (their rectangle is the off-screen dummy; a window's existence is not gated, though reading or operating it while minimized still is). Requires the owner to have enabled UI Automation in the bridge window.",
              "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},
             {"name": "ui_detail", "description": "Read the UI Automation element tree of one window (hwnd or title_contains; in window scope the shared window is the default and the only target). Returns compact rows (name, control type, absolute bounding rect, is_enabled, is_offscreen, depth), optionally filtered by name_contains / control_type, capped by max_depth / max_items and a time budget; \"truncated\": true means the walk was cut. In region scope the target window must overlap the shared region, and only elements whose bounding-rect center lies inside the region are returned. Read-only: elements are a map - act on the returned rects with the normal input tools. Requires UI Automation enabled by the owner.",
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name_contains": {"type": "string"}, "control_type": {"type": "string"}, "max_depth": {"type": "integer"}, "max_items": {"type": "integer"}}), serde_json::json!([]))},

@@ -104,10 +104,12 @@ pub fn control_type_name(id: i32) -> String {
 /// モニタ scope で「その窓が共有モニタの窓か」を判定する。
 /// 規則は「窓の中心がモニタ矩形の中にあること」。2 面にまたがる
 /// 窓は、面積の過半ではなく中心の所属で決める (単純で、持ち主
-/// にも説明しやすい規則として選んだ)。最小化窓は既定で
-/// 呼び出し側が対象外にし、含める設定のときだけ復元後の
-/// 矩形を渡す (現在の矩形は画面外ダミーで、復元先モニタも
-/// 保存矩形どおりとは限らないため)
+/// にも説明しやすい規則として選んだ)。最小化窓はこの判定の
+/// 対象外: 現在の矩形は画面外ダミーで意味を持たないため、
+/// 呼び出し側は最小化窓をこの判定に通さず、ui_list には
+/// モニタ所属を問わず常に出す (存在の表示は許可の対象外。
+/// 中身の読み取り・操作は最小化中は不可で、前面への復元
+/// restore だけがチェック付きで許可される)
 pub fn window_on_monitor(win: UiRect, monitor: UiRect) -> bool {
     let (cx, cy) = win.center();
     cx >= monitor.left && cx < monitor.right && cy >= monitor.top && cy < monitor.bottom
@@ -461,13 +463,16 @@ pub struct MoveRequest {
 
 impl MoveRequest {
     /// 移動後の外接矩形。幅・高さは、指定があればそれを、
-    /// 無ければ現在の矩形の大きさを使う
+    /// 無ければ現在の矩形の大きさを使う。right / bottom は
+    /// 飽和加算で求める: x / y は操作側から渡る未検証の値で、
+    /// 素の加算だと i32 の範囲を超えて巻き戻り、行き先の
+    /// 中心ルール判定 (element_in_region) が誤動作しうる
     pub fn result_rect(&self, current: UiRect) -> UiRect {
         UiRect {
             left: self.x,
             top: self.y,
-            right: self.x + self.width.unwrap_or_else(|| current.width()),
-            bottom: self.y + self.height.unwrap_or_else(|| current.height()),
+            right: self.x.saturating_add(self.width.unwrap_or_else(|| current.width())),
+            bottom: self.y.saturating_add(self.height.unwrap_or_else(|| current.height())),
         }
     }
 }
@@ -722,6 +727,23 @@ mod tests {
         assert_eq!(mv.result_rect(cur), rect(100, 200, 500, 500));
         let mv = MoveRequest { x: 100, y: 200, width: Some(250), height: Some(150) };
         assert_eq!(mv.result_rect(cur), rect(100, 200, 350, 350));
+    }
+
+    #[test]
+    fn move_request_result_rect_saturates_at_i32_edges() {
+        // 極端な行き先 + 大きさでも巻き戻らない (素の加算だと
+        // right が負側へ回り、行き先の中心判定が壊れる)
+        let cur = rect(0, 0, 100, 100);
+        let mv = MoveRequest { x: i32::MAX - 10, y: i32::MIN + 10, width: Some(1000), height: Some(50) };
+        let r = mv.result_rect(cur);
+        assert_eq!(r.right, i32::MAX);
+        assert_eq!(r.bottom, i32::MIN + 60);
+        // 省略時 (現在の大きさを使う) でも同じ
+        let mv = MoveRequest { x: i32::MAX - 10, y: 0, width: None, height: None };
+        assert_eq!(mv.result_rect(cur).right, i32::MAX);
+        // 中心は i64 計算なので、飽和した矩形でも中心は範囲内に収まる
+        let (cx, _cy) = r.center();
+        assert!(cx > 0);
     }
 
     #[test]
