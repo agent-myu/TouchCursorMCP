@@ -107,6 +107,11 @@ pub struct Shared {
     /// オフ) で、uia_enabled もオンのときだけ効く。ui_invoke は
     /// ピクセル経路を通らず要素を直接叩くため、門番を分けてある
     pub uia_invoke_enabled: Mutex<bool>,
+    /// 最小化中の窓も UIA の対象にするか。読み取りとは別の
+    /// チェックボックス (ini の uia_include_minimized、既定
+    /// オフ) で、uia_enabled もオンのときだけ効く。範囲 /
+    /// モニタ scope で最小化窓を含めるかの門番
+    pub uia_include_minimized: Mutex<bool>,
     /// コンソール窓 (アクションログの表示先) を表示するか
     /// (ピッカーのチェックボックスで持ち主が切り替え、ini に
     /// 保存される)。既定オン。オフでもログ出力自体は止まらず、

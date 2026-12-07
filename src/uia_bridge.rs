@@ -61,6 +61,33 @@ pub fn scope_region(shared: &Shared, scope: &str) -> Option<uia::UiRect> {
     }
 }
 
+/// region / monitor scope のとき、共有範囲・共有モニタの
+/// 矩形を返す (move の行き先の中心ルールの判定用)。
+/// screen / window では None (行き先は無制限)
+pub fn scope_limit_rect(shared: &Shared, scope: &str) -> Option<uia::UiRect> {
+    if scope == "region" || scope == "monitor" {
+        shared.fixed_scope_rect().map(ui_rect)
+    } else {
+        None
+    }
+}
+
+/// 最小化中の窓も対象にする設定 (持ち主のチェック) が
+/// 入っているか
+fn include_minimized(shared: &Shared) -> bool {
+    *shared.uia_include_minimized.lock().unwrap()
+}
+
+/// 窓の判定に使う矩形。最小化窓は現在の矩形が画面外ダミー
+/// なので、含める設定のときは復元後の矩形を使う
+fn membership_rect(w: &win32::WindowInfo) -> Rect {
+    if w.minimized {
+        win32::window_normal_rect(w.hwnd).unwrap_or(w.rect)
+    } else {
+        w.rect
+    }
+}
+
 /// ui_detail / ui_invoke の対象窓を scope 規則で解決する。
 /// 規則は screenshot_window と同じ方向: 窓モードは共有窓だけ
 /// (引数が無ければ共有窓、引数で別の窓を指したら拒否)、
@@ -109,17 +136,17 @@ pub fn uia_target_window(
         let Some(mon) = shared.fixed_scope_rect() else {
             return Err("scope=monitor: no monitor selected".into());
         };
-        // 最小化中の窓は対象外。復元後の矩形で所属を決める
-        // 旧規則は、復元先が保存矩形と違うモニタになることが
-        // あって当てにならない (最小化中はどのモニタにも
-        // 映っていない、で揃える)
-        if target.minimized {
+        // 最小化中の窓は既定で対象外 (最小化中はどのモニタ
+        // にも映っておらず、復元先が保存矩形と違うモニタに
+        // なることもあるため)。含める設定のときだけ、復元
+        // 後の矩形で所属を判定する
+        if target.minimized && !include_minimized(shared) {
             return Err(format!(
                 "scope=monitor: window is minimized: \"{}\"",
                 target.title
             ));
         }
-        if !uia::window_on_monitor(ui_rect(target.rect), ui_rect(mon)) {
+        if !uia::window_on_monitor(ui_rect(membership_rect(&target)), ui_rect(mon)) {
             return Err(format!(
                 "scope=monitor: window is not on the shared monitor: \"{}\"",
                 target.title
@@ -130,11 +157,10 @@ pub fn uia_target_window(
         let Some(region) = shared.fixed_scope_rect() else {
             return Err("scope=region: no region selected".into());
         };
-        // 最小化中の窓は範囲に存在しないものとして対象外
-        // (範囲はピクセル基準の共有で、最小化窓は範囲の
-        // どこにも映っていないため。モニタ scope の復元後
-        // 矩形で見る規則とはここだけ違う)
-        if target.minimized {
+        // 最小化中の窓は既定で範囲に存在しないものとして
+        // 対象外。含める設定のときだけ、復元後の矩形との
+        // 交差で判定する
+        if target.minimized && !include_minimized(shared) {
             return Err(format!(
                 "scope=region: window is minimized: \"{}\"",
                 target.title
@@ -143,7 +169,7 @@ pub fn uia_target_window(
         // 窓の採否は範囲との交差で見る (中心ルールは要素単位
         // の絞り込み用。範囲をすっぽり含む大きな窓でも、その
         // 中の要素は対象になり得るため)
-        if target.rect.intersect(&region).is_none() {
+        if membership_rect(&target).intersect(&region).is_none() {
             return Err(format!(
                 "scope=region: window does not overlap the shared region: \"{}\"",
                 target.title
@@ -165,12 +191,16 @@ pub fn uia_acquire_list(shared: &Shared, scope: &str) -> Result<Vec<uia::ListRow
         let hwnd = *shared.shared_hwnd.lock().unwrap();
         wins.retain(|w| Some(w.hwnd) == hwnd);
     } else if scope == "region" {
-        // 範囲と交差する窓だけ。最小化中の窓は範囲に存在
-        // しないものとして省く (要素単位の絞り込みは
-        // ui_detail / ui_invoke 側の中心ルールが担う)
+        // 範囲と交差する窓だけ。最小化中の窓は、含める
+        // 設定のときだけ復元後の矩形で判定して入れる
+        // (要素単位の絞り込みは ui_detail / ui_invoke 側の
+        // 中心ルールが担う)
         match shared.fixed_scope_rect() {
             Some(region) => {
-                wins.retain(|w| !w.minimized && w.rect.intersect(&region).is_some());
+                let include = include_minimized(shared);
+                wins.retain(|w| {
+                    (include || !w.minimized) && membership_rect(w).intersect(&region).is_some()
+                });
             }
             None => wins.clear(),
         }
@@ -178,8 +208,14 @@ pub fn uia_acquire_list(shared: &Shared, scope: &str) -> Result<Vec<uia::ListRow
         match shared.fixed_scope_rect() {
             Some(mon) => {
                 let mon = ui_rect(mon);
-                // 最小化中の窓は省く (対象窓の解決と同じ規則)
-                wins.retain(|w| !w.minimized && uia::window_on_monitor(ui_rect(w.rect), mon));
+                // 最小化中の窓は、含める設定のときだけ復元
+                // 後の矩形で判定して入れる (対象窓の解決と
+                // 同じ規則)
+                let include = include_minimized(shared);
+                wins.retain(|w| {
+                    (include || !w.minimized)
+                        && uia::window_on_monitor(ui_rect(membership_rect(w)), mon)
+                });
             }
             None => wins.clear(),
         }

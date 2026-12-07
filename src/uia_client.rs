@@ -88,7 +88,10 @@ pub fn walk_window(
 
 /// ui_invoke 用: 対象要素をその場で引き直し、パターンを実行
 /// する。region が Some のときは、中心がその矩形の中にある
-/// 要素だけを候補にする (region scope の中心ルール)
+/// 要素だけを候補にする (region scope の中心ルール)。
+/// move_req は move アクションの移動先、dest_limit は
+/// region / monitor scope での行き先の制限矩形 (移動後の
+/// 中心がその中になければ拒否する)
 pub fn invoke_on_element(
     hwnd: i64,
     query: &uia::TargetQuery,
@@ -96,14 +99,16 @@ pub fn invoke_on_element(
     value: Option<&str>,
     timeout: Duration,
     region: Option<uia::UiRect>,
+    move_req: Option<uia::MoveRequest>,
+    dest_limit: Option<uia::UiRect>,
 ) -> Result<InvokeOutcome, String> {
     #[cfg(windows)]
     {
-        win::invoke_on_element(hwnd, query, action, value, timeout, region)
+        win::invoke_on_element(hwnd, query, action, value, timeout, region, move_req, dest_limit)
     }
     #[cfg(not(windows))]
     {
-        let _ = (hwnd, query, action, value, timeout, region);
+        let _ = (hwnd, query, action, value, timeout, region, move_req, dest_limit);
         Err("UI Automation is only available on Windows".into())
     }
 }
@@ -119,9 +124,10 @@ mod win {
     use windows::Win32::UI::Accessibility::{
         IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
         IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
-        IUIAutomationTreeWalker, IUIAutomationValuePattern, CUIAutomation, TreeScope_Descendants,
+        IUIAutomationTransformPattern, IUIAutomationTreeWalker, IUIAutomationValuePattern,
+        CUIAutomation, TreeScope_Descendants,
         UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_SelectionItemPatternId,
-        UIA_TogglePatternId, UIA_ValuePatternId,
+        UIA_TogglePatternId, UIA_TransformPatternId, UIA_ValuePatternId,
     };
 
     /// ui_invoke の対象探索での走査上限 (深さと訪問数)。
@@ -399,12 +405,16 @@ mod win {
         value: Option<&str>,
         timeout: Duration,
         region: Option<uia::UiRect>,
+        move_req: Option<uia::MoveRequest>,
+        dest_limit: Option<uia::UiRect>,
     ) -> Result<InvokeOutcome, String> {
         let (tx, rx) = mpsc::channel::<Result<InvokeOutcome, String>>();
         let query = query.clone();
         let value = value.map(|v| v.to_string());
         std::thread::spawn(move || {
-            let result = unsafe { do_invoke(hwnd, &query, action, value.as_deref(), region) };
+            let result = unsafe {
+                do_invoke(hwnd, &query, action, value.as_deref(), region, move_req, dest_limit)
+            };
             let _ = tx.send(result);
         });
         match rx.recv_timeout(timeout) {
@@ -422,6 +432,8 @@ mod win {
         action: uia::InvokeAction,
         value: Option<&str>,
         region: Option<uia::UiRect>,
+        move_req: Option<uia::MoveRequest>,
+        dest_limit: Option<uia::UiRect>,
     ) -> Result<InvokeOutcome, String> {
         let uia = new_uia()?;
         let root = element_from_hwnd(&uia, hwnd)?;
@@ -479,7 +491,32 @@ mod win {
             }
         };
         let (el, name, ct) = picked;
-        run_pattern(&el, action, value)?;
+        // move の行き先チェック: scope の制限矩形がある場合、
+        // 移動後の中心がその中になければ実行しない (中心
+        // ルールを行き先にも適用する)
+        if action == uia::InvokeAction::Move {
+            let Some(mv) = move_req else {
+                return Err("move requires x and y".into());
+            };
+            if let Some(limit) = dest_limit {
+                let cur = el.CurrentBoundingRectangle().map_err(|e| {
+                    format!("could not read the element's current rectangle: {}", e)
+                })?;
+                let cur = uia::UiRect {
+                    left: cur.left,
+                    top: cur.top,
+                    right: cur.right,
+                    bottom: cur.bottom,
+                };
+                if !uia::element_in_region(mv.result_rect(cur), limit) {
+                    return Err(
+                        "move destination is outside the shared scope (the moved element's center must stay inside)"
+                            .into(),
+                    );
+                }
+            }
+        }
+        run_pattern(&el, action, value, move_req)?;
         Ok(InvokeOutcome {
             element_name: name,
             control_type: ct,
@@ -493,6 +530,7 @@ mod win {
         el: &IUIAutomationElement,
         action: uia::InvokeAction,
         value: Option<&str>,
+        move_req: Option<uia::MoveRequest>,
     ) -> Result<(), String> {
         let unsupported = || {
             format!(
@@ -541,6 +579,46 @@ mod win {
                     .map_err(|_| unsupported())?;
                 let v = BSTR::from(value.unwrap_or(""));
                 p.SetValue(&v).map_err(failed)
+            }
+            uia::InvokeAction::Move => {
+                let p = el
+                    .GetCurrentPatternAs::<IUIAutomationTransformPattern>(UIA_TransformPatternId)
+                    .map_err(|_| unsupported())?;
+                let Some(mv) = move_req else {
+                    return Err("move requires x and y".into());
+                };
+                // 動かせない要素 (CanMove が false) は、黙って
+                // 失敗させるのでなく理由を返す
+                match p.CurrentCanMove() {
+                    Ok(can) if !can.as_bool() => {
+                        return Err("element cannot be moved (Transform CanMove is false)".into());
+                    }
+                    _ => {}
+                }
+                // 大きさの指定がある場合だけ Resize も使う
+                // (Transform は Move と Resize が別メソッド)
+                if mv.width.is_some() || mv.height.is_some() {
+                    match p.CurrentCanResize() {
+                        Ok(can) if !can.as_bool() => {
+                            return Err(
+                                "element cannot be resized (Transform CanResize is false)".into(),
+                            );
+                        }
+                        _ => {}
+                    }
+                    let cur = el
+                        .CurrentBoundingRectangle()
+                        .map_err(|e| format!("move failed: {}", e))?;
+                    let dest = mv.result_rect(uia::UiRect {
+                        left: cur.left,
+                        top: cur.top,
+                        right: cur.right,
+                        bottom: cur.bottom,
+                    });
+                    p.Resize(dest.width() as f64, dest.height() as f64)
+                        .map_err(failed)?;
+                }
+                p.Move(mv.x as f64, mv.y as f64).map_err(failed)
             }
         }
     }

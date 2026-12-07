@@ -88,6 +88,8 @@ const ID_UIA_FETCH_LIST: i32 = 241;
 const ID_UIA_FETCH_DETAIL: i32 = 242;
 /// 「UIA」タブの取得内容テーブル (ListView)
 const ID_UIA_TABLE: i32 = 243;
+/// 「UIA」タブの「最小化中の窓も対象にする」チェック
+const ID_UIA_MINIMIZED: i32 = 244;
 /// 「設定」タブのバージョン/モード表示 (STATIC)
 const ID_SET_VERSION: i32 = 250;
 /// 「設定」タブの「アップデートを確認」ボタン
@@ -1226,6 +1228,7 @@ unsafe fn apply_tab(hwnd: Hwnd) {
         ID_UIA_HEADING,
         ID_UIA_ENABLE,
         ID_UIA_INVOKE,
+        ID_UIA_MINIMIZED,
         ID_UIA_LAST_LABEL,
         ID_UIA_FETCH_LIST,
         ID_UIA_FETCH_DETAIL,
@@ -2575,9 +2578,9 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
                         "UI Automation (read): {}",
                         if on { "enabled" } else { "disabled" }
                     ));
-                    // 操作は読み取りの下位: 読み取りを切ったら
-                    // 操作も外して無効化する。読み取りを入れ直
-                    // しても操作は自動では戻らない (チェック
+                    // 操作と最小化は読み取りの下位: 読み取りを
+                    // 切ったら両方とも外して無効化する。読み取り
+                    // を入れ直しても自動では戻らない (チェック
                     // し直すのが明示の許可になる)
                     let invoke_h = GetDlgItem(hwnd, ID_UIA_INVOKE);
                     if !on && *s.uia_invoke_enabled.lock().unwrap() {
@@ -2587,6 +2590,14 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
                         log_line("UI Automation (operate): disabled");
                     }
                     EnableWindow(invoke_h, if on { 1 } else { 0 });
+                    let minimized_h = GetDlgItem(hwnd, ID_UIA_MINIMIZED);
+                    if !on && *s.uia_include_minimized.lock().unwrap() {
+                        SendMessageW(minimized_h, BM_SETCHECK as u32, 0, 0);
+                        *s.uia_include_minimized.lock().unwrap() = false;
+                        persist_bool_flag("uia_include_minimized", false);
+                        log_line("UI Automation (include minimized): disabled");
+                    }
+                    EnableWindow(minimized_h, if on { 1 } else { 0 });
                 }
                 ID_UIA_INVOKE => {
                     // UIA の操作 (ui_invoke) の切り替え。その場で
@@ -2600,6 +2611,19 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
                     persist_bool_flag("uia_invoke_enabled", on);
                     log_line(&format!(
                         "UI Automation (operate): {}",
+                        if on { "enabled" } else { "disabled" }
+                    ));
+                }
+                ID_UIA_MINIMIZED => {
+                    // 最小化中の窓も対象にするかの切り替え。
+                    // 操作と同じく読み取りの下位で、その場で
+                    // ini に保存し門番へ即反映される
+                    let s = shared();
+                    let on = SendMessageW(GetDlgItem(hwnd, ID_UIA_MINIMIZED), BM_GETCHECK as u32, 0, 0) == 1;
+                    *s.uia_include_minimized.lock().unwrap() = on;
+                    persist_bool_flag("uia_include_minimized", on);
+                    log_line(&format!(
+                        "UI Automation (include minimized): {}",
                         if on { "enabled" } else { "disabled" }
                     ));
                 }
@@ -2970,12 +2994,17 @@ pub fn run(shared: Arc<Shared>) {
         // 下位: 読み取りがオフの間はこのチェック自体が無効
         // (グレー) になり、チェックも外れた状態になる
         child(hwnd, "BUTTON", "操作を有効にする", 0x00000003, 32, 106, 352, 22, ID_UIA_INVOKE); // BS_AUTOCHECKBOX
+        // 最小化中の窓も対象にするか (既定オフ)。範囲 / モニタ
+        // scope で最小化窓を一覧と対象に含める許可で、操作と
+        // 同じく読み取りの下位 (読み取りがオフの間は無効化
+        // され、チェックも外れる)
+        child(hwnd, "BUTTON", "最小化中の窓も対象にする", 0x00000003, 32, 130, 352, 22, ID_UIA_MINIMIZED); // BS_AUTOCHECKBOX
         // 最後の取得の表示。RPC (ui_list / ui_detail) と、この
         // タブの手動取得の両方がここへ出す (Shared の
         // uia_view 経由で、タイマが反映する)
-        child(hwnd, "STATIC", "最後の取得：まだありません", 0, 16, 140, 368, 20, ID_UIA_LAST_LABEL);
-        child(hwnd, "BUTTON", "窓一覧を取得", 0, 16, 166, 150, 28, ID_UIA_FETCH_LIST);
-        child(hwnd, "BUTTON", "選択した窓の要素を取得", 0, 174, 166, 210, 28, ID_UIA_FETCH_DETAIL);
+        child(hwnd, "STATIC", "最後の取得：まだありません", 0, 16, 164, 368, 20, ID_UIA_LAST_LABEL);
+        child(hwnd, "BUTTON", "窓一覧を取得", 0, 16, 190, 150, 28, ID_UIA_FETCH_LIST);
+        child(hwnd, "BUTTON", "選択した窓の要素を取得", 0, 174, 190, 210, 28, ID_UIA_FETCH_DETAIL);
         // 取得内容の表 (レポート形式の ListView)。列は
         // 名前 / 種別 / 矩形 / 補足
         let uia_table = child(
@@ -2984,9 +3013,9 @@ pub fn run(shared: Arc<Shared>) {
             "",
             0x00000001 | 0x00000004 | 0x00000008 | 0x00800000 | 0x00200000 | 0x00100000, // LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_VSCROLL | WS_HSCROLL
             16,
-            202,
+            226,
             368,
-            272,
+            248,
             ID_UIA_TABLE,
         );
         for (i, (title, width)) in [("名前", 150), ("種別", 60), ("矩形", 105), ("補足", 120)].iter().enumerate() {
@@ -3110,14 +3139,21 @@ pub fn run(shared: Arc<Shared>) {
         if *shared.uia_invoke_enabled.lock().unwrap() {
             SendMessageW(GetDlgItem(hwnd, ID_UIA_INVOKE), BM_SETCHECK as u32, 1, 0);
         }
-        // 操作は読み取りの下位: 読み取りがオフで始まるなら、
-        // 操作はチェックを外して無効化した状態にする (ini に
-        // 操作だけオンが残っていても、見た目と実効を一致させ
-        // る。共有状態への反映だけで ini は書き換えない)
+        if *shared.uia_include_minimized.lock().unwrap() {
+            SendMessageW(GetDlgItem(hwnd, ID_UIA_MINIMIZED), BM_SETCHECK as u32, 1, 0);
+        }
+        // 操作と最小化は読み取りの下位: 読み取りがオフで始まる
+        // なら、両方ともチェックを外して無効化した状態にする
+        // (ini に下位だけオンが残っていても、見た目と実効を
+        // 一致させる。共有状態への反映だけで ini は書き換え
+        // ない)
         if !*shared.uia_enabled.lock().unwrap() {
             SendMessageW(GetDlgItem(hwnd, ID_UIA_INVOKE), BM_SETCHECK as u32, 0, 0);
             *shared.uia_invoke_enabled.lock().unwrap() = false;
             EnableWindow(GetDlgItem(hwnd, ID_UIA_INVOKE), 0);
+            SendMessageW(GetDlgItem(hwnd, ID_UIA_MINIMIZED), BM_SETCHECK as u32, 0, 0);
+            *shared.uia_include_minimized.lock().unwrap() = false;
+            EnableWindow(GetDlgItem(hwnd, ID_UIA_MINIMIZED), 0);
         }
         if *shared.show_console.lock().unwrap() {
             SendMessageW(GetDlgItem(hwnd, ID_CONSOLE), BM_SETCHECK as u32, 1, 0);

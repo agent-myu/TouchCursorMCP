@@ -104,8 +104,9 @@ pub fn control_type_name(id: i32) -> String {
 /// モニタ scope で「その窓が共有モニタの窓か」を判定する。
 /// 規則は「窓の中心がモニタ矩形の中にあること」。2 面にまたがる
 /// 窓は、面積の過半ではなく中心の所属で決める (単純で、持ち主
-/// にも説明しやすい規則として選んだ)。最小化窓は呼び出し側で
-/// 対象外にすること (矩形は画面外ダミーで、復元先モニタも
+/// にも説明しやすい規則として選んだ)。最小化窓は既定で
+/// 呼び出し側が対象外にし、含める設定のときだけ復元後の
+/// 矩形を渡す (現在の矩形は画面外ダミーで、復元先モニタも
 /// 保存矩形どおりとは限らないため)
 pub fn window_on_monitor(win: UiRect, monitor: UiRect) -> bool {
     let (cx, cy) = win.center();
@@ -388,6 +389,7 @@ pub enum InvokeAction {
     Collapse,
     Select,
     SetValue,
+    Move,
 }
 
 impl InvokeAction {
@@ -400,6 +402,7 @@ impl InvokeAction {
             "collapse" => Some(InvokeAction::Collapse),
             "select" => Some(InvokeAction::Select),
             "set_value" => Some(InvokeAction::SetValue),
+            "move" => Some(InvokeAction::Move),
             _ => None,
         }
     }
@@ -413,6 +416,7 @@ impl InvokeAction {
             InvokeAction::Collapse => "collapse",
             InvokeAction::Select => "select",
             InvokeAction::SetValue => "set_value",
+            InvokeAction::Move => "move",
         }
     }
 
@@ -426,12 +430,41 @@ impl InvokeAction {
             InvokeAction::Expand | InvokeAction::Collapse => "ExpandCollapse",
             InvokeAction::Select => "SelectionItem",
             InvokeAction::SetValue => "Value",
+            InvokeAction::Move => "Transform",
         }
     }
 
     /// value 引数を必要とするか (set_value のみ)
     pub fn needs_value(&self) -> bool {
         matches!(self, InvokeAction::SetValue)
+    }
+
+    /// x / y 引数を必要とするか (move のみ)
+    pub fn needs_point(&self) -> bool {
+        matches!(self, InvokeAction::Move)
+    }
+}
+
+/// move アクションの移動先 (画面の絶対座標)。幅・高さは
+/// 任意で、省略したら現在の大きさを保つ
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MoveRequest {
+    pub x: i32,
+    pub y: i32,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+}
+
+impl MoveRequest {
+    /// 移動後の外接矩形。幅・高さは、指定があればそれを、
+    /// 無ければ現在の矩形の大きさを使う
+    pub fn result_rect(&self, current: UiRect) -> UiRect {
+        UiRect {
+            left: self.x,
+            top: self.y,
+            right: self.x + self.width.unwrap_or_else(|| current.width()),
+            bottom: self.y + self.height.unwrap_or_else(|| current.height()),
+        }
     }
 }
 
@@ -661,6 +694,7 @@ mod tests {
             ("collapse", InvokeAction::Collapse, "ExpandCollapse"),
             ("select", InvokeAction::Select, "SelectionItem"),
             ("set_value", InvokeAction::SetValue, "Value"),
+            ("move", InvokeAction::Move, "Transform"),
         ];
         for (s, action, pattern) in cases {
             assert_eq!(InvokeAction::parse(s), Some(action));
@@ -672,6 +706,17 @@ mod tests {
         assert_eq!(InvokeAction::parse("Invoke"), None); // 大文字小文字は区別する
         assert!(InvokeAction::SetValue.needs_value());
         assert!(!InvokeAction::Invoke.needs_value());
+        assert!(InvokeAction::Move.needs_point());
+        assert!(!InvokeAction::Invoke.needs_point());
+    }
+
+    #[test]
+    fn move_request_result_rect_keeps_current_size_by_default() {
+        let cur = rect(10, 20, 410, 320); // 400x300
+        let mv = MoveRequest { x: 100, y: 200, width: None, height: None };
+        assert_eq!(mv.result_rect(cur), rect(100, 200, 500, 500));
+        let mv = MoveRequest { x: 100, y: 200, width: Some(250), height: Some(150) };
+        assert_eq!(mv.result_rect(cur), rect(100, 200, 350, 350));
     }
 
     #[test]

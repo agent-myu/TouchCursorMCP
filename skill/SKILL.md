@@ -157,15 +157,17 @@ Operate is subordinate to read: turning read off also unchecks and
 disables operate. If a call is refused with "UI Automation is disabled",
 the owner has not enabled it — do not retry around it. Window scope
 limits the tools to the shared window, monitor scope to windows on
-the shared monitor (judged by the window's center; minimized
-windows are excluded there too — a minimized window is on no
-monitor, and where it will be restored is not guaranteed). Region
-scope works by a center rule: `ui_list` lists only windows
-overlapping the shared region (minimized windows are likewise
-excluded), and `ui_detail` / `ui_invoke` only return
-or act on elements whose bounding-rect center lies inside the
-region (the target window itself must overlap the region and not
-be minimized).
+the shared monitor (judged by the window's center). In monitor
+and region scope, minimized windows are excluded by default — a
+minimized window is nowhere on screen, and where it will be
+restored is not guaranteed — unless the owner additionally
+enables "最小化中の窓も対象にする" (include minimized) in the
+bridge window, which judges their membership by the restored
+rectangle. Region scope works by a center rule: `ui_list` lists
+only windows overlapping the shared region, and `ui_detail` /
+`ui_invoke` only return or act on elements whose bounding-rect
+center lies inside the region (the target window itself must
+overlap the region).
 
 - `ui_list` orients you: windows with process ids, rects, whether
   UIA answered, and rough element counts.
@@ -183,9 +185,13 @@ be minimized).
 - `ui_invoke {"name": "...", "action": "..."}` is different in
   kind: it actuates the element through its UIA pattern
   (invoke / toggle / expand / collapse / select / set_value with
-  `"value"`), **bypassing the pixel path — it reaches covered and
-  off-screen elements directly**. That is what the second checkbox
-  opts into. The element is re-resolved on every call by name
+  `"value"`, and move with `"x"` / `"y"` in absolute screen
+  coordinates plus optional `"width"` / `"height"` — use move on
+  a window element itself to move that window; in region /
+  monitor scope the destination is refused unless the moved
+  element's center stays inside the shared scope), **bypassing
+  the pixel path — it reaches covered and off-screen elements
+  directly**. That is what the second checkbox opts into. The element is re-resolved on every call by name
   (exact match by default; `"name_contains": true` for substring)
   plus optional `control_type`, within one window (same targeting
   as `ui_detail`). Zero or multiple matches are errors — narrow

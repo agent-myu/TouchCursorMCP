@@ -101,6 +101,7 @@ fn main() {
         auto_start_scope: Mutex::new(loaded.auto_start_scope),
         uia_enabled: Mutex::new(loaded.uia_enabled),
         uia_invoke_enabled: Mutex::new(loaded.uia_invoke_enabled),
+        uia_include_minimized: Mutex::new(loaded.uia_include_minimized),
         show_console: Mutex::new(loaded.show_console),
         uia_view: Mutex::new(UiaViewState {
             seq: 0,
