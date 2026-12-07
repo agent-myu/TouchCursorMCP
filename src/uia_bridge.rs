@@ -72,11 +72,11 @@ pub fn scope_limit_rect(shared: &Shared, scope: &str) -> Option<uia::UiRect> {
     }
 }
 
-/// 最小化中の窓を前面に移動可能にする設定 (持ち主のチェック) が
-/// 入っているか。このチェックの意味は「最小化中の窓を
-/// 一覧に出し、前面への復元 (restore) だけを許可する」
-/// ことで、中身の読み取りや通常の操作は最小化中は範囲 /
-/// モニタのどちらでも許可しない
+/// 「最小化中の窓を前面に移動可能にする」設定 (持ち主の
+/// チェック) が入っているか。このチェックが門番するのは
+/// 前面への復元 (restore) だけで、一覧への表示はチェックに
+/// 関わらず常時行う (最小化中の窓の存在は見える。ただし
+/// 中身の読み取りと通常の操作は最小化中は許可しない)
 fn include_minimized(shared: &Shared) -> bool {
     *shared.uia_include_minimized.lock().unwrap()
 }
@@ -101,7 +101,7 @@ pub fn uia_target_window(
 }
 
 /// ui_invoke の restore アクション専用の対象窓解決。
-/// 最小化中の窓を、含める設定が入っている場合に限り
+/// 最小化中の窓を、前面移動の設定が入っている場合に限り
 /// region / monitor でも通す (それ以外は uia_target_window
 /// と同じ)
 pub fn uia_target_window_for_restore(
@@ -153,11 +153,18 @@ fn uia_target_window_inner(
         };
         if target.minimized {
             // 最小化中の窓は対象外。ただし restore の解決で、
-            // 含める設定が入っているときだけ通す (所属は見
-            // ない。復元先は復元後に通常規則で判定される)
-            if !(for_restore && include_minimized(shared)) {
+            // 前面移動の設定が入っているときだけ通す (所属
+            // は見ない。復元先は復元後に通常規則で判定
+            // される)
+            if !for_restore {
                 return Err(format!(
                     "scope=monitor: window is minimized: \"{}\"",
+                    target.title
+                ));
+            }
+            if !include_minimized(shared) {
+                return Err(format!(
+                    "scope=monitor: window is minimized and bringing minimized windows to the front is not enabled: \"{}\"",
                     target.title
                 ));
             }
@@ -173,11 +180,17 @@ fn uia_target_window_inner(
             return Err("scope=region: no region selected".into());
         };
         if target.minimized {
-            // monitor と同じ規則 (restore の解決 + 含める
-            // 設定のときだけ通す)
-            if !(for_restore && include_minimized(shared)) {
+            // monitor と同じ規則 (restore の解決 + 前面移動
+            // の設定が入っているときだけ通す)
+            if !for_restore {
                 return Err(format!(
                     "scope=region: window is minimized: \"{}\"",
+                    target.title
+                ));
+            }
+            if !include_minimized(shared) {
+                return Err(format!(
+                    "scope=region: window is minimized and bringing minimized windows to the front is not enabled: \"{}\"",
                     target.title
                 ));
             }
@@ -206,20 +219,12 @@ pub fn uia_acquire_list(shared: &Shared, scope: &str) -> Result<Vec<uia::ListRow
         let hwnd = *shared.shared_hwnd.lock().unwrap();
         wins.retain(|w| Some(w.hwnd) == hwnd);
     } else if scope == "region" {
-        // 範囲と交差する窓だけ。最小化中の窓は、含める
-        // 設定のときだけ (復元の発見用に) 矩形を問わず
-        // 入れる (要素単位の絞り込みは ui_detail /
-        // ui_invoke 側の中心ルールが担う)
+        // 範囲と交差する窓だけ。最小化中の窓は矩形を問わず
+        // 常時入れる (存在の表示はチェックの対象外。前面へ
+        // の復元を許可するかどうかだけがチェックの役割)
         match shared.fixed_scope_rect() {
             Some(region) => {
-                let include = include_minimized(shared);
-                wins.retain(|w| {
-                    if w.minimized {
-                        include
-                    } else {
-                        w.rect.intersect(&region).is_some()
-                    }
-                });
+                wins.retain(|w| w.minimized || w.rect.intersect(&region).is_some());
             }
             None => wins.clear(),
         }
@@ -227,16 +232,9 @@ pub fn uia_acquire_list(shared: &Shared, scope: &str) -> Result<Vec<uia::ListRow
         match shared.fixed_scope_rect() {
             Some(mon) => {
                 let mon = ui_rect(mon);
-                // 最小化中の窓は、含める設定のときだけ
-                // (復元の発見用に) 所属を問わず入れる
-                let include = include_minimized(shared);
-                wins.retain(|w| {
-                    if w.minimized {
-                        include
-                    } else {
-                        uia::window_on_monitor(ui_rect(w.rect), mon)
-                    }
-                });
+                // 最小化中の窓は所属を問わず常時入れる
+                // (region と同じ規則)
+                wins.retain(|w| w.minimized || uia::window_on_monitor(ui_rect(w.rect), mon));
             }
             None => wins.clear(),
         }

@@ -107,11 +107,11 @@ pub struct Shared {
     /// オフ) で、uia_enabled もオンのときだけ効く。ui_invoke は
     /// ピクセル経路を通らず要素を直接叩くため、門番を分けてある
     pub uia_invoke_enabled: Mutex<bool>,
-    /// 最小化中の窓も UIA の対象にするか。読み取りとは別の
-    /// チェックボックス (ini の uia_include_minimized、既定
-    /// オフ) で、uia_enabled もオンのときだけ効く。範囲 /
-    /// モニタ scope で最小化窓を一覧に出し、前面への復元
-    /// (restore) だけを許可する門番
+    /// 最小化中の窓を前面に移動可能にするか。読み取りとは
+    /// 別のチェックボックス (ini の uia_include_minimized、
+    /// 既定オフ) で、uia_enabled もオンのときだけ効く。
+    /// 範囲 / モニタ scope で最小化窓への restore だけを
+    /// 許可する門番 (一覧への表示はこの設定に関わらない)
     pub uia_include_minimized: Mutex<bool>,
     /// コンソール窓 (アクションログの表示先) を表示するか
     /// (ピッカーのチェックボックスで持ち主が切り替え、ini に

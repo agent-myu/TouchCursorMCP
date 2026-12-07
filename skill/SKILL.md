@@ -158,14 +158,14 @@ disables operate. If a call is refused with "UI Automation is disabled",
 the owner has not enabled it — do not retry around it. Window scope
 limits the tools to the shared window, monitor scope to windows on
 the shared monitor (judged by the window's center). In monitor
-and region scope, minimized windows are excluded by default — a
-minimized window is nowhere on screen, and where it will be
-restored is not guaranteed. If the owner additionally enables
-"最小化中の窓を前面に移動可能にする" (allow bringing minimized windows to the front) in the bridge
-window, minimized windows appear in `ui_list` there and can be
-brought to the front with `ui_invoke` action `"restore"` — and
-that is all: no reading or other operation while minimized, and
-after a restore the normal scope rules judge its real rectangle.
+and region scope, minimized windows always appear in `ui_list`
+(showing that they exist is not gated), but they are not targets
+for reading or operation while minimized. The one thing that can
+be done with them is bringing them to the front with `ui_invoke`
+action `"restore"`, and only when the owner has enabled
+"最小化中の窓を前面に移動可能にする" (allow bringing minimized
+windows to the front) in the bridge window. After a restore the
+normal scope rules judge the window by its real rectangle.
 Region scope works by a center rule: `ui_list` lists
 only windows overlapping the shared region, and `ui_detail` /
 `ui_invoke` only return or act on elements whose bounding-rect

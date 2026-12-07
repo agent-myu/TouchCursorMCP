@@ -28,10 +28,11 @@ pub struct Config {
     /// 読み取りとは別のチェックボックスで、uia_enabled がオンの
     /// ときだけ効く)
     pub uia_invoke_enabled: bool,
-    /// 最小化中の窓も UIA の対象にするか (既定オフ。範囲 /
-    /// モニタ scope で、最小化窓を一覧に出し、前面への復元
-    /// (restore) だけを許可する。中身の読み取りや通常の操作
-    /// は最小化中は許可しない。読み取りとは別のチェック
+    /// 最小化中の窓を前面に移動可能にするか (既定オフ。
+    /// 範囲 / モニタ scope で、最小化窓への restore
+    /// (ui_invoke) だけを許可する。一覧への表示はこの設定に
+    /// 関わらず常時行い、中身の読み取りや通常の操作は
+    /// 最小化中は許可しない。読み取りとは別のチェック
     /// ボックスで、uia_enabled がオンのときだけ効く)
     pub uia_include_minimized: bool,
     /// コンソール窓 (アクションログの表示先) を表示するか
@@ -83,12 +84,13 @@ uia_enabled=0
 # actuated. Only takes effect while uia_enabled is also on.
 # Default 0; toggled from the sharing window.
 uia_invoke_enabled=0
-# uia_include_minimized=1 additionally lists minimized windows in
-# region / monitor scope and allows bringing them to the front
-# (the ui_invoke restore action) - nothing more: their contents
-# stay off-limits while minimized. Default 0: minimized windows
-# are excluded there entirely. Only takes effect while
-# uia_enabled is also on. Toggled from the sharing window.
+# uia_include_minimized=1 allows bringing minimized windows to
+# the front (the ui_invoke restore action) in region / monitor
+# scope - nothing more: their contents stay off-limits while
+# minimized. Minimized windows are always listed there either
+# way; this setting only gates the restore. Default 0. Only
+# takes effect while uia_enabled is also on. Toggled from the
+# sharing window.
 uia_include_minimized=0
 # show_console=0 hides the console window, applied at
 # startup. Toggled from the sharing window's Log tab. The
