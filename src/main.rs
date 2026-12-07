@@ -10,6 +10,7 @@ mod state;
 mod tools;
 mod uia_bridge;
 mod uia_client;
+mod updater;
 mod win32;
 
 use std::sync::{Arc, Mutex};
@@ -25,6 +26,9 @@ fn main() {
     // ini が無ければ load_config が既定を書く (ブリッジ自身の記録)。
     // 初回でもそのまま起動し、鍵は窓でのペアリング承認で登録する
     let loaded = load_config();
+    // 更新で退避した *.old が残っていたら掃除する (前回プロセスは
+    // 終わっているので、この時点なら消せる)
+    updater::cleanup_stale_old();
     // コンソール非表示の設定なら、できるだけ早い段階で窓を隠す。
     // 隠すだけでコンソールは切り離さないので、以降の println! も
     // 裏でコンソールに残り続ける (再表示すれば履歴ごと読める)
@@ -34,24 +38,40 @@ fn main() {
         // 現れるまでポーリングして隠す方も併走させる
         win32::hide_console_when_ready();
     }
-    // 前提: TouchCursor から起動されること。単独では意味がないので、
-    // 親が TouchCursor.exe でなければ起動しない
-    match win32::parent_process() {
+    // 二重起動制限: 既にインスタンスが居たら、その窓を前面に
+    // 出して自分は終了する (モードは先に居る側が維持される)。
+    // TC から起動された場合も同じで、TC 側は子プロセスの終了を
+    // 見て通常に戻る (単独で常駐中のものは TC には落とせない、
+    // という線引きは単独常駐仕様の判断どおり)
+    if !win32::acquire_single_instance() {
+        // 既存インスタンスが起動の途中 (窓がまだ無い) かもしれ
+        // ないので、少しだけ待って探す
+        for _ in 0..20 {
+            let existing = win32::find_window_by_class("TouchCursorMCPicker");
+            if existing != 0 {
+                win32::bring_to_front(existing);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        return;
+    }
+    // モード判定: 親プロセスが TouchCursor.exe かどうかで決める
+    // (ini には書かない。起動のされ方で毎回決まる性質のもの)。
+    // お供モード (親 = TC) は親の終了を監視して連動終了する。
+    // 単独モード (それ以外の起動: 直接起動・自動起動など) は
+    // 親を監視せず、トレイに常駐する
+    let standalone = match win32::parent_process() {
         Some((parent_pid, name)) if name.eq_ignore_ascii_case("TouchCursor.exe") => {
             std::thread::spawn(move || {
                 win32::wait_parent_exit(parent_pid);
                 println!("[TouchCursorMCP] TouchCursor exited - exiting.");
                 std::process::exit(0);
             });
+            false
         }
-        _ => {
-            win32::message_box(
-                "TouchCursorMCP は TouchCursor から起動してください。\n(TouchCursor のパッドの MCP ボタン、またはトレイの「MCPを開始」)",
-                "TouchCursorMCP",
-            );
-            return;
-        }
-    }
+        _ => true,
+    };
     // 起動バナー (版数と鍵の数) は picker 側で、ログタブの編集
     // コントロールを登録した直後に log_line で出す (ここで
     // println すると窓がまだ無く、タブに届かないため)
@@ -59,6 +79,8 @@ fn main() {
     let shared = Arc::new(Shared {
         bind: loaded.bind,
         port: loaded.port,
+        standalone,
+        server_error: Mutex::new(None),
         keys: Mutex::new(loaded.keys),
         sharing: std::sync::atomic::AtomicBool::new(false),
         scope: Mutex::new(initial_scope),

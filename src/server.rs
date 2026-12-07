@@ -201,7 +201,44 @@ pub fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream) {
 
 pub fn run_server(shared: Arc<Shared>) {
     let addr = format!("{}:{}", shared.bind, shared.port);
-    let listener = TcpListener::bind(&addr).expect("bind failed");
+    // バインドは少し粘る: 自己再起動 (更新の適用) では、後継
+    // プロセスが先代の終了を待たずに上がってくるため、先代が
+    // ポートを手放すまでの僅かな間、競合が起きうる。数秒だけ
+    // 再試行し、それでも駄目なら本当の競合として扱う
+    let mut bind_result = TcpListener::bind(&addr);
+    for _ in 0..20 {
+        if bind_result.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        bind_result = TcpListener::bind(&addr);
+    }
+    let listener = match bind_result {
+        Ok(l) => l,
+        Err(e) => {
+            // バインド失敗 (典型的にはポート使用中 = 別フォルダに
+            // 置いた別コピーが先に待ち受けている) では、黙って
+            // 落ちずに理由を記録してこのスレッドだけ終える。
+            // プロセス自体は残り、ピッカーの状態表示とトレイが
+            // エラーを伝える (単独モードでは常駐したまま待機
+            // する)。勝手に別ポートへは逃げない
+            let msg = format!(
+                "ポート {} は使用中です。別の TouchCursorMCP が動いている可能性があります",
+                shared.port
+            );
+            *shared.server_error.lock().unwrap() = Some(msg.clone());
+            // ログタブにも届くよう、ピッカー (ログ欄) の登録を
+            // 待ってから出す (listening 行と同じ扱い)
+            for _ in 0..500 {
+                if *LOG_EDIT_HWND.lock().unwrap() != 0 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            log_line(&format!("{} (bind {} failed: {})", msg, addr, e));
+            return;
+        }
+    };
     // 「listening」行もログタブに出すため、ピッカー (ログ欄) の
     // 登録が済むまで表示だけ待つ。bind は済んでいるので接続は
     // バックログに溜まり、リッスン開始自体は遅れない。GUI が

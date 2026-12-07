@@ -8,9 +8,12 @@ use touchcursor_mcp::frame;
 use touchcursor_mcp::scope;
 use touchcursor_mcp::uia;
 
+use touchcursor_mcp::update;
+
 use crate::config::{persist_bool_flag, persist_frame_settings, persist_keys, persist_scope_settings};
 use crate::pairing::begin_pairing_cooldown;
 use crate::state::{log_line, register_log_edit, PairStatus, Shared, UiaSnapshot};
+use crate::updater;
 use crate::uia_bridge::{publish_uia_fetch_error, publish_uia_snapshot, uia_acquire_detail, uia_acquire_list};
 use crate::win32;
 
@@ -85,6 +88,25 @@ const ID_UIA_FETCH_LIST: i32 = 241;
 const ID_UIA_FETCH_DETAIL: i32 = 242;
 /// 「UIA」タブの取得内容テーブル (ListView)
 const ID_UIA_TABLE: i32 = 243;
+/// 「設定」タブのバージョン/モード表示 (STATIC)
+const ID_SET_VERSION: i32 = 250;
+/// 「設定」タブの「更新を確認」ボタン
+const ID_SET_UPDATE: i32 = 251;
+/// 「設定」タブの更新状態表示 (STATIC)
+const ID_SET_UPDATE_STATUS: i32 = 252;
+/// 「設定」タブの「Windows の起動時に自動で立ち上げる」チェック
+const ID_SET_AUTOSTART: i32 = 253;
+/// トレイメニューの項目 ID (WM_COMMAND ではなく TrackPopupMenu の
+/// 戻り値で受けるので、コントロール ID とは別枠でよい)
+const ID_TRAY_OPEN: i32 = 401;
+const ID_TRAY_STOP: i32 = 402;
+const ID_TRAY_EXIT: i32 = 403;
+/// トレイアイコンからのコールバック (WM_APP + 20)
+const WM_APP_TRAY: u32 = 0x8000 + 20;
+/// 更新ワーカー → 窓への完了通知 (WM_APP + 21)。wparam:
+/// 0 = 状態表示の更新だけ (処理は継続中)、1 = 完了 (ボタンを
+/// 再有効化)、2 = 完了 + 自己再起動 (単独モードでの更新適用)
+const WM_APP_UPDATE: u32 = 0x8000 + 21;
 
 /// ListView (SysListView32) のメッセージと構造体まわり
 const LVM_FIRST: usize = 0x1000;
@@ -339,6 +361,89 @@ extern "system" {
     fn RegOpenKeyExW(key: isize, sub: *const u16, opt: u32, sam: u32, result: *mut isize) -> i32;
     fn RegQueryValueExW(key: isize, name: *const u16, res: *mut u32, typ: *mut u32, data: *mut u8, len: *mut u32) -> i32;
     fn RegCloseKey(key: isize) -> i32;
+    fn RegCreateKeyExW(key: isize, sub: *const u16, res: u32, class: *const u16, opt: u32, sam: u32, sec: *const c_void, result: *mut isize, disp: *mut u32) -> i32;
+    fn RegSetValueExW(key: isize, name: *const u16, res: u32, typ: u32, data: *const u8, len: u32) -> i32;
+    fn RegDeleteValueW(key: isize, name: *const u16) -> i32;
+}
+
+// ---------- トレイ (単独モード) まわりの FFI ----------
+
+/// NOTIFYICONDATAW (トレイアイコンの登録/更新/削除に使う。
+/// cbSize で伝える分だけ OS が読むが、構造は現行の定義どおり
+/// フルに持つ)
+#[repr(C)]
+struct NotifyIconDataW {
+    cb_size: u32,
+    hwnd: Hwnd,
+    id: u32,
+    flags: u32,
+    callback_message: u32,
+    icon: isize,
+    tip: [u16; 128],
+    state: u32,
+    state_mask: u32,
+    info: [u16; 256],
+    version: u32,
+    info_title: [u16; 64],
+    info_flags: u32,
+    guid: [u8; 16],
+    balloon_icon: isize,
+}
+
+/// ICONINFO (プログラム生成アイコン用)
+#[repr(C)]
+struct IconInfo {
+    icon: i32,
+    x_hotspot: u32,
+    y_hotspot: u32,
+    mask_bitmap: isize,
+    color_bitmap: isize,
+}
+
+/// BITMAPINFO (DIB セクション作成用。色テーブルは 32bpp では不使用)
+#[repr(C)]
+struct BitmapInfoT {
+    size: u32,
+    width: i32,
+    height: i32,
+    planes: u16,
+    bit_count: u16,
+    compression: u32,
+    size_image: u32,
+    x_pels: i32,
+    y_pels: i32,
+    clr_used: u32,
+    clr_important: u32,
+    colors: [u32; 1],
+}
+
+/// GetCursorPos の受け先
+#[repr(C)]
+#[derive(Default)]
+struct CursorPt {
+    x: i32,
+    y: i32,
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn Shell_NotifyIconW(msg: u32, data: *mut NotifyIconDataW) -> i32;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn CreatePopupMenu() -> Hwnd;
+    fn AppendMenuW(menu: Hwnd, flags: u32, id: usize, text: *const u16) -> i32;
+    fn DestroyMenu(menu: Hwnd) -> i32;
+    fn TrackPopupMenu(menu: Hwnd, flags: u32, x: i32, y: i32, res: i32, hwnd: Hwnd, rect: *const c_void) -> u32;
+    fn GetCursorPos(pt: *mut CursorPt) -> i32;
+    fn CreateIconIndirect(info: *const IconInfo) -> isize;
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    fn CreateDIBSection(hdc: isize, info: *const BitmapInfoT, usage: u32, bits: *mut *mut c_void, section: isize, offset: u32) -> isize;
+    fn CreateBitmap(w: i32, h: i32, planes: u32, bit_count: u32, bits: *const c_void) -> isize;
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -377,6 +482,19 @@ static THEME_COLORS: Mutex<(u32, u32)> = Mutex::new((0, 0));
 static DIALOG_HWND: Mutex<Hwnd> = Mutex::new(0);
 /// ダイアログが表示しているペアリングの id (別の要求に化けたら閉じる)
 static DIALOG_PAIRING_ID: Mutex<String> = Mutex::new(String::new());
+/// トレイアイコンを登録済みかどうかと、表示済みの状態
+/// (0 = 待機 / 1 = 共有中 / 2 = エラー。-1 = 未表示)。
+/// 状態が変わったときだけ NIM_MODIFY するために使う
+static TRAY_ADDED: Mutex<bool> = Mutex::new(false);
+static TRAY_STATE: Mutex<i32> = Mutex::new(-1);
+/// 状態別の生成済みアイコン (待機/共有中/エラーの順。遅延生成)
+static TRAY_ICONS: Mutex<[isize; 3]> = Mutex::new([0; 3]);
+/// サーバエラー (ポート使用中) を状態行へ表示済みかどうか
+static SERVER_ERR_SHOWN: Mutex<bool> = Mutex::new(false);
+/// 更新確認の実行中フラグ (二重起動の防止)
+static UPDATE_BUSY: Mutex<bool> = Mutex::new(false);
+/// 更新ワーカーから窓へ渡す状態文面 (WM_APP_UPDATE で窓が読む)
+static UPDATE_STATUS_TEXT: Mutex<String> = Mutex::new(String::new());
 static REGION_HWND: Mutex<Hwnd> = Mutex::new(0);
 /// 矩形選択オーバーレイの左上 = 仮想画面の原点 (クライアント座標を
 /// スクリーン座標へ直すために使う)
@@ -508,6 +626,353 @@ unsafe fn picker_apply_theme(hwnd: Hwnd) {
 
 unsafe fn set_status(hwnd: Hwnd, text: &str) {
     SetWindowTextW(GetDlgItem(hwnd, ID_STATUS), wide(text).as_ptr());
+}
+
+// ---------- 自動起動 (HKCU Run キー) ----------
+
+const RUN_KEY_PATH: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_VALUE_NAME: &str = "TouchCursorMCP";
+const KEY_QUERY_VALUE: u32 = 0x0001;
+const KEY_SET_VALUE: u32 = 0x0002;
+const REG_SZ: u32 = 1;
+
+/// 自動起動が登録されているか (Run キーに自分の値があるか)。
+/// 値の中身までは見ない (登録の有無がチェックの意味なので)
+fn autostart_enabled() -> bool {
+    unsafe {
+        let mut key: isize = 0;
+        let sub = wide(RUN_KEY_PATH);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_QUERY_VALUE, &mut key) != 0 {
+            return false;
+        }
+        let name = wide(RUN_VALUE_NAME);
+        let mut len: u32 = 0;
+        let rc = RegQueryValueExW(key, name.as_ptr(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut len);
+        RegCloseKey(key);
+        rc == 0
+    }
+}
+
+/// 自動起動の登録/解除。登録値は自分の exe パス (空白を含む
+/// パスでも壊れないよう引用符で囲む)。管理者権限は不要
+/// (HKCU のため)。タスクスケジューラは使わない
+fn set_autostart(on: bool) -> Result<(), String> {
+    // exe パスはキーを開く前に解決する (途中で ? で抜けると
+    // キーのハンドルを閉じ損ねるため)
+    let exe_value = if on {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("自分の exe パスが分かりません: {}", e))?;
+        Some(wide(&format!("\"{}\"", exe.display())))
+    } else {
+        None
+    };
+    unsafe {
+        let mut key: isize = 0;
+        let sub = wide(RUN_KEY_PATH);
+        let rc = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            sub.as_ptr(),
+            0,
+            std::ptr::null(),
+            0,
+            KEY_SET_VALUE | KEY_QUERY_VALUE,
+            std::ptr::null(),
+            &mut key,
+            std::ptr::null_mut(),
+        );
+        if rc != 0 {
+            return Err(format!("Run キーを開けませんでした ({})", rc));
+        }
+        let name = wide(RUN_VALUE_NAME);
+        let result = if let Some(value) = &exe_value {
+            let bytes = std::slice::from_raw_parts(value.as_ptr() as *const u8, value.len() * 2);
+            let rc = RegSetValueExW(key, name.as_ptr(), 0, REG_SZ, bytes.as_ptr(), bytes.len() as u32);
+            if rc == 0 { Ok(()) } else { Err(format!("登録に失敗しました ({})", rc)) }
+        } else {
+            let rc = RegDeleteValueW(key, name.as_ptr());
+            // 値が無い (ERROR_FILE_NOT_FOUND = 2) のは解除済み
+            // ということなので成功扱い
+            if rc == 0 || rc == 2 { Ok(()) } else { Err(format!("解除に失敗しました ({})", rc)) }
+        };
+        RegCloseKey(key);
+        result
+    }
+}
+
+// ---------- トレイ (単独モードのみ) ----------
+
+const NIM_ADD: u32 = 0;
+const NIM_MODIFY: u32 = 1;
+const NIM_DELETE: u32 = 2;
+/// NIF_MESSAGE | NIF_ICON | NIF_TIP
+const NIF_ALL: u32 = 0x1 | 0x2 | 0x4;
+const TRAY_UID: u32 = 1;
+
+/// 現在のトレイ状態 (0 = 待機 / 1 = 共有中 / 2 = エラー)
+fn tray_state_now() -> i32 {
+    let s = shared();
+    if s.server_error.lock().unwrap().is_some() {
+        2
+    } else if s.sharing.load(std::sync::atomic::Ordering::Relaxed) {
+        1
+    } else {
+        0
+    }
+}
+
+fn tray_tip(state: i32) -> &'static str {
+    match state {
+        1 => "TouchCursorMCP（単独モード）: 共有中",
+        2 => "TouchCursorMCP（単独モード）: エラー（ポート使用中）",
+        _ => "TouchCursorMCP（単独モード）: 待機中",
+    }
+}
+
+/// 状態色のアイコンをプログラム生成する (32x32 の単色四角 +
+/// 白枠。色: 待機 = グレー、共有中 = 緑、エラー = 赤)。
+/// 生成したアイコンは状態ごとにキャッシュする
+unsafe fn tray_icon(state: i32) -> isize {
+    let mut icons = TRAY_ICONS.lock().unwrap();
+    let cached = icons[state as usize];
+    if cached != 0 {
+        return cached;
+    }
+    let (r, g, b): (u32, u32, u32) = match state {
+        1 => (0x2E, 0x9E, 0x4F),
+        2 => (0xD8, 0x3A, 0x28),
+        _ => (0x80, 0x80, 0x80),
+    };
+    let fill: u32 = 0xFF00_0000 | (r << 16) | (g << 8) | b;
+    let border: u32 = 0xFFFF_FFFF;
+    let info = BitmapInfoT {
+        size: std::mem::size_of::<BitmapInfoT>() as u32 - 4,
+        width: 32,
+        height: -32, // 負 = 上から下への並び (書き込み順と一致させる)
+        planes: 1,
+        bit_count: 32,
+        compression: 0,
+        size_image: 0,
+        x_pels: 0,
+        y_pels: 0,
+        clr_used: 0,
+        clr_important: 0,
+        colors: [0; 1],
+    };
+    let mut bits: *mut c_void = std::ptr::null_mut();
+    let dib = CreateDIBSection(0, &info, 0, &mut bits, 0, 0);
+    if dib == 0 || bits.is_null() {
+        return 0;
+    }
+    let px = bits as *mut u32;
+    for y in 0..32 {
+        for x in 0..32 {
+            let on_edge = x < 2 || y < 2 || x >= 30 || y >= 30;
+            *px.add(y * 32 + x) = if on_edge { border } else { fill };
+        }
+    }
+    // マスクは全 0 (= 全面不透明)。1bpp 32x32 は 128 バイト
+    let mask_bits = [0u8; 128];
+    let mask = CreateBitmap(32, 32, 1, 1, mask_bits.as_ptr() as *const c_void);
+    let ii = IconInfo { icon: 1, x_hotspot: 0, y_hotspot: 0, mask_bitmap: mask, color_bitmap: dib };
+    let h = CreateIconIndirect(&ii);
+    DeleteObject(mask);
+    DeleteObject(dib);
+    if h != 0 {
+        icons[state as usize] = h;
+    }
+    h
+}
+
+/// Shell_NotifyIconW へ渡すデータを現在の状態で組み立てる
+unsafe fn tray_data(hwnd: Hwnd, state: i32) -> NotifyIconDataW {
+    let mut data = NotifyIconDataW {
+        cb_size: std::mem::size_of::<NotifyIconDataW>() as u32,
+        hwnd,
+        id: TRAY_UID,
+        flags: NIF_ALL,
+        callback_message: WM_APP_TRAY,
+        icon: tray_icon(state),
+        tip: [0; 128],
+        state: 0,
+        state_mask: 0,
+        info: [0; 256],
+        version: 0,
+        info_title: [0; 64],
+        info_flags: 0,
+        guid: [0; 16],
+        balloon_icon: 0,
+    };
+    for (i, u) in tray_tip(state).encode_utf16().enumerate() {
+        if i < 127 {
+            data.tip[i] = u;
+        }
+    }
+    data
+}
+
+/// トレイアイコンを登録する (単独モードの起動時に 1 回)
+unsafe fn tray_add(hwnd: Hwnd) {
+    let state = tray_state_now();
+    let mut data = tray_data(hwnd, state);
+    if Shell_NotifyIconW(NIM_ADD, &mut data) != 0 {
+        *TRAY_ADDED.lock().unwrap() = true;
+        *TRAY_STATE.lock().unwrap() = state;
+    }
+}
+
+/// トレイの状態表示を実態へ追随させる (1 秒タイマから)。
+/// 状態が変わったときだけ更新する
+unsafe fn tray_sync(hwnd: Hwnd) {
+    if !*TRAY_ADDED.lock().unwrap() {
+        return;
+    }
+    let state = tray_state_now();
+    if state == *TRAY_STATE.lock().unwrap() {
+        return;
+    }
+    let mut data = tray_data(hwnd, state);
+    if Shell_NotifyIconW(NIM_MODIFY, &mut data) != 0 {
+        *TRAY_STATE.lock().unwrap() = state;
+    }
+}
+
+/// トレイアイコンを消す (終了時)
+unsafe fn tray_remove(hwnd: Hwnd) {
+    if !*TRAY_ADDED.lock().unwrap() {
+        return;
+    }
+    let mut data = tray_data(hwnd, 0);
+    data.flags = 0;
+    data.icon = 0;
+    Shell_NotifyIconW(NIM_DELETE, &mut data);
+    *TRAY_ADDED.lock().unwrap() = false;
+    *TRAY_STATE.lock().unwrap() = -1;
+}
+
+/// 共有を止める (「共有を止める」ボタンとトレイメニューで共用)
+unsafe fn stop_sharing(hwnd: Hwnd) {
+    let s = shared();
+    s.sharing.store(false, std::sync::atomic::Ordering::SeqCst);
+    set_sharing_ui(hwnd, false);
+    set_status(hwnd, "停止しました");
+    log_line("sharing stopped");
+    update_frame();
+}
+
+/// トレイの右クリックメニュー。選択は TrackPopupMenu の
+/// 戻り値で受け、その場で実行する。合成クリックでは項目が
+/// 発火しない既知の制約があるため、操作は物理クリック前提
+unsafe fn show_tray_menu(hwnd: Hwnd) {
+    let menu = CreatePopupMenu();
+    if menu == 0 {
+        return;
+    }
+    AppendMenuW(menu, 0, ID_TRAY_OPEN as usize, wide("ピッカーを開く").as_ptr());
+    let sharing = shared().sharing.load(std::sync::atomic::Ordering::Relaxed);
+    // MF_GRAYED (0x1) | MF_DISABLED (0x2)
+    AppendMenuW(menu, if sharing { 0 } else { 0x1 | 0x2 }, ID_TRAY_STOP as usize, wide("共有を止める").as_ptr());
+    AppendMenuW(menu, 0, ID_TRAY_EXIT as usize, wide("終了").as_ptr());
+    let mut pt = CursorPt::default();
+    GetCursorPos(&mut pt);
+    // メニューを出した窓を前面にしておかないと、よそを
+    // クリックしたときにメニューが閉じない (定番の作法)
+    SetForegroundWindow(hwnd);
+    // TPM_RIGHTBUTTON | TPM_RETURNCMD
+    let cmd = TrackPopupMenu(menu, 0x0002 | 0x0100, pt.x, pt.y, 0, hwnd, std::ptr::null());
+    DestroyMenu(menu);
+    match cmd as i32 {
+        ID_TRAY_OPEN => {
+            win32::bring_to_front(hwnd);
+        }
+        ID_TRAY_STOP => {
+            if shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
+                stop_sharing(hwnd);
+            }
+        }
+        ID_TRAY_EXIT => {
+            // 共有を止め、アイコンを消してから窓を閉じる
+            // (WM_DESTROY が終了処理の本体)
+            shared().sharing.store(false, std::sync::atomic::Ordering::SeqCst);
+            tray_remove(hwnd);
+            DestroyWindow(hwnd);
+        }
+        _ => {}
+    }
+}
+
+// ---------- 更新確認 (設定タブ) ----------
+
+/// 更新ワーカーから窓へ状態文面を渡し、完了コードを送る
+/// (code は WM_APP_UPDATE の wparam: 0 = 継続中 / 1 = 完了 /
+/// 2 = 完了 + 自己再起動)
+unsafe fn post_update(hwnd: Hwnd, code: usize, text: String) {
+    *UPDATE_STATUS_TEXT.lock().unwrap() = text;
+    PostMessageW(hwnd, WM_APP_UPDATE, code, 0);
+}
+
+/// 「更新を確認」の実処理 (ワーカースレッドで動く。curl が
+/// 数十秒掛かっても GUI を固めないため)。確認のダイアログは
+/// このスレッドから出す (TC の確認ダイアログと同じ文面構成)
+fn run_update_check(hwnd: Hwnd) {
+    let current = env!("CARGO_PKG_VERSION");
+    let tag = match updater::fetch_latest_tag() {
+        Ok(t) => t,
+        Err(e) => {
+            log_line(&format!("update check failed: {}", e.replace('\n', " ")));
+            unsafe {
+                post_update(hwnd, 1, format!("更新を確認できませんでした: {}", e.lines().next().unwrap_or("")));
+            }
+            return;
+        }
+    };
+    if !update::is_newer(&tag, current) {
+        unsafe {
+            post_update(hwnd, 1, format!("最新版です (v{})", current));
+        }
+        return;
+    }
+    let yes = win32::confirm_box(
+        hwnd,
+        &format!("新しいバージョン {} があります（現在 v{}）。更新しますか？", tag, current),
+        "TouchCursorMCP",
+    );
+    if !yes {
+        unsafe {
+            post_update(hwnd, 1, "更新をキャンセルしました".to_string());
+        }
+        return;
+    }
+    unsafe {
+        post_update(hwnd, 0, "ダウンロード中…".to_string());
+    }
+    match updater::download_and_replace(&tag) {
+        Ok(placed) => {
+            log_line(&format!("update placed: {} ({})", tag, placed.join(", ")));
+            if shared().standalone {
+                // 単独モード: その場で再起動して適用まで行う
+                unsafe {
+                    post_update(hwnd, 2, format!("{} に更新しました。再起動します", tag));
+                }
+            } else {
+                // お供モード: 差し替えまでに留める。自分で再起動
+                // すると親が TC でないプロセスとして上がり直し、
+                // 単独モードに化けてしまうため
+                unsafe {
+                    post_update(
+                        hwnd,
+                        1,
+                        format!("{} を配置しました。適用には TC の「MCPを再起動」が必要です", tag),
+                    );
+                }
+            }
+        }
+        Err(e) => {
+            log_line(&format!("update failed: {}", e.replace('\n', " ")));
+            unsafe {
+                post_update(hwnd, 1, format!("更新に失敗しました: {}", e.lines().next().unwrap_or("")));
+            }
+        }
+    }
 }
 
 unsafe fn refresh_window_list(hwnd: Hwnd) {
@@ -729,7 +1194,8 @@ unsafe fn try_auto_start(hwnd: Hwnd) {
     update_frame();
 }
 
-/// 現在のタブ (0 = 共有 / 1 = ペアリング・鍵 / 2 = UIA / 3 = ログ)
+/// 現在のタブ (0 = 共有 / 1 = ペアリング・鍵 / 2 = UIA /
+/// 3 = ログ / 4 = 設定)
 unsafe fn current_tab(hwnd: Hwnd) -> isize {
     let tab = GetDlgItem(hwnd, ID_TAB);
     if tab == 0 {
@@ -746,6 +1212,7 @@ unsafe fn apply_tab(hwnd: Hwnd) {
     let keys_tab = tab == 1;
     let uia_tab = tab == 2;
     let log_tab = tab == 3;
+    let settings_tab = tab == 4;
     for id in [ID_PAIR, ID_KEY_LABEL, ID_KEY_LIST, ID_KEY_DELETE] {
         ShowWindow(GetDlgItem(hwnd, id), if keys_tab { 5 } else { 0 });
     }
@@ -762,6 +1229,9 @@ unsafe fn apply_tab(hwnd: Hwnd) {
     }
     for id in [ID_CONSOLE, ID_LOG_EDIT] {
         ShowWindow(GetDlgItem(hwnd, id), if log_tab { 5 } else { 0 });
+    }
+    for id in [ID_SET_VERSION, ID_SET_UPDATE, ID_SET_UPDATE_STATUS, ID_SET_AUTOSTART] {
+        ShowWindow(GetDlgItem(hwnd, id), if settings_tab { 5 } else { 0 });
     }
     // 状態行 (ID_STATUS) はタブの外 (窓の下部固定) にあるので、
     // どのグループにも入れず常に見せたままにする
@@ -1752,6 +2222,48 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
             show_pair_dialog(hwnd);
             0
         }
+        WM_APP_TRAY => {
+            // トレイアイコンからのコールバック。lparam の下位
+            // ワードがマウスメッセージ (単独モードのときだけ
+            // アイコンが登録されている)
+            let mouse = (l & 0xFFFF) as u32;
+            match mouse {
+                // WM_LBUTTONUP / WM_LBUTTONDBLCLK: ピッカーを前面へ
+                0x0202 | 0x0203 => {
+                    win32::bring_to_front(hwnd);
+                }
+                // WM_RBUTTONUP / WM_CONTEXTMENU: メニューを出す
+                0x0205 | 0x007B => {
+                    show_tray_menu(hwnd);
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_APP_UPDATE => {
+            // 更新ワーカーからの通知。状態文面を表示し、完了
+            // コードではボタンを戻す。2 (単独モードの適用)
+            // では後継を起動して自分は終わる
+            let text = UPDATE_STATUS_TEXT.lock().unwrap().clone();
+            SetWindowTextW(GetDlgItem(hwnd, ID_SET_UPDATE_STATUS), wide(&text).as_ptr());
+            if w == 1 || w == 2 {
+                *UPDATE_BUSY.lock().unwrap() = false;
+                EnableWindow(GetDlgItem(hwnd, ID_SET_UPDATE), 1);
+            }
+            if w == 2 {
+                // 二重起動制限に引っかからないよう、先に
+                // ミューテックスを手放してから後継を起動する
+                // (TC の更新適用と同じ手順)。終了は
+                // DestroyWindow 経由 (WM_DESTROY の後片付け
+                // を通すため)
+                win32::release_single_instance();
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe).spawn();
+                }
+                DestroyWindow(hwnd);
+            }
+            0
+        }
         WM_APP_REGION => {
             // 矩形選択が終わった: 選択中ラベルの表示を最新にする
             let label = match *shared().shared_region.lock().unwrap() {
@@ -1785,6 +2297,20 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
                 if pending {
                     show_pair_dialog(hwnd);
                 }
+                // サーバエラー (ポート使用中) が記録されていたら
+                // 一度だけ状態行へ出す (ログには run_server が
+                // 既に出している)。黙って待ち受けなしで動いて
+                // いる状態にしないための表示
+                if !*SERVER_ERR_SHOWN.lock().unwrap() {
+                    let err = shared().server_error.lock().unwrap().clone();
+                    if let Some(msg) = err {
+                        *SERVER_ERR_SHOWN.lock().unwrap() = true;
+                        set_status(hwnd, &msg);
+                    }
+                }
+                // トレイの状態表示 (待機/共有中/エラー) を追随
+                // させる (単独モードで登録されているときだけ)
+                tray_sync(hwnd);
             }
             0
         }
@@ -1973,12 +2499,39 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
                     update_frame();
                 }
                 ID_STOP => {
-                    let s = shared();
-                    s.sharing.store(false, std::sync::atomic::Ordering::SeqCst);
-                    set_sharing_ui(hwnd, false);
-                    set_status(hwnd, "停止しました");
-                    log_line("sharing stopped");
-                    update_frame();
+                    stop_sharing(hwnd);
+                }
+                ID_SET_UPDATE => {
+                    // 「更新を確認」: 実処理はワーカースレッドで
+                    // 行い、結果は WM_APP_UPDATE で受け取る
+                    let mut busy = UPDATE_BUSY.lock().unwrap();
+                    if !*busy {
+                        *busy = true;
+                        drop(busy);
+                        EnableWindow(GetDlgItem(hwnd, ID_SET_UPDATE), 0);
+                        SetWindowTextW(GetDlgItem(hwnd, ID_SET_UPDATE_STATUS), wide("確認中…").as_ptr());
+                        std::thread::spawn(move || run_update_check(hwnd));
+                    }
+                }
+                ID_SET_AUTOSTART => {
+                    // 自動起動 (HKCU Run) の切り替え。レジストリ
+                    // の状態そのものが設定なので ini には書かない。
+                    // 失敗したらチェックを実態へ戻す
+                    let on = SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_GETCHECK as u32, 0, 0) == 1;
+                    match set_autostart(on) {
+                        Ok(()) => {
+                            log_line(&format!(
+                                "autostart at logon: {}",
+                                if on { "enabled" } else { "disabled" }
+                            ));
+                        }
+                        Err(e) => {
+                            log_line(&format!("autostart change failed: {}", e));
+                            let actual = autostart_enabled();
+                            SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_SETCHECK as u32, if actual { 1 } else { 0 }, 0);
+                            set_status(hwnd, "自動起動の変更に失敗しました");
+                        }
+                    }
                 }
                 ID_AUTO_START => {
                     // 「起動時に前回の範囲で共有する」の切り替え。
@@ -2130,6 +2683,9 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
         }
         WM_DESTROY => {
             shared().sharing.store(false, std::sync::atomic::Ordering::SeqCst);
+            // 単独モードではトレイアイコンも消す (お供モード
+            // では登録されていないので何も起きない)
+            tray_remove(hwnd);
             PostQuitMessage(0);
             0
         }
@@ -2304,8 +2860,8 @@ pub fn run(shared: Arc<Shared>) {
         );
         *PREVIEW_HWND.lock().unwrap() = ph;
         // 上部のタブで「共有」「ペアリング・鍵」「UIA」「ログ」
-        // を切り替える (鍵まわりを同じ窓に積んだら縦に収まら
-        // なくなったため)。
+        // 「設定」を切り替える (鍵まわりを同じ窓に積んだら縦に
+        // 収まらなくなったため)。
         // コントロールは全部この窓の子で、タブ切替時は apply_tab が
         // グループごとに表示/非表示する。
         // タブは TC の設定ウィンドウと同じくツマミの帯だけを
@@ -2319,7 +2875,7 @@ pub fn run(shared: Arc<Shared>) {
             icc: 0x00000001 | 0x00000008 | 0x00000010, // ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES | ICC_UPDOWN_CLASS
         });
         let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 34, ID_TAB);
-        for (i, label) in ["共有", "ペアリング・鍵", "UIA", "ログ"].iter().enumerate() {
+        for (i, label) in ["共有", "ペアリング・鍵", "UIA", "ログ", "設定"].iter().enumerate() {
             let mut text = wide(label);
             let item = TcItemW {
                 mask: 0x00000001, // TCIF_TEXT
@@ -2480,6 +3036,36 @@ pub fn run(shared: Arc<Shared>) {
             if key_count == 0 {
                 log_line("[TouchCursorMCP] no authorized keys yet - pairing is open: connect a client and approve it in this window.");
             }
+            if shared.standalone {
+                log_line("[TouchCursorMCP] standalone mode: not started by TouchCursor, resident in the tray.");
+            }
+        }
+        // --- 「設定」タブ ---
+        // 単独常駐まわりの設定の集約先。バージョンと現在の
+        // モードの表示、更新確認、自動起動の切り替えを置く。
+        // 自動起動の状態はレジストリ (HKCU Run) が実態なので、
+        // チェックの初期値はそこから読む (ini には書かない)
+        let mode_label = if shared.standalone {
+            "単独モード"
+        } else {
+            "お供モード（TouchCursor から起動）"
+        };
+        child(
+            hwnd,
+            "STATIC",
+            &format!("バージョン: v{}　{}", env!("CARGO_PKG_VERSION"), mode_label),
+            0,
+            16,
+            44,
+            368,
+            20,
+            ID_SET_VERSION,
+        );
+        child(hwnd, "BUTTON", "更新を確認", 0, 16, 76, 180, 28, ID_SET_UPDATE);
+        child(hwnd, "STATIC", "", 0, 16, 112, 368, 40, ID_SET_UPDATE_STATUS);
+        child(hwnd, "BUTTON", "Windows の起動時に自動で立ち上げる", 0x00000003, 16, 160, 330, 22, ID_SET_AUTOSTART); // BS_AUTOCHECKBOX
+        if autostart_enabled() {
+            SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_SETCHECK as u32, 1, 0);
         }
         // --- 状態行はタブの外 (窓の下部に固定) ---
         // 共有の状態も鍵操作のフィードバックもここ1か所に出す。
@@ -2529,6 +3115,12 @@ pub fn run(shared: Arc<Shared>) {
         SetTimer(hwnd, 2, 250, 0); // 赤枠とプレビュー枠の追随用
         ShowWindow(hwnd, 5);
         UpdateWindow(hwnd);
+        // 単独モードではトレイに常駐する (お供モードでは
+        // 状態表示は TC 側が担うので出さない)。状態の追随と
+        // 削除はタイマと WM_DESTROY が行う
+        if shared.standalone {
+            tray_add(hwnd);
+        }
         // チェックが入っている場合だけ、前回範囲で共有を
         // 自動開始する (対象が無ければ開始せず状態行に出す)
         try_auto_start(hwnd);

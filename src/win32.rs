@@ -1196,6 +1196,12 @@ pub fn message_box(text: &str, caption: &str) {
     }
 }
 
+/// OK/キャンセルの確認ボックス。OK が選ばれたら true
+/// (MB_OKCANCEL | MB_ICONQUESTION、戻り値 IDOK = 1)
+pub fn confirm_box(hwnd: Hwnd, text: &str, caption: &str) -> bool {
+    unsafe { MessageBoxW(hwnd, wide_z(text).as_ptr(), wide_z(caption).as_ptr(), 0x1 | 0x20) == 1 }
+}
+
 fn snapshot_processes() -> Vec<(u32, u32, String)> {
     // (pid, parent_pid, exe名)
     let mut out = Vec::new();
@@ -1254,5 +1260,80 @@ pub fn wait_parent_exit(parent_pid: u32) {
             WaitForSingleObject(handle, 0xFFFF_FFFF);
             CloseHandle(handle);
         }
+    }
+}
+
+// ---------- 単一インスタンス (二重起動制限) ----------
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateMutexW(attr: *const c_void, initial_owner: i32, name: *const u16) -> isize;
+    fn GetLastError() -> u32;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn FindWindowW(class: *const u16, title: *const u16) -> Hwnd;
+}
+
+/// 単一インスタンス用のミューテックスのハンドル。取得できたら
+/// プロセス生存中ずっと保持する (閉じると制限が解けてしまう)。
+/// 自己再起動 (更新の適用) のときだけ release_single_instance
+/// で先に手放す
+static INSTANCE_MUTEX: std::sync::Mutex<isize> = std::sync::Mutex::new(0);
+
+/// ERROR_ALREADY_EXISTS: 同名ミューテックスが既に存在する
+const ERROR_ALREADY_EXISTS: u32 = 183;
+
+/// 二重起動制限のミューテックスを取得する。true = 自分が
+/// 最初のインスタンス。false = 既に別のインスタンスが居る
+/// (その場合は呼び出し側が既存の窓を前面に出して終了する)。
+/// 作成自体に失敗した場合は制限なしで起動を続ける方が安全
+/// なので true を返す (制限は安全装置であり、起動の前提では
+/// ないため)
+pub fn acquire_single_instance() -> bool {
+    unsafe {
+        let name = wide_z("TouchCursorMCP-SingleInstance");
+        let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if h == 0 {
+            return true;
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(h);
+            return false;
+        }
+        *INSTANCE_MUTEX.lock().unwrap() = h;
+        true
+    }
+}
+
+/// 保持中のミューテックスを手放す (自己再起動で後継プロセスが
+/// 制限に引っかからないようにするため。TC のアップデート適用
+/// と同じ手順)
+pub fn release_single_instance() {
+    let mut g = INSTANCE_MUTEX.lock().unwrap();
+    if *g != 0 {
+        unsafe {
+            CloseHandle(*g);
+        }
+        *g = 0;
+    }
+}
+
+/// クラス名でトップレベル窓を探す (既存インスタンスの
+/// ピッカーを前面に出すために使う)
+pub fn find_window_by_class(class: &str) -> Hwnd {
+    unsafe { FindWindowW(wide_z(class).as_ptr(), std::ptr::null()) }
+}
+
+/// 窓を前面に出す。最小化されていたら復元する
+pub fn bring_to_front(hwnd: Hwnd) {
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, 9); // SW_RESTORE
+        } else {
+            ShowWindow(hwnd, 5); // SW_SHOW
+        }
+        SetForegroundWindow(hwnd);
     }
 }

@@ -38,6 +38,17 @@ pub struct Pairing {
 pub struct Shared {
     pub bind: String,
     pub port: u16,
+    /// 単独モードかどうか (親プロセスが TouchCursor.exe で
+    /// ない起動 = 単独モード)。起動時に main が親プロセスで
+    /// 判定して決める。ini には書かない (起動のされ方で毎回
+    /// 決まる性質のもの)。トレイの有無や更新の適用方法の
+    /// 分岐に使う
+    pub standalone: bool,
+    /// サーバの待ち受けに失敗した理由 (ポート使用中など)。
+    /// run_server がバインドに失敗したときに記録し、ピッカー
+    /// の状態表示とトレイのエラー状態が参照する。待ち受けが
+    /// できていれば None のまま
+    pub server_error: Mutex<Option<String>>,
     /// 登録済みの公開鍵 (ペアリング承認で増える)
     pub keys: Mutex<Vec<ed25519_dalek::VerifyingKey>>,
     /// 共有中かどうか (ピッカー窓の開始/停止で切り替える)

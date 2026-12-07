@@ -7,3 +7,4 @@ pub mod logtext;
 pub mod pointer;
 pub mod scope;
 pub mod uia;
+pub mod update;
