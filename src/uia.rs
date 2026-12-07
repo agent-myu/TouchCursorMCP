@@ -390,6 +390,7 @@ pub enum InvokeAction {
     Select,
     SetValue,
     Move,
+    Restore,
 }
 
 impl InvokeAction {
@@ -403,6 +404,7 @@ impl InvokeAction {
             "select" => Some(InvokeAction::Select),
             "set_value" => Some(InvokeAction::SetValue),
             "move" => Some(InvokeAction::Move),
+            "restore" => Some(InvokeAction::Restore),
             _ => None,
         }
     }
@@ -417,6 +419,7 @@ impl InvokeAction {
             InvokeAction::Select => "select",
             InvokeAction::SetValue => "set_value",
             InvokeAction::Move => "move",
+            InvokeAction::Restore => "restore",
         }
     }
 
@@ -431,6 +434,7 @@ impl InvokeAction {
             InvokeAction::Select => "SelectionItem",
             InvokeAction::SetValue => "Value",
             InvokeAction::Move => "Transform",
+            InvokeAction::Restore => "Window",
         }
     }
 
@@ -695,6 +699,7 @@ mod tests {
             ("select", InvokeAction::Select, "SelectionItem"),
             ("set_value", InvokeAction::SetValue, "Value"),
             ("move", InvokeAction::Move, "Transform"),
+            ("restore", InvokeAction::Restore, "Window"),
         ];
         for (s, action, pattern) in cases {
             assert_eq!(InvokeAction::parse(s), Some(action));

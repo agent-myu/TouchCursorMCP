@@ -73,19 +73,12 @@ pub fn scope_limit_rect(shared: &Shared, scope: &str) -> Option<uia::UiRect> {
 }
 
 /// 最小化中の窓も対象にする設定 (持ち主のチェック) が
-/// 入っているか
+/// 入っているか。このチェックの意味は「最小化中の窓を
+/// 一覧に出し、前面への復元 (restore) だけを許可する」
+/// ことで、中身の読み取りや通常の操作は最小化中は範囲 /
+/// モニタのどちらでも許可しない
 fn include_minimized(shared: &Shared) -> bool {
     *shared.uia_include_minimized.lock().unwrap()
-}
-
-/// 窓の判定に使う矩形。最小化窓は現在の矩形が画面外ダミー
-/// なので、含める設定のときは復元後の矩形を使う
-fn membership_rect(w: &win32::WindowInfo) -> Rect {
-    if w.minimized {
-        win32::window_normal_rect(w.hwnd).unwrap_or(w.rect)
-    } else {
-        w.rect
-    }
 }
 
 /// ui_detail / ui_invoke の対象窓を scope 規則で解決する。
@@ -93,15 +86,37 @@ fn membership_rect(w: &win32::WindowInfo) -> Rect {
 /// (引数が無ければ共有窓、引数で別の窓を指したら拒否)、
 /// モニタモードは共有モニタ上の窓だけ (所属は窓の中心で判定
 /// する。lib の uia::window_on_monitor)、region モードは
-/// 共有範囲と交差する窓だけ (最小化中の窓は対象外。要素
-/// 単位の絞り込みは中心ルールが別に担う)、画面モードは
-/// 任意。
+/// 共有範囲と交差する窓だけ (要素単位の絞り込みは中心
+/// ルールが別に担う)、画面モードは任意。最小化中の窓は
+/// region / monitor では対象外で、for_restore の解決かつ
+/// 含める設定が入っているときだけ例外として通す。
 /// モニタ/画面/region モードで引数が無ければエラー
 /// (ui_list で一覧を取ってから指定するのが前提)
 pub fn uia_target_window(
     shared: &Shared,
     scope: &str,
     args: &serde_json::Value,
+) -> Result<win32::WindowInfo, String> {
+    uia_target_window_inner(shared, scope, args, false)
+}
+
+/// ui_invoke の restore アクション専用の対象窓解決。
+/// 最小化中の窓を、含める設定が入っている場合に限り
+/// region / monitor でも通す (それ以外は uia_target_window
+/// と同じ)
+pub fn uia_target_window_for_restore(
+    shared: &Shared,
+    scope: &str,
+    args: &serde_json::Value,
+) -> Result<win32::WindowInfo, String> {
+    uia_target_window_inner(shared, scope, args, true)
+}
+
+fn uia_target_window_inner(
+    shared: &Shared,
+    scope: &str,
+    args: &serde_json::Value,
+    for_restore: bool,
 ) -> Result<win32::WindowInfo, String> {
     let wins = win32::list_windows();
     let find = |wins: &Vec<win32::WindowInfo>| -> Option<win32::WindowInfo> {
@@ -136,17 +151,17 @@ pub fn uia_target_window(
         let Some(mon) = shared.fixed_scope_rect() else {
             return Err("scope=monitor: no monitor selected".into());
         };
-        // 最小化中の窓は既定で対象外 (最小化中はどのモニタ
-        // にも映っておらず、復元先が保存矩形と違うモニタに
-        // なることもあるため)。含める設定のときだけ、復元
-        // 後の矩形で所属を判定する
-        if target.minimized && !include_minimized(shared) {
-            return Err(format!(
-                "scope=monitor: window is minimized: \"{}\"",
-                target.title
-            ));
-        }
-        if !uia::window_on_monitor(ui_rect(membership_rect(&target)), ui_rect(mon)) {
+        if target.minimized {
+            // 最小化中の窓は対象外。ただし restore の解決で、
+            // 含める設定が入っているときだけ通す (所属は見
+            // ない。復元先は復元後に通常規則で判定される)
+            if !(for_restore && include_minimized(shared)) {
+                return Err(format!(
+                    "scope=monitor: window is minimized: \"{}\"",
+                    target.title
+                ));
+            }
+        } else if !uia::window_on_monitor(ui_rect(target.rect), ui_rect(mon)) {
             return Err(format!(
                 "scope=monitor: window is not on the shared monitor: \"{}\"",
                 target.title
@@ -157,19 +172,19 @@ pub fn uia_target_window(
         let Some(region) = shared.fixed_scope_rect() else {
             return Err("scope=region: no region selected".into());
         };
-        // 最小化中の窓は既定で範囲に存在しないものとして
-        // 対象外。含める設定のときだけ、復元後の矩形との
-        // 交差で判定する
-        if target.minimized && !include_minimized(shared) {
-            return Err(format!(
-                "scope=region: window is minimized: \"{}\"",
-                target.title
-            ));
-        }
-        // 窓の採否は範囲との交差で見る (中心ルールは要素単位
-        // の絞り込み用。範囲をすっぽり含む大きな窓でも、その
-        // 中の要素は対象になり得るため)
-        if membership_rect(&target).intersect(&region).is_none() {
+        if target.minimized {
+            // monitor と同じ規則 (restore の解決 + 含める
+            // 設定のときだけ通す)
+            if !(for_restore && include_minimized(shared)) {
+                return Err(format!(
+                    "scope=region: window is minimized: \"{}\"",
+                    target.title
+                ));
+            }
+        } else if target.rect.intersect(&region).is_none() {
+            // 窓の採否は範囲との交差で見る (中心ルールは
+            // 要素単位の絞り込み用。範囲をすっぽり含む大きな
+            // 窓でも、その中の要素は対象になり得るため)
             return Err(format!(
                 "scope=region: window does not overlap the shared region: \"{}\"",
                 target.title
@@ -192,14 +207,18 @@ pub fn uia_acquire_list(shared: &Shared, scope: &str) -> Result<Vec<uia::ListRow
         wins.retain(|w| Some(w.hwnd) == hwnd);
     } else if scope == "region" {
         // 範囲と交差する窓だけ。最小化中の窓は、含める
-        // 設定のときだけ復元後の矩形で判定して入れる
-        // (要素単位の絞り込みは ui_detail / ui_invoke 側の
-        // 中心ルールが担う)
+        // 設定のときだけ (復元の発見用に) 矩形を問わず
+        // 入れる (要素単位の絞り込みは ui_detail /
+        // ui_invoke 側の中心ルールが担う)
         match shared.fixed_scope_rect() {
             Some(region) => {
                 let include = include_minimized(shared);
                 wins.retain(|w| {
-                    (include || !w.minimized) && membership_rect(w).intersect(&region).is_some()
+                    if w.minimized {
+                        include
+                    } else {
+                        w.rect.intersect(&region).is_some()
+                    }
                 });
             }
             None => wins.clear(),
@@ -208,13 +227,15 @@ pub fn uia_acquire_list(shared: &Shared, scope: &str) -> Result<Vec<uia::ListRow
         match shared.fixed_scope_rect() {
             Some(mon) => {
                 let mon = ui_rect(mon);
-                // 最小化中の窓は、含める設定のときだけ復元
-                // 後の矩形で判定して入れる (対象窓の解決と
-                // 同じ規則)
+                // 最小化中の窓は、含める設定のときだけ
+                // (復元の発見用に) 所属を問わず入れる
                 let include = include_minimized(shared);
                 wins.retain(|w| {
-                    (include || !w.minimized)
-                        && uia::window_on_monitor(ui_rect(membership_rect(w)), mon)
+                    if w.minimized {
+                        include
+                    } else {
+                        uia::window_on_monitor(ui_rect(w.rect), mon)
+                    }
                 });
             }
             None => wins.clear(),

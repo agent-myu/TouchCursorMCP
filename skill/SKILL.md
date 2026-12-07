@@ -160,10 +160,13 @@ limits the tools to the shared window, monitor scope to windows on
 the shared monitor (judged by the window's center). In monitor
 and region scope, minimized windows are excluded by default — a
 minimized window is nowhere on screen, and where it will be
-restored is not guaranteed — unless the owner additionally
-enables "最小化中の窓も対象にする" (include minimized) in the
-bridge window, which judges their membership by the restored
-rectangle. Region scope works by a center rule: `ui_list` lists
+restored is not guaranteed. If the owner additionally enables
+"最小化中の窓も対象にする" (include minimized) in the bridge
+window, minimized windows appear in `ui_list` there and can be
+brought to the front with `ui_invoke` action `"restore"` — and
+that is all: no reading or other operation while minimized, and
+after a restore the normal scope rules judge its real rectangle.
+Region scope works by a center rule: `ui_list` lists
 only windows overlapping the shared region, and `ui_detail` /
 `ui_invoke` only return or act on elements whose bounding-rect
 center lies inside the region (the target window itself must
@@ -185,7 +188,8 @@ overlap the region).
 - `ui_invoke {"name": "...", "action": "..."}` is different in
   kind: it actuates the element through its UIA pattern
   (invoke / toggle / expand / collapse / select / set_value with
-  `"value"`, and move with `"x"` / `"y"` in absolute screen
+  `"value"`, restore on a window element to un-minimize it, and
+  move with `"x"` / `"y"` in absolute screen
   coordinates plus optional `"width"` / `"height"` — use move on
   a window element itself to move that window; in region /
   monitor scope the destination is refused unless the moved

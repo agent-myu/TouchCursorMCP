@@ -125,9 +125,10 @@ mod win {
         IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
         IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
         IUIAutomationTransformPattern, IUIAutomationTreeWalker, IUIAutomationValuePattern,
-        CUIAutomation, TreeScope_Descendants,
+        IUIAutomationWindowPattern, CUIAutomation, TreeScope_Descendants,
         UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_SelectionItemPatternId,
-        UIA_TogglePatternId, UIA_TransformPatternId, UIA_ValuePatternId,
+        UIA_TogglePatternId, UIA_TransformPatternId, UIA_ValuePatternId, UIA_WindowPatternId,
+        WindowVisualState_Normal,
     };
 
     /// ui_invoke の対象探索での走査上限 (深さと訪問数)。
@@ -456,8 +457,10 @@ mod win {
             if query.matches(&name, &ct) {
                 // region scope では中心が範囲内の要素だけを
                 // 候補にする (矩形が取れない要素は候補に
-                // しない)
-                if let Some(region) = region {
+                // しない)。ただし restore は最小化中の窓 (矩形
+                // が画面外ダミー) を前面へ戻す操作なので、この
+                // 絞り込みの対象にしない
+                if let Some(region) = region.filter(|_| action != uia::InvokeAction::Restore) {
                     let in_region = el
                         .CurrentBoundingRectangle()
                         .map(|r| {
@@ -619,6 +622,13 @@ mod win {
                         .map_err(failed)?;
                 }
                 p.Move(mv.x as f64, mv.y as f64).map_err(failed)
+            }
+            uia::InvokeAction::Restore => {
+                let p = el
+                    .GetCurrentPatternAs::<IUIAutomationWindowPattern>(UIA_WindowPatternId)
+                    .map_err(|_| unsupported())?;
+                p.SetWindowVisualState(WindowVisualState_Normal)
+                    .map_err(failed)
             }
         }
     }
