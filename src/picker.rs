@@ -722,9 +722,9 @@ fn tray_state_now() -> i32 {
 
 fn tray_tip(state: i32) -> &'static str {
     match state {
-        1 => "TouchCursorMCP（単独モード）: 共有中",
-        2 => "TouchCursorMCP（単独モード）: エラー（ポート使用中）",
-        _ => "TouchCursorMCP（単独モード）: 待機中",
+        1 => "TouchCursorMCP (Standalone): 共有中",
+        2 => "TouchCursorMCP (Standalone): エラー（ポート使用中）",
+        _ => "TouchCursorMCP (Standalone): 待機中",
     }
 }
 
@@ -3046,9 +3046,9 @@ pub fn run(shared: Arc<Shared>) {
         // 自動起動の状態はレジストリ (HKCU Run) が実態なので、
         // チェックの初期値はそこから読む (ini には書かない)
         let mode_label = if shared.standalone {
-            "単独モード"
+            "Standalone"
         } else {
-            "お供モード（TouchCursor から起動）"
+            "Companion"
         };
         child(
             hwnd,
