@@ -1025,9 +1025,14 @@ unsafe fn refresh_monitor_list(hwnd: Hwnd) {
 }
 
 unsafe fn set_sharing_ui(hwnd: Hwnd, on: bool) {
-    for id in [ID_RADIO_SCREEN, ID_RADIO_WINDOW, ID_RADIO_REGION, ID_RADIO_MONITOR, ID_LIST, ID_MONITOR_LIST, ID_REGION_SELECT, ID_START] {
+    for id in [ID_RADIO_SCREEN, ID_RADIO_WINDOW, ID_RADIO_REGION, ID_RADIO_MONITOR, ID_LIST, ID_MONITOR_LIST, ID_START] {
         EnableWindow(GetDlgItem(hwnd, id), if on { 0 } else { 1 });
     }
+    // 「範囲を選ぶ」は、範囲選択モードのときだけ有効という
+    // 規則 (on_scope_mode_changed) を共有停止時にも保つ。
+    // 共有中は常に無効
+    let region_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_REGION), BM_GETCHECK as u32, 0, 0) == 1;
+    EnableWindow(GetDlgItem(hwnd, ID_REGION_SELECT), if !on && region_mode { 1 } else { 0 });
     EnableWindow(GetDlgItem(hwnd, ID_STOP), if on { 1 } else { 0 });
 }
 
@@ -1161,7 +1166,7 @@ unsafe fn try_auto_start(hwnd: Hwnd) {
                 Some(win32::Rect { left: l, top: t, right: r, bottom: b });
             *s.scope.lock().unwrap() = "region".to_string();
             *s.shared_hwnd.lock().unwrap() = None;
-            "自由（矩形）"
+            "範囲選択"
         }
         "monitor" => {
             // モニタは番号で現在の列挙を引き直し、今の矩形を
@@ -1934,11 +1939,9 @@ fn manual_uia_gate(s: &Shared) -> Result<String, String> {
     if !*s.uia_enabled.lock().unwrap() {
         return Err("読取が有効になっていません".to_string());
     }
-    let scope = s.scope.lock().unwrap().clone();
-    if scope == "region" {
-        return Err("自由（矩形）の範囲では使えません".to_string());
-    }
-    Ok(scope)
+    // region でも使える (要素は中心ルールで範囲内に限られる。
+    // 判定は取得本体側の門番と絞り込みが担う)
+    Ok(s.scope.lock().unwrap().clone())
 }
 
 /// 「UIA」タブの手動取得を開始する。target が None なら窓
@@ -2430,7 +2433,7 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
                     let label = if window_mode {
                         "共有中： ウィンドウのみ".to_string()
                     } else if region_mode {
-                        "共有中： 自由（矩形）".to_string()
+                        "共有中： 範囲選択".to_string()
                     } else if monitor_mode {
                         format!("共有中： モニタ {}", *s.shared_monitor_index.lock().unwrap())
                     } else {
@@ -2903,7 +2906,7 @@ pub fn run(shared: Arc<Shared>) {
         child(hwnd, "STATIC", "共有する範囲", 0, 16, 44, 200, 20, ID_SCOPE_LABEL);
         let r_screen = child(hwnd, "BUTTON", "画面全体", 0x00000009 | 0x00020000, 16, 68, 76, 22, ID_RADIO_SCREEN);
         let _r_window = child(hwnd, "BUTTON", "ウィンドウのみ", 0x00000009, 96, 68, 104, 22, ID_RADIO_WINDOW);
-        let _r_region = child(hwnd, "BUTTON", "自由（矩形）", 0x00000009, 204, 68, 96, 22, ID_RADIO_REGION);
+        let _r_region = child(hwnd, "BUTTON", "範囲選択", 0x00000009, 204, 68, 96, 22, ID_RADIO_REGION);
         let _r_monitor = child(hwnd, "BUTTON", "モニタ", 0x00000009, 304, 68, 80, 22, ID_RADIO_MONITOR);
         let list = child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 98, 368, 150, ID_LIST);
         // モニタリストは窓リストと同じ場所に重ね、モードで出し分ける
