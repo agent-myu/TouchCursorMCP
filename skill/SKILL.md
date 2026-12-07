@@ -155,11 +155,13 @@ by default: "読取を有効にする" (read) gates `ui_list` / `ui_detail`,
 and "操作を有効にする" (operate) additionally gates `ui_invoke`.
 Operate is subordinate to read: turning read off also unchecks and
 disables operate. If a call is refused with "UI Automation is disabled",
-the owner has not enabled it — do not retry around it. Region-scope
-sharing excludes all three tools entirely (an element tree cannot be
-cut by an arbitrary rectangle); window scope limits them to the
-shared window, monitor scope to windows on the shared monitor
-(judged by the window's center).
+the owner has not enabled it — do not retry around it. Window scope
+limits the tools to the shared window, monitor scope to windows on
+the shared monitor (judged by the window's center). Region scope
+works by a center rule: `ui_list` lists only windows overlapping
+the shared region, and `ui_detail` / `ui_invoke` only return or act
+on elements whose bounding-rect center lies inside the region
+(the target window itself must overlap the region).
 
 - `ui_list` orients you: windows with process ids, rects, whether
   UIA answered, and rough element counts.

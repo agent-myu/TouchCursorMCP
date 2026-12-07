@@ -62,15 +62,22 @@ pub fn probe_windows(hwnds: &[i64]) -> Vec<WindowProbe> {
     }
 }
 
-/// ui_detail 用: 1 つの窓の要素ツリーを走査する
-pub fn walk_window(hwnd: i64, filter: &uia::DetailFilter, caps: uia::WalkCaps) -> WalkOutcome {
+/// ui_detail 用: 1 つの窓の要素ツリーを走査する。region が
+/// Some のときは、中心がその矩形の中にある要素だけを返す
+/// (region scope の中心ルール)
+pub fn walk_window(
+    hwnd: i64,
+    filter: &uia::DetailFilter,
+    caps: uia::WalkCaps,
+    region: Option<uia::UiRect>,
+) -> WalkOutcome {
     #[cfg(windows)]
     {
-        win::walk_window(hwnd, filter, caps)
+        win::walk_window(hwnd, filter, caps, region)
     }
     #[cfg(not(windows))]
     {
-        let _ = (filter, caps);
+        let _ = (filter, caps, region);
         WalkOutcome {
             rows: Vec::new(),
             truncated: false,
@@ -79,21 +86,24 @@ pub fn walk_window(hwnd: i64, filter: &uia::DetailFilter, caps: uia::WalkCaps) -
     }
 }
 
-/// ui_invoke 用: 対象要素をその場で引き直し、パターンを実行する
+/// ui_invoke 用: 対象要素をその場で引き直し、パターンを実行
+/// する。region が Some のときは、中心がその矩形の中にある
+/// 要素だけを候補にする (region scope の中心ルール)
 pub fn invoke_on_element(
     hwnd: i64,
     query: &uia::TargetQuery,
     action: uia::InvokeAction,
     value: Option<&str>,
     timeout: Duration,
+    region: Option<uia::UiRect>,
 ) -> Result<InvokeOutcome, String> {
     #[cfg(windows)]
     {
-        win::invoke_on_element(hwnd, query, action, value, timeout)
+        win::invoke_on_element(hwnd, query, action, value, timeout, region)
     }
     #[cfg(not(windows))]
     {
-        let _ = (hwnd, query, action, value, timeout);
+        let _ = (hwnd, query, action, value, timeout, region);
         Err("UI Automation is only available on Windows".into())
     }
 }
@@ -258,7 +268,12 @@ mod win {
         Failed(String),
     }
 
-    pub fn walk_window(hwnd: i64, filter: &uia::DetailFilter, caps: uia::WalkCaps) -> WalkOutcome {
+    pub fn walk_window(
+        hwnd: i64,
+        filter: &uia::DetailFilter,
+        caps: uia::WalkCaps,
+        region: Option<uia::UiRect>,
+    ) -> WalkOutcome {
         let (tx, rx) = mpsc::channel::<WalkMsg>();
         let filter = filter.clone();
         std::thread::spawn(move || {
@@ -302,6 +317,16 @@ mod win {
                         && walker.GetFirstChildElement(el).is_ok()
                     {
                         ledger.mark_truncated();
+                    }
+                    // region scope では中心ルールで要素を絞る。
+                    // 絞り込みは DetailFilter と同じく「返す行」
+                    // への適用で、走査 (子への降下) は範囲外の
+                    // 要素でも続ける (範囲内の要素が、範囲外の
+                    // 親の下にあることが普通のため)
+                    if let Some(region) = region {
+                        if !uia::element_in_region(row.rect, region) {
+                            return true;
+                        }
                     }
                     if filter.matches(&row.name, &row.control_type) {
                         if !ledger.record() {
@@ -373,12 +398,13 @@ mod win {
         action: uia::InvokeAction,
         value: Option<&str>,
         timeout: Duration,
+        region: Option<uia::UiRect>,
     ) -> Result<InvokeOutcome, String> {
         let (tx, rx) = mpsc::channel::<Result<InvokeOutcome, String>>();
         let query = query.clone();
         let value = value.map(|v| v.to_string());
         std::thread::spawn(move || {
-            let result = unsafe { do_invoke(hwnd, &query, action, value.as_deref()) };
+            let result = unsafe { do_invoke(hwnd, &query, action, value.as_deref(), region) };
             let _ = tx.send(result);
         });
         match rx.recv_timeout(timeout) {
@@ -395,6 +421,7 @@ mod win {
         query: &uia::TargetQuery,
         action: uia::InvokeAction,
         value: Option<&str>,
+        region: Option<uia::UiRect>,
     ) -> Result<InvokeOutcome, String> {
         let uia = new_uia()?;
         let root = element_from_hwnd(&uia, hwnd)?;
@@ -415,6 +442,28 @@ mod win {
             let name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
             let ct = uia::control_type_name(el.CurrentControlType().map(|c| c.0).unwrap_or(0));
             if query.matches(&name, &ct) {
+                // region scope では中心が範囲内の要素だけを
+                // 候補にする (矩形が取れない要素は候補に
+                // しない)
+                if let Some(region) = region {
+                    let in_region = el
+                        .CurrentBoundingRectangle()
+                        .map(|r| {
+                            uia::element_in_region(
+                                uia::UiRect {
+                                    left: r.left,
+                                    top: r.top,
+                                    right: r.right,
+                                    bottom: r.bottom,
+                                },
+                                region,
+                            )
+                        })
+                        .unwrap_or(false);
+                    if !in_region {
+                        return true;
+                    }
+                }
                 found.push((el.clone(), name, ct));
             }
             true

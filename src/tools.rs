@@ -9,7 +9,7 @@ use touchcursor_mcp::pointer;
 use touchcursor_mcp::uia;
 
 use crate::state::{log_line, one_line, Shared, UiaSnapshot};
-use crate::uia_bridge::{publish_uia_snapshot, uia_acquire_detail, uia_acquire_list, uia_gate, uia_target_window};
+use crate::uia_bridge::{publish_uia_snapshot, scope_region, uia_acquire_detail, uia_acquire_list, uia_gate, uia_target_window};
 use crate::uia_client;
 use crate::win32::{self, Rect};
 
@@ -703,9 +703,9 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
             // UIA で見える窓の一覧 (読み取り専用)。対象集合は
             // scope で決まる: 窓モードは共有窓だけ (他の窓の題名を
             // 渡さない方針は list_windows と同じ)、モニタモードは
-            // 共有モニタ上の窓だけ (中心で判定)、画面モードは全部。
-            // region は門番で拒否される。取得本体はピッカーの
-            // 手動取得と共用の uia_acquire_list
+            // 共有モニタ上の窓だけ (中心で判定)、region モードは
+            // 共有範囲と交差する窓だけ、画面モードは全部。
+            // 取得本体はピッカーの手動取得と共用の uia_acquire_list
             let rows = match uia_acquire_list(shared, &scope) {
                 Ok(rows) => rows,
                 Err(e) => return err_logged(name, e),
@@ -862,6 +862,7 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
                 action,
                 value,
                 std::time::Duration::from_secs(6),
+                scope_region(shared, &scope),
             ) {
                 Ok(out) => {
                     // 入力系ツールと同様、監査ログに 1 行残す
@@ -1003,11 +1004,11 @@ pub fn tools_list() -> serde_json::Value {
              "inputSchema": s(serde_json::json!({"keys": {"type": "string"}}), serde_json::json!(["keys"]))},
             {"name": "ime_status", "description": "Read the foreground window's IME state: open/closed and the conversion mode (hiragana / katakana / alphanumeric), decoded from the raw IME_CMODE flags. Read-only; never changes the IME state. Returns mode \"unavailable\" with a note when the state cannot be read (e.g. the foreground window has no IME window).",
              "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},
-            {"name": "ui_list", "description": "List the windows UI Automation can see within the sharing scope (hwnd, title, process id, bounding rect, whether UIA answered, rough element count). Read-only. Requires the owner to have enabled UI Automation in the bridge window; not available in region scope.",
+            {"name": "ui_list", "description": "List the windows UI Automation can see within the sharing scope (hwnd, title, process id, bounding rect, whether UIA answered, rough element count). Read-only. In region scope only windows overlapping the shared region are listed. Requires the owner to have enabled UI Automation in the bridge window.",
              "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},
-            {"name": "ui_detail", "description": "Read the UI Automation element tree of one window (hwnd or title_contains; in window scope the shared window is the default and the only target). Returns compact rows (name, control type, absolute bounding rect, is_enabled, is_offscreen, depth), optionally filtered by name_contains / control_type, capped by max_depth / max_items and a time budget; \"truncated\": true means the walk was cut. Read-only: elements are a map - act on the returned rects with the normal input tools. Requires UI Automation enabled by the owner; not available in region scope.",
+            {"name": "ui_detail", "description": "Read the UI Automation element tree of one window (hwnd or title_contains; in window scope the shared window is the default and the only target). Returns compact rows (name, control type, absolute bounding rect, is_enabled, is_offscreen, depth), optionally filtered by name_contains / control_type, capped by max_depth / max_items and a time budget; \"truncated\": true means the walk was cut. In region scope the target window must overlap the shared region, and only elements whose bounding-rect center lies inside the region are returned. Read-only: elements are a map - act on the returned rects with the normal input tools. Requires UI Automation enabled by the owner.",
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name_contains": {"type": "string"}, "control_type": {"type": "string"}, "max_depth": {"type": "integer"}, "max_items": {"type": "integer"}}), serde_json::json!([]))},
-            {"name": "ui_invoke", "description": "Act on ONE UI Automation element via its pattern - NOT via pixel input. The element is re-resolved at execution time within one window (hwnd or title_contains; in window scope the shared window is the default and the only target), matched by name (exact match unless name_contains is true) plus optional control_type; the call fails if zero or several elements match. Actions: invoke (Invoke pattern), toggle (Toggle), expand / collapse (ExpandCollapse), select (SelectionItem), set_value (Value; requires \"value\"). This bypasses the pixel path entirely: it can act on covered or off-screen elements. Requires BOTH UI Automation and UIA operation to be enabled by the owner in the bridge window; not available in region scope.",
+            {"name": "ui_invoke", "description": "Act on ONE UI Automation element via its pattern - NOT via pixel input. The element is re-resolved at execution time within one window (hwnd or title_contains; in window scope the shared window is the default and the only target), matched by name (exact match unless name_contains is true) plus optional control_type; the call fails if zero or several elements match. Actions: invoke (Invoke pattern), toggle (Toggle), expand / collapse (ExpandCollapse), select (SelectionItem), set_value (Value; requires \"value\"). This bypasses the pixel path entirely: it can act on covered or off-screen elements. In region scope the target window must overlap the shared region, and only elements whose bounding-rect center lies inside the region can match. Requires BOTH UI Automation and UIA operation to be enabled by the owner in the bridge window.",
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name": {"type": "string"}, "name_contains": {"type": "boolean"}, "control_type": {"type": "string"}, "action": {"type": "string", "enum": ["invoke", "toggle", "expand", "collapse", "select", "set_value"]}, "value": {"type": "string"}}), serde_json::json!(["name", "action"]))},
             {"name": "batch", "description": "Run several input tools in order as one call: {\"ops\": [{\"tool\": \"click\", \"args\": {...}}, ...]}. Only input tools are allowed (click, mouse_move, scroll, drag, mouse_down, mouse_up, key, type_text, activate_window). Each op goes through the normal dispatch (sharing gate, scope checks, action log). Stops at the first error; the result lists every op as ok / error / skipped.",
              "inputSchema": s(serde_json::json!({"ops": {"type": "array", "items": {"type": "object", "properties": {"tool": {"type": "string"}, "args": {"type": "object"}}, "required": ["tool"]}}}), serde_json::json!(["ops"]))}

@@ -111,6 +111,21 @@ pub fn window_on_monitor(win: UiRect, monitor: UiRect) -> bool {
     cx >= monitor.left && cx < monitor.right && cy >= monitor.top && cy < monitor.bottom
 }
 
+/// region scope で「その要素が共有範囲の要素か」を判定する。
+/// 規則は「要素の中心が範囲の中にあること」で、モニタの窓
+/// 所属 (window_on_monitor) と同じ中心ルールを要素に適用
+/// したもの。中心はその要素を指す点であり、範囲内への
+/// ポインタ操作と意味が揃う (中心が範囲内 = その要素は
+/// 今の共有でも普通に触れる位置にある)。空の矩形 (幅・
+/// 高さが 0 以下) は中心で指せないので対象にしない
+pub fn element_in_region(el: UiRect, region: UiRect) -> bool {
+    if el.width() <= 0 || el.height() <= 0 {
+        return false;
+    }
+    let (cx, cy) = el.center();
+    cx >= region.left && cx < region.right && cy >= region.top && cy < region.bottom
+}
+
 /// ui_detail が返す要素 1 行分 (COM の型は持ち込まない)
 #[derive(Clone, Debug, PartialEq)]
 pub struct ElementRow {
@@ -541,6 +556,23 @@ mod tests {
         let left = rect(-1920, 0, 0, 1080);
         assert!(window_on_monitor(rect(-1500, 200, -900, 600), left));
         assert!(!window_on_monitor(rect(-100, 200, 500, 600), left));
+    }
+
+    #[test]
+    fn region_membership_uses_the_element_center() {
+        let region = rect(100, 100, 500, 400);
+        // 完全に内側
+        assert!(element_in_region(rect(150, 150, 250, 200), region));
+        // はみ出していても中心が内側なら範囲の要素
+        assert!(element_in_region(rect(300, 250, 600, 450), region));
+        // 重なっていても中心が外なら対象外
+        assert!(!element_in_region(rect(450, 350, 900, 600), region));
+        // 範囲をすっぽり含む大きな要素は、中心が範囲の外に
+        // あれば対象外 (コンテナが漏れない)
+        assert!(!element_in_region(rect(0, 0, 1920, 1080), region));
+        // 空の矩形は中心で指せないので常に対象外
+        assert!(!element_in_region(rect(200, 200, 200, 200), region));
+        assert!(!element_in_region(rect(200, 200, 300, 200), region));
     }
 
     #[test]

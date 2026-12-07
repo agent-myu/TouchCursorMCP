@@ -35,31 +35,41 @@ pub fn ui_rect(r: Rect) -> uia::UiRect {
 }
 
 /// ui_list / ui_detail / ui_invoke 共通の門番。共有ゲートは
-/// call_tool の冒頭で済んでいる前提で、ここでは UIA の有効化と
-/// scope を確認する。UIA はピクセルではなく要素ツリーの経路で、
-/// 画面に見えていない要素も対象になり得るため、既定オフで
-/// 持ち主の明示的な有効化が要る。region では要素ツリーを任意の
-/// 矩形で切ることができないので、UIA 自体を提供しない
-/// (矩形と交差する要素、では意味が決まらないため)
+/// call_tool の冒頭で済んでいる前提で、ここでは UIA の有効化を
+/// 確認する。UIA はピクセルではなく要素ツリーの経路で、画面に
+/// 見えていない要素も対象になり得るため、既定オフで持ち主の
+/// 明示的な有効化が要る。region では要素単位の絞り込み
+/// (中心ルール、uia::element_in_region) で範囲内に限る
 pub fn uia_gate(shared: &Shared, scope: &str) -> Result<(), String> {
+    let _ = scope;
     if !*shared.uia_enabled.lock().unwrap() {
         return Err(
             "UI Automation is disabled: enable it in the TouchCursorMCP window first".into(),
         );
     }
-    if scope == "region" {
-        return Err("scope=region: UI Automation is not available for a free-form region scope (element trees cannot be cut by an arbitrary rectangle)".into());
-    }
     Ok(())
+}
+
+/// region scope のときだけ、共有範囲の矩形を lib の矩形で
+/// 返す (要素の中心ルールの判定用)。それ以外の scope では
+/// None (絞り込みなし)
+pub fn scope_region(shared: &Shared, scope: &str) -> Option<uia::UiRect> {
+    if scope == "region" {
+        shared.fixed_scope_rect().map(ui_rect)
+    } else {
+        None
+    }
 }
 
 /// ui_detail / ui_invoke の対象窓を scope 規則で解決する。
 /// 規則は screenshot_window と同じ方向: 窓モードは共有窓だけ
 /// (引数が無ければ共有窓、引数で別の窓を指したら拒否)、
 /// モニタモードは共有モニタ上の窓だけ (所属は窓の中心で判定
-/// する。lib の uia::window_on_monitor)、画面モードは任意。
-/// モニタ/画面モードで引数が無ければエラー (ui_list で一覧を
-/// 取ってから指定するのが前提)
+/// する。lib の uia::window_on_monitor)、region モードは
+/// 共有範囲と交差する窓だけ (要素単位の絞り込みは中心
+/// ルールが別に担う)、画面モードは任意。
+/// モニタ/画面/region モードで引数が無ければエラー
+/// (ui_list で一覧を取ってから指定するのが前提)
 pub fn uia_target_window(
     shared: &Shared,
     scope: &str,
@@ -112,6 +122,26 @@ pub fn uia_target_window(
             ));
         }
     }
+    if scope == "region" {
+        let Some(region) = shared.fixed_scope_rect() else {
+            return Err("scope=region: no region selected".into());
+        };
+        // 窓の採否は範囲との交差で見る (中心ルールは要素単位
+        // の絞り込み用。範囲をすっぽり含む大きな窓でも、その
+        // 中の要素は対象になり得るため)。最小化窓は復元後の
+        // 矩形で判定する
+        let check = if target.minimized {
+            win32::window_normal_rect(target.hwnd).unwrap_or(target.rect)
+        } else {
+            target.rect
+        };
+        if check.intersect(&region).is_none() {
+            return Err(format!(
+                "scope=region: window does not overlap the shared region: \"{}\"",
+                target.title
+            ));
+        }
+    }
     Ok(target)
 }
 
@@ -126,6 +156,22 @@ pub fn uia_acquire_list(shared: &Shared, scope: &str) -> Result<Vec<uia::ListRow
     if scope == "window" {
         let hwnd = *shared.shared_hwnd.lock().unwrap();
         wins.retain(|w| Some(w.hwnd) == hwnd);
+    } else if scope == "region" {
+        // 範囲と交差する窓だけ (要素単位の絞り込みは
+        // ui_detail / ui_invoke 側の中心ルールが担う)
+        match shared.fixed_scope_rect() {
+            Some(region) => {
+                wins.retain(|w| {
+                    let check = if w.minimized {
+                        win32::window_normal_rect(w.hwnd).unwrap_or(w.rect)
+                    } else {
+                        w.rect
+                    };
+                    check.intersect(&region).is_some()
+                });
+            }
+            None => wins.clear(),
+        }
     } else if scope == "monitor" {
         match shared.fixed_scope_rect() {
             Some(mon) => {
@@ -181,7 +227,7 @@ pub fn uia_acquire_detail(
 ) -> Result<UiaDetailData, String> {
     uia_gate(shared, scope)?;
     let target = uia_target_window(shared, scope, args)?;
-    let out = uia_client::walk_window(target.hwnd, filter, caps);
+    let out = uia_client::walk_window(target.hwnd, filter, caps, scope_region(shared, scope));
     if out.rows.is_empty() && !out.notes.is_empty() {
         return Err(out.notes[0].clone());
     }
