@@ -1202,6 +1202,20 @@ pub fn confirm_box(hwnd: Hwnd, text: &str, caption: &str) -> bool {
     unsafe { MessageBoxW(hwnd, wide_z(text).as_ptr(), wide_z(caption).as_ptr(), 0x1 | 0x20) == 1 }
 }
 
+/// OK のみの情報ボックス (MB_OK | MB_ICONINFORMATION)
+pub fn info_box(hwnd: Hwnd, text: &str, caption: &str) {
+    unsafe {
+        MessageBoxW(hwnd, wide_z(text).as_ptr(), wide_z(caption).as_ptr(), 0x40);
+    }
+}
+
+/// OK のみのエラーボックス (MB_OK | MB_ICONERROR)
+pub fn error_box(hwnd: Hwnd, text: &str, caption: &str) {
+    unsafe {
+        MessageBoxW(hwnd, wide_z(text).as_ptr(), wide_z(caption).as_ptr(), 0x10);
+    }
+}
+
 fn snapshot_processes() -> Vec<(u32, u32, String)> {
     // (pid, parent_pid, exe名)
     let mut out = Vec::new();

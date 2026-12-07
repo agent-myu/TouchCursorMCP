@@ -104,8 +104,9 @@ const ID_TRAY_EXIT: i32 = 403;
 /// トレイアイコンからのコールバック (WM_APP + 20)
 const WM_APP_TRAY: u32 = 0x8000 + 20;
 /// 更新ワーカー → 窓への完了通知 (WM_APP + 21)。wparam:
-/// 0 = 状態表示の更新だけ (処理は継続中)、1 = 完了 (ボタンを
-/// 再有効化)、2 = 完了 + 自己再起動 (単独モードでの更新適用)
+/// 0 = 状態表示の更新だけ (処理は継続中)、1 = 完了、2 = 完了
+/// + 自己再起動 (Standalone での更新適用)、3 = 完了 (エラー)。
+/// 完了時はボタンを再有効化し、結果はダイアログで出す
 const WM_APP_UPDATE: u32 = 0x8000 + 21;
 
 /// ListView (SysListView32) のメッセージと構造体まわり
@@ -904,7 +905,7 @@ unsafe fn show_tray_menu(hwnd: Hwnd) {
 
 /// 更新ワーカーから窓へ状態文面を渡し、完了コードを送る
 /// (code は WM_APP_UPDATE の wparam: 0 = 継続中 / 1 = 完了 /
-/// 2 = 完了 + 自己再起動)
+/// 2 = 完了 + 自己再起動 / 3 = 完了 (エラー))
 unsafe fn post_update(hwnd: Hwnd, code: usize, text: String) {
     *UPDATE_STATUS_TEXT.lock().unwrap() = text;
     PostMessageW(hwnd, WM_APP_UPDATE, code, 0);
@@ -920,7 +921,7 @@ fn run_update_check(hwnd: Hwnd) {
         Err(e) => {
             log_line(&format!("update check failed: {}", e.replace('\n', " ")));
             unsafe {
-                post_update(hwnd, 1, format!("更新を確認できませんでした: {}", e.lines().next().unwrap_or("")));
+                post_update(hwnd, 3, format!("更新を確認できませんでした: {}", e.lines().next().unwrap_or("")));
             }
             return;
         }
@@ -969,7 +970,7 @@ fn run_update_check(hwnd: Hwnd) {
         Err(e) => {
             log_line(&format!("update failed: {}", e.replace('\n', " ")));
             unsafe {
-                post_update(hwnd, 1, format!("更新に失敗しました: {}", e.lines().next().unwrap_or("")));
+                post_update(hwnd, 3, format!("更新に失敗しました: {}", e.lines().next().unwrap_or("")));
             }
         }
     }
@@ -2241,14 +2242,24 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
             0
         }
         WM_APP_UPDATE => {
-            // 更新ワーカーからの通知。状態文面を表示し、完了
-            // コードではボタンを戻す。2 (単独モードの適用)
-            // では後継を起動して自分は終わる
+            // 更新ワーカーからの通知。途中経過は状態テキストへ
+            // 出し、結果はダイアログで出す (TC の結果表示に
+            // 寄せる)。完了時はボタンを戻し、状態テキストは
+            // 途中経過用なので空へ戻す。2 (Standalone の適用)
+            // ではダイアログを閉じた後に後継を起動して自分は
+            // 終わる
             let text = UPDATE_STATUS_TEXT.lock().unwrap().clone();
-            SetWindowTextW(GetDlgItem(hwnd, ID_SET_UPDATE_STATUS), wide(&text).as_ptr());
-            if w == 1 || w == 2 {
+            if w == 0 {
+                SetWindowTextW(GetDlgItem(hwnd, ID_SET_UPDATE_STATUS), wide(&text).as_ptr());
+            } else {
+                SetWindowTextW(GetDlgItem(hwnd, ID_SET_UPDATE_STATUS), wide("").as_ptr());
                 *UPDATE_BUSY.lock().unwrap() = false;
                 EnableWindow(GetDlgItem(hwnd, ID_SET_UPDATE), 1);
+                if w == 3 {
+                    win32::error_box(hwnd, &text, "TouchCursorMCP");
+                } else {
+                    win32::info_box(hwnd, &text, "TouchCursorMCP");
+                }
             }
             if w == 2 {
                 // 二重起動制限に引っかからないよう、先に
