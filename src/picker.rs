@@ -88,7 +88,7 @@ const ID_UIA_FETCH_LIST: i32 = 241;
 const ID_UIA_FETCH_DETAIL: i32 = 242;
 /// 「UIA」タブの取得内容テーブル (ListView)
 const ID_UIA_TABLE: i32 = 243;
-/// 「UIA」タブの「最小化中の窓も対象にする」チェック
+/// 「UIA」タブの「最小化中の窓を前面に移動可能にする」チェック
 const ID_UIA_MINIMIZED: i32 = 244;
 /// 「設定」タブのバージョン/モード表示 (STATIC)
 const ID_SET_VERSION: i32 = 250;
@@ -2615,7 +2615,7 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
                     ));
                 }
                 ID_UIA_MINIMIZED => {
-                    // 最小化中の窓も対象にするかの切り替え。
+                    // 最小化中の窓を前面に移動可能にするかの切り替え。
                     // 操作と同じく読み取りの下位で、その場で
                     // ini に保存し門番へ即反映される
                     let s = shared();
@@ -2994,11 +2994,11 @@ pub fn run(shared: Arc<Shared>) {
         // 下位: 読み取りがオフの間はこのチェック自体が無効
         // (グレー) になり、チェックも外れた状態になる
         child(hwnd, "BUTTON", "操作を有効にする", 0x00000003, 32, 106, 352, 22, ID_UIA_INVOKE); // BS_AUTOCHECKBOX
-        // 最小化中の窓も対象にするか (既定オフ)。範囲 / モニタ
+        // 最小化中の窓を前面に移動可能にするか (既定オフ)。範囲 / モニタ
         // scope で最小化窓を一覧と対象に含める許可で、操作と
         // 同じく読み取りの下位 (読み取りがオフの間は無効化
         // され、チェックも外れる)
-        child(hwnd, "BUTTON", "最小化中の窓も対象にする", 0x00000003, 32, 130, 352, 22, ID_UIA_MINIMIZED); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "最小化中の窓を前面に移動可能にする", 0x00000003, 32, 130, 352, 22, ID_UIA_MINIMIZED); // BS_AUTOCHECKBOX
         // 最後の取得の表示。RPC (ui_list / ui_detail) と、この
         // タブの手動取得の両方がここへ出す (Shared の
         // uia_view 経由で、タイマが反映する)

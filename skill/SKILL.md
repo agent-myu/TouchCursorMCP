@@ -161,7 +161,7 @@ the shared monitor (judged by the window's center). In monitor
 and region scope, minimized windows are excluded by default — a
 minimized window is nowhere on screen, and where it will be
 restored is not guaranteed. If the owner additionally enables
-"最小化中の窓も対象にする" (include minimized) in the bridge
+"最小化中の窓を前面に移動可能にする" (allow bringing minimized windows to the front) in the bridge
 window, minimized windows appear in `ui_list` there and can be
 brought to the front with `ui_invoke` action `"restore"` — and
 that is all: no reading or other operation while minimized, and
