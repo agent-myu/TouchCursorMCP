@@ -46,8 +46,15 @@ fn run_curl(args: &[&str]) -> Result<std::process::Output, String> {
 }
 
 /// 最新リリースのタグ ("v0.12.0" の形) を取得する。
-/// GitHub API は使わない (レート制限回避。TC と同じ流儀)
+/// GitHub API は使わない (レート制限回避。TC と同じ流儀)。
+/// URL には時刻のクエリを付ける (経路上のキャッシュが古い
+/// リダイレクトを返し続けるのを避けるため。TC と同じ対策)
 pub fn fetch_latest_tag() -> Result<String, String> {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let url = format!("{}?t={}", update::LATEST_URL, secs);
     let out = run_curl(&[
         "-fsSL",
         "--connect-timeout",
@@ -58,7 +65,7 @@ pub fn fetch_latest_tag() -> Result<String, String> {
         "NUL",
         "-w",
         "%{url_effective}",
-        update::LATEST_URL,
+        url.as_str(),
     ])?;
     if !out.status.success() {
         return Err(curl_err("アップデート情報を取得できませんでした", &out));
