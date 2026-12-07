@@ -6,19 +6,39 @@
 //! 最新タグであることを利用する。
 
 /// 版数文字列 ("v0.11.7" / "0.11.7" のどちらでも) を
-/// (major, minor, patch) に分解する。解釈できない要素は 0。
-/// patch の後ろに余分な文字が付いていても数字の部分だけ読む
+/// (major, minor, patch, pre) に分解する。解釈できない要素は
+/// 0。pre はプレリリース接尾辞 ("-rc.3" 等) の末尾の数字で、
+/// 接尾辞なし (正式版) はどのプレリリースよりも大きくなる
+/// 値にする。これがないと 0.12.0-rc.1 と 0.12.0-rc.2 が
+/// 同じ版に見えて、RC 同士の更新を検出できない
 /// (TC の parse_version と同じ規則)
-pub fn parse_version(s: &str) -> (u32, u32, u32) {
-    let mut it = s.trim_start_matches('v').split('.');
+pub fn parse_version(s: &str) -> (u32, u32, u32, u32) {
+    let s = s.trim_start_matches('v');
+    let (core, suffix) = match s.split_once('-') {
+        Some((c, suf)) => (c, Some(suf)),
+        None => (s, None),
+    };
+    let mut it = core.split('.');
     let a = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
     let b = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
-    let c = it
-        .next()
-        .and_then(|v| v.split(|ch: char| !ch.is_ascii_digit()).next())
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    (a, b, c)
+    let c = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let pre = match suffix {
+        None => u32::MAX,
+        Some(suf) => {
+            // 接尾辞の末尾の数字列 ("rc.3" → 3、"rc1" → 1)。
+            // 数字が無ければ 0
+            let digits: String = suf
+                .chars()
+                .rev()
+                .take_while(|ch| ch.is_ascii_digit())
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            digits.parse().unwrap_or(0)
+        }
+    };
+    (a, b, c, pre)
 }
 
 /// releases/latest のリダイレクト先 URL からタグを取り出す。
@@ -55,17 +75,17 @@ mod tests {
 
     #[test]
     fn parse_version_reads_v_prefix_and_plain() {
-        assert_eq!(parse_version("v0.11.7"), (0, 11, 7));
-        assert_eq!(parse_version("0.11.7"), (0, 11, 7));
-        assert_eq!(parse_version("v1.2.3"), (1, 2, 3));
+        assert_eq!(parse_version("v0.11.7"), (0, 11, 7, u32::MAX));
+        assert_eq!(parse_version("0.11.7"), (0, 11, 7, u32::MAX));
+        assert_eq!(parse_version("v1.2.3"), (1, 2, 3, u32::MAX));
     }
 
     #[test]
     fn parse_version_tolerates_junk() {
-        assert_eq!(parse_version(""), (0, 0, 0));
-        assert_eq!(parse_version("v0.10"), (0, 10, 0));
-        assert_eq!(parse_version("v0.11.7-rc1"), (0, 11, 7));
-        assert_eq!(parse_version("abc"), (0, 0, 0));
+        assert_eq!(parse_version(""), (0, 0, 0, u32::MAX));
+        assert_eq!(parse_version("v0.10"), (0, 10, 0, u32::MAX));
+        assert_eq!(parse_version("v0.11.7-rc1"), (0, 11, 7, 1));
+        assert_eq!(parse_version("abc"), (0, 0, 0, u32::MAX));
     }
 
     #[test]
@@ -94,6 +114,20 @@ mod tests {
         assert!(is_newer("v1.0.0", "0.99.99"));
         assert!(!is_newer("v0.11.7", "0.11.7"));
         assert!(!is_newer("v0.11.6", "0.11.7"));
+    }
+
+    #[test]
+    fn is_newer_orders_prereleases() {
+        // RC 同士は番号で順序が付く (これが付かず rc.1 から
+        // rc.2 へ更新できなかったのが 2026-12-07 の実害)
+        assert!(is_newer("v0.12.0-rc.2", "0.12.0-rc.1"));
+        assert!(is_newer("v0.12.0-rc.10", "0.12.0-rc.9"));
+        assert!(!is_newer("v0.12.0-rc.1", "0.12.0-rc.1"));
+        // 正式版は同じ番号の RC より新しい
+        assert!(is_newer("v0.12.0", "0.12.0-rc.3"));
+        assert!(!is_newer("v0.12.0-rc.3", "0.12.0"));
+        // 次の版の RC は前の版の正式版より新しい
+        assert!(is_newer("v0.12.0-rc.1", "0.11.7"));
     }
 
     #[test]
