@@ -139,12 +139,17 @@ mod win {
     /// COM アパートメントの番人。CoInitializeEx したスレッドで
     /// UIA オブジェクトより後に破棄される位置に置き、Drop で
     /// CoUninitialize と対にする (従来は初期化だけで解放側が
-    /// 無かった)
-    struct ComApartment;
+    /// 無かった)。保持するフラグは CoInitializeEx の成否で、
+    /// CoUninitialize は成功した場合にだけ対にするのが原則
+    /// (RPC_E_CHANGED_MODE 等で失敗したのに呼ぶと、他の初期化の
+    /// 参照カウントを狂わせる)
+    struct ComApartment(bool);
 
     impl Drop for ComApartment {
         fn drop(&mut self) {
-            unsafe { CoUninitialize() };
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
         }
     }
 
@@ -153,11 +158,15 @@ mod win {
     /// 戻り値の番人は `let (_com, uia) = ...` のように UIA より
     /// 先に束縛し、後に落とすこと (束縛の逆順に落ちる)
     unsafe fn new_uia() -> Result<(ComApartment, IUIAutomation), String> {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        // S_FALSE (初期化済み) も成功扱いで、対の CoUninitialize
+        // が必要なので is_ok で判定する
+        let com_ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
         match CoCreateInstance(&CUIAutomation, None, CLSCTX_ALL) {
-            Ok(uia) => Ok((ComApartment, uia)),
+            Ok(uia) => Ok((ComApartment(com_ok), uia)),
             Err(e) => {
-                CoUninitialize();
+                if com_ok {
+                    CoUninitialize();
+                }
                 Err(format!("UI Automation is unavailable: {}", e))
             }
         }

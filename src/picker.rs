@@ -954,8 +954,14 @@ fn ask_update_confirm(hwnd: Hwnd, text: &str) -> bool {
         text: text.to_string(),
         reply: tx,
     });
-    unsafe {
-        PostMessageW(hwnd, WM_APP_UPDATE_CONFIRM, 0, 0);
+    let posted = unsafe { PostMessageW(hwnd, WM_APP_UPDATE_CONFIRM, 0, 0) };
+    if posted == 0 {
+        // 窓が閉じられた直後などでメッセージが届けられなかった。
+        // 取り出す相手が居ないまま recv すると永久に待ってしまう
+        // ので、保留を取り消してキャンセルとして返す (WM_DESTROY
+        // 側の取り消しと競合しても take なので安全)
+        let _ = UPDATE_CONFIRM.lock().unwrap().take();
+        return false;
     }
     rx.recv().unwrap_or(false)
 }

@@ -74,6 +74,16 @@ pub const MAX_HEADER_LINES: usize = 100;
 pub const MAX_CONNECTIONS: usize = 32;
 static ACTIVE_CONNECTIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// 接続スレッドの冒頭で作る番人。Drop で接続数を 1 つ戻すので、
+/// handle_conn がパニックしても枠が消費されたままにならない
+struct ConnGuard;
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        ACTIVE_CONNECTIONS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// ヘッダまわりの 1 行を読む (長さ上限付き)。EOF・読み取り
 /// エラー・上限超過 (改行に届く前に上限へ達した) はすべて
 /// None = 接続を打ち切る、として扱う。Take 経由で読むので、
@@ -315,8 +325,8 @@ pub fn run_server(shared: Arc<Shared>) {
                 let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(10)));
                 let shared = Arc::clone(&shared);
                 std::thread::spawn(move || {
+                    let _guard = ConnGuard;
                     handle_conn(shared, s);
-                    ACTIVE_CONNECTIONS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                 });
             }
             Err(_) => continue,

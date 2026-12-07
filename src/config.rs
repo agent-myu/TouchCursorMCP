@@ -174,6 +174,15 @@ pub fn load_config() -> Config {
     cfg
 }
 
+/// ini 書き戻しの排他。persist_* は「現在の ini を読む → 対象行を
+/// 差し替える → 一時ファイル経由で書き戻す」という read-modify-write
+/// なので、HTTP スレッド (ペアリング承認時の persist_keys) と
+/// GUI スレッド (ピッカーの設定変更) が同時に走ると、固定名の
+/// 一時ファイルの競合や、後勝ちで相手の変更を消す事故が起き得る。
+/// 読み込みから書き戻しまでをこのロックで囲んで直列化する。
+/// persist_* 同士は互いを呼ばないので、ロックの再入は起きない
+static INI_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// ini への書き戻しを一時ファイル経由にする (書いている途中で
 /// 落ちても、ini が壊れた状態で残らないように)。同じフォルダの
 /// 一時ファイルへ書き切ってから置き換える。置き換えの
@@ -198,6 +207,7 @@ fn write_ini(path: &std::path::Path, content: &str) {
 /// 登録済み鍵を ini に書き戻す (ペアリング承認時)。
 /// bind / port など他の行はそのまま残し、authorized_keys 行だけ差し替える
 pub fn persist_keys(keys: &[ed25519_dalek::VerifyingKey]) {
+    let _ini_guard = INI_LOCK.lock().unwrap();
     let path = exe_dir().join("TouchCursorMCP.ini");
     let line = format!(
         "authorized_keys={}",
@@ -229,6 +239,7 @@ pub fn persist_keys(keys: &[ed25519_dalek::VerifyingKey]) {
 /// 他の行はそのまま残し、frame_color / frame_width 行だけ
 /// 差し替える (無ければ末尾に足す)
 pub fn persist_frame_settings(color: u32, width: i32) {
+    let _ini_guard = INI_LOCK.lock().unwrap();
     let path = exe_dir().join("TouchCursorMCP.ini");
     let updates = [
         ("frame_color", frame::format_frame_color(color)),
@@ -265,6 +276,7 @@ pub fn persist_frame_settings(color: u32, width: i32) {
 /// チェックボックスの変更時)。他の行はそのまま残し、対象の行
 /// だけ差し替える (無ければ末尾に足す)
 pub fn persist_scope_settings(saved: Option<&scope::SavedScope>, auto_start: bool) {
+    let _ini_guard = INI_LOCK.lock().unwrap();
     let path = exe_dir().join("TouchCursorMCP.ini");
     let (kind, title, rect, monitor) = match saved {
         Some(s) => (
@@ -320,6 +332,7 @@ pub fn persist_scope_settings(saved: Option<&scope::SavedScope>, auto_start: boo
 /// 変更時。uia_enabled / uia_invoke_enabled / show_console が共用)。
 /// persist_keys と同じく、対象行だけ差し替える (無ければ末尾に足す)
 pub fn persist_bool_flag(key: &str, on: bool) {
+    let _ini_guard = INI_LOCK.lock().unwrap();
     let path = exe_dir().join("TouchCursorMCP.ini");
     let line = format!("{}={}", key, if on { "1" } else { "0" });
     let prefix = format!("{}=", key);
