@@ -104,11 +104,13 @@ uia_invoke_enabled=0
 # takes effect while uia_enabled is also on. Toggled from the
 # sharing window.
 uia_include_minimized=0
-# show_console=0 hides the console window, applied at
-# startup. Toggled from the sharing window's Log tab. The
-# console is only hidden, never detached: logging keeps
-# flowing and its history is intact when the window is
-# shown again. Default 1 (shown).
+# show_console controls the console window (the action
+# log's display), applied at startup and toggled from the
+# sharing window's Log tab. The app is a Windows-subsystem
+# exe, so no console exists until one is allocated: 1
+# allocates a console (the in-memory log history is
+# replayed into it), 0 frees it. Logging keeps flowing to
+# the history and the Log tab either way. Default 1 (shown).
 show_console=1
 # Public listener for Tailscale Funnel. When public_enabled=1
 # the bridge additionally listens on 127.0.0.1:public_port,

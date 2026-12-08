@@ -209,18 +209,41 @@ pub fn register_log_edit(hwnd: isize) {
     *LOG_EDIT_HWND.lock().unwrap() = hwnd;
 }
 
+/// ログ履歴のリングバッファ。コンソールは AllocConsole の
+/// たびに真っ新になるため、再表示時に履歴ごと戻すには本体側
+/// で保持する必要がある (C10)。上限を超えたら古い行から落とす
+pub static LOG_HISTORY: Mutex<std::collections::VecDeque<String>> =
+    Mutex::new(std::collections::VecDeque::new());
+const LOG_HISTORY_MAX: usize = 500;
+
+/// コンソールが新たに割り当てられた直後に、保持している
+/// 履歴を全行再送する (win32::set_console_visible から呼ばれる)
+pub fn replay_log_history() {
+    let lines: Vec<String> = LOG_HISTORY.lock().unwrap().iter().cloned().collect();
+    for line in lines {
+        win32::console_write_line(&line);
+    }
+}
+
 /// 時刻 (ローカル) つきで 1 行出す。持ち主が自分の PC で
 /// 「何をされたか」を後から追えるようにするための監査ログ
-/// (v0.2.1)。行き先は 2 つ (tee): コンソール (stdout) と、
-/// ピッカーの「ログ」タブ。HTTP の命令口は stdout ではない
-/// ので println で問題ない。タブ側はコントロールが作られて
-/// から受け取り始める。起動バナーと listening 行はタブにも
-/// 出すため、表示をコントロール登録後に寄せてある (picker の
-/// 作成部と run_server を参照)。それ以外の作成前の行は
-/// コンソールだけに出る
+/// (v0.2.1)。行き先は 3 つ: コンソール (割り当てられている
+/// ときだけ WriteConsoleW で書く)、履歴バッファ (コンソール
+/// 再表示時の再送用)、ピッカーの「ログ」タブ。タブ側は
+/// コントロールが作られてから受け取り始める。起動バナーと
+/// listening 行はタブにも出すため、表示をコントロール登録
+/// 後に寄せてある (picker の作成部と run_server を参照)。
+/// それ以外の作成前の行はコンソールと履歴だけに出る
 pub fn log_line(msg: &str) {
     let line = format!("[{}] {}", win32::local_time_hms(), msg);
-    println!("{}", line);
+    win32::console_write_line(&line);
+    {
+        let mut hist = LOG_HISTORY.lock().unwrap();
+        hist.push_back(line.clone());
+        while hist.len() > LOG_HISTORY_MAX {
+            hist.pop_front();
+        }
+    }
     let edit = *LOG_EDIT_HWND.lock().unwrap();
     if edit != 0 {
         win32::append_edit_text(edit, &format!("{}\r\n", line));

@@ -6,8 +6,8 @@ use std::ffi::c_void;
 
 use windows::core::{BOOL, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM,
-    POINT, RECT, WPARAM,
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, HANDLE, HWND,
+    INVALID_HANDLE_VALUE, LPARAM, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
@@ -16,7 +16,9 @@ use windows::Win32::Graphics::Gdi::{
     BITMAPINFOHEADER, CAPTUREBLT, DIB_RGB_COLORS, HDC, HGDIOBJ, HMONITOR, MONITORINFO,
     MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
-use windows::Win32::System::Console::GetConsoleWindow;
+use windows::Win32::System::Console::{
+    AllocConsole, FreeConsole, GetConsoleWindow, GetStdHandle, WriteConsoleW, STD_OUTPUT_HANDLE,
+};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
     TH32CS_SNAPPROCESS,
@@ -39,14 +41,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, FindWindowW, GetForegroundWindow, GetSystemMetrics,
-    GetWindowLongW, GetWindowPlacement, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, MessageBoxW, SendMessageTimeoutW,
-    SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow, GWL_EXSTYLE, IDOK, MB_ICONERROR,
-    MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_OKCANCEL, MONITORINFOF_PRIMARY,
-    SMTO_ABORTIFHUNG, SM_CXVIRTUALSCREEN, SM_CXSCREEN, SM_CYVIRTUALSCREEN, SM_CYSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_RESTORE, SW_SHOW, WHEEL_DELTA,
-    WINDOWPLACEMENT, WM_GETTEXTLENGTH, WM_IME_CONTROL, WS_EX_TOOLWINDOW,
+    BringWindowToTop, DeleteMenu, EnumWindows, FindWindowW, GetForegroundWindow, GetSystemMenu,
+    GetSystemMetrics, GetWindowLongW, GetWindowPlacement, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, MessageBoxW,
+    SendMessageTimeoutW, SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow,
+    GWL_EXSTYLE, IDOK, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_OKCANCEL,
+    MF_BYCOMMAND, MONITORINFOF_PRIMARY, SC_CLOSE, SMTO_ABORTIFHUNG, SM_CXVIRTUALSCREEN,
+    SM_CXSCREEN, SM_CYVIRTUALSCREEN, SM_CYSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SW_RESTORE, SW_SHOW, WHEEL_DELTA, WINDOWPLACEMENT, WM_GETTEXTLENGTH, WM_IME_CONTROL,
+    WS_EX_TOOLWINDOW,
 };
 
 pub type Hwnd = isize;
@@ -757,146 +760,65 @@ pub fn activate_window(hwnd: i64) -> bool {
     }
 }
 
-/// 自プロセスのコンソール窓 (アクションログの表示先) を表示/
-/// 非表示する。隠すのは ShowWindow の SW_HIDE で、コンソール
-/// 自体は切り離さない (FreeConsole はしない) ため、ログは裏で
-/// 流れ続け、再表示したときに履歴ごと戻る。コンソールが無い
-/// 環境 (GetConsoleWindow が 0) では何もしない
-/// 起動時の「コンソールを隠す」が明示的な表示操作で取り消されたか。
-/// hide_console_when_ready のポーリングが参照する
-static CONSOLE_HIDE_CANCELLED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// 自分のコンソールをホストしている実窓 (Windows Terminal の窓)
-/// の列挙コールバック。候補は lparam で渡された呼び出し側の
-/// ローカル Vec に集める (以前は static mut のグローバルに
-/// 集めていたが、起動直後のバックグラウンドスレッド
-/// (hide_console_when_ready) と GUI スレッドの表示切替が
-/// 同時に列挙すると、無ロックの競合 = UB になるため廃止した)
-extern "system" fn host_enum_cb(hwnd: HWND, param: LPARAM) -> BOOL {
-    unsafe {
-        // 可視かどうかは問わない (隠れている窓を再表示するためにも要る)。
-        // ツールウィンドウだけは対象外にする
-        if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0 {
-            return BOOL(1);
-        }
-        let len = GetWindowTextLengthW(hwnd);
-        if len <= 0 {
-            return BOOL(1);
-        }
-        let mut buf = vec![0u16; len as usize + 1];
-        let got = GetWindowTextW(hwnd, &mut buf);
-        if got <= 0 {
-            return BOOL(1);
-        }
-        let title = String::from_utf16_lossy(&buf[..got as usize]);
-        let exe = std::env::current_exe()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default();
-        if !exe.is_empty() && title.eq_ignore_ascii_case(&exe) && param.0 != 0 {
-            (*(param.0 as *mut Vec<Hwnd>)).push(hwnd_value(hwnd));
-        }
-        BOOL(1)
-    }
-}
-
-/// 自分のコンソールをホストしている実窓を探す (無ければ 0)。
-/// 既定ターミナルが Windows Terminal の環境では、GetConsoleWindow()
-/// のハンドルへの SW_HIDE は WT に「最小化」として処理されてしまう
-/// (実機で確認: 画面下部に最小化窓が残る)。一方、列挙で見つかる
-/// 実窓 (タイトル = 自分の exe パス) は通常のトップレベル窓なので、
-/// そちらへの SW_HIDE は本当に隠れる。conhost 環境では実窓 =
-/// コンソール窓そのものなので、重ねて操作しても害はない
-fn console_host_window() -> Hwnd {
-    let mut candidates: Vec<Hwnd> = Vec::new();
-    unsafe {
-        let _ = EnumWindows(
-            Some(host_enum_cb),
-            LPARAM(&mut candidates as *mut Vec<Hwnd> as isize),
-        );
-    }
-    candidates.first().copied().unwrap_or(0)
-}
-
+/// コンソール窓 (アクションログの表示先) の表示/非表示。
+/// 本体は Windows サブシステム exe で、起動時にはコンソール
+/// 自体が作られない。表示は AllocConsole、非表示は
+/// FreeConsole の対で行う (C10: コンソールサブシステム時代の
+/// 「Windows Terminal のホスト窓を探して SW_HIDE する」方式は、
+/// 非昇格だと既存 WT 窓へタブ相乗りしてタイトルの照合が外れる
+/// うえ、タブ単位の非表示手段も無く、設計上の行き止まりだった)。
+/// ログの履歴は state 側のリングバッファが保持し、AllocConsole
+/// 直後に再送されるため「再表示で履歴ごと戻る」挙動は維持される
 pub fn set_console_visible(visible: bool) {
-    if visible {
-        // 明示的に表示されたら、起動時ポーリングの隠蔽は取り消す
-        CONSOLE_HIDE_CANCELLED.store(true, std::sync::atomic::Ordering::SeqCst);
-    }
     unsafe {
-        let h = GetConsoleWindow();
-        if !h.0.is_null() {
-            if visible {
-                if IsIconic(h).as_bool() {
-                    let _ = ShowWindow(h, SW_RESTORE);
-                } else {
-                    let _ = ShowWindow(h, SW_SHOW);
-                }
-            } else {
-                let _ = ShowWindow(h, SW_HIDE);
+        let has_console = !GetConsoleWindow().0.is_null();
+        if visible && !has_console {
+            if AllocConsole().is_ok() {
+                disable_console_close_button();
+                crate::state::replay_log_history();
             }
-        }
-        // WT 環境向け: ホスト実窓も同じ操作をする (上記の注記参照)。
-        // WT の窓に他のタブが混ざっている場合は窓ごと隠れる/戻る
-        let host = hwnd_of(console_host_window());
-        if !host.0.is_null() && host != h {
-            if visible {
-                if IsIconic(host).as_bool() {
-                    let _ = ShowWindow(host, SW_RESTORE);
-                } else {
-                    let _ = ShowWindow(host, SW_SHOW);
-                }
-            } else {
-                let _ = ShowWindow(host, SW_HIDE);
-            }
+        } else if !visible && has_console {
+            let _ = FreeConsole();
         }
     }
 }
 
-/// コンソールが見えているか (コンソールハンドルとホスト実窓の両方を見る)。
-/// 最小化も「見えている」に数える: WT 環境では SW_HIDE が最小化に
-/// 化けるため、最小化を完了とみなすと実窓が残ってしまう
-fn console_is_visible() -> bool {
+/// AllocConsole で出したコンソール窓の「×」を無効化する。
+/// ×を押すと CTRL_CLOSE_EVENT で本体プロセスごと終了して
+/// しまうため、閉じる操作はピッカーのチェック (FreeConsole)
+/// に一本化する。Windows Terminal にハンドオフされた環境では
+/// 擬似窓のシステムメニューが実窓に届かないことがあるが、
+/// その場合の挙動は従来 (コンソール窓を閉じれば終了) と
+/// 同じで、悪化はしない
+fn disable_console_close_button() {
     unsafe {
         let h = GetConsoleWindow();
-        if !h.0.is_null() && IsWindowVisible(h).as_bool() {
-            return true;
+        if h.0.is_null() {
+            return;
         }
-        let host = hwnd_of(console_host_window());
-        if !host.0.is_null() && host != h && IsWindowVisible(host).as_bool() {
-            return true;
+        let menu = GetSystemMenu(h, false);
+        if !menu.0.is_null() {
+            let _ = DeleteMenu(menu, SC_CLOSE, MF_BYCOMMAND);
         }
-        false
     }
 }
 
-/// 起動直後専用: コンソール窓が現れて見えている間は隠し続ける。
-/// 既定のターミナルが Windows Terminal の環境では、コンソール窓の
-/// 出現がプロセス開始より遅れるうえ、ハンドルへの SW_HIDE は最小化
-/// に化けるため、実窓側も含めて隠す必要がある (console_host_window
-/// の注記参照)。一定時間 (約10秒) ポーリングし、見えていたらその
-/// 都度隠す。隠せた状態が約2秒続けば終わる。
-/// 表示への明示操作 (set_console_visible(true)) があれば取り消す
-pub fn hide_console_when_ready() {
-    std::thread::spawn(|| {
-        let mut hidden_streak = 0u32;
-        for _ in 0..40 {
-            if CONSOLE_HIDE_CANCELLED.load(std::sync::atomic::Ordering::SeqCst) {
-                return;
-            }
-            if console_is_visible() {
-                set_console_visible(false);
-                hidden_streak = 0;
-            } else {
-                // 見えていない状態が少し続けば実窓の出現は終わった
-                hidden_streak += 1;
-                if hidden_streak >= 8 {
-                    return;
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(250));
+/// コンソールへ 1 行書く (コンソールが無いときは何もしない)。
+/// Windows サブシステムでは標準出力ハンドルが無効で println!
+/// の行き先が無いため、WriteConsoleW で UTF-16 のまま直接
+/// 書く (コードページ変換を介さないので文字化けもしない)
+pub fn console_write_line(text: &str) {
+    unsafe {
+        let Ok(h) = GetStdHandle(STD_OUTPUT_HANDLE) else {
+            return;
+        };
+        if h.0.is_null() || h == INVALID_HANDLE_VALUE {
+            return;
         }
-    });
+        let units: Vec<u16> = format!("{text}\r\n").encode_utf16().collect();
+        let mut written: u32 = 0;
+        let _ = WriteConsoleW(h, &units, Some(&mut written), None);
+    }
 }
 
 /// 編集コントロールのテキスト上限 (文字数) を引き上げる。
@@ -1239,19 +1161,19 @@ pub fn wait_parent_exit(parent_pid: u32) {
                 // ERROR_ACCESS_DENIED: 親は生きている。監視を
                 // 諦めず、少し待って開き直す
                 if !logged_denied {
-                    println!(
+                    console_write_line(&format!(
                         "[TouchCursorMCP] cannot open parent process {} (access denied); retrying in background.",
                         parent_pid
-                    );
+                    ));
                     logged_denied = true;
                 }
                 std::thread::sleep(std::time::Duration::from_secs(5));
                 continue;
             }
-            println!(
+            console_write_line(&format!(
                 "[TouchCursorMCP] cannot watch parent process {} (OpenProcess error {}); treating it as exited.",
                 parent_pid, err.0
-            );
+            ));
             return;
         }
     }

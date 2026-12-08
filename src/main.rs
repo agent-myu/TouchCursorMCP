@@ -1,6 +1,12 @@
 //! TouchCursorMCP: myu がこの PC を見て操作するための橋。
 //! HTTP で MCP の最小サブセット (JSON-RPC) を話し、公開鍵認証で守る。
 
+// Windows サブシステム: 起動時にコンソールは作られない。
+// コンソール表示は ini の show_console に従い、AllocConsole /
+// FreeConsole で出し入れする (C10。コンソールサブシステム＋
+// SW_HIDE 方式は Windows Terminal 環境で行き止まりだった)
+#![windows_subsystem = "windows"]
+
 mod config;
 mod pairing;
 mod picker;
@@ -30,14 +36,12 @@ fn main() {
     // 更新で退避した *.old が残っていたら掃除する (前回プロセスは
     // 終わっているので、この時点なら消せる)
     updater::cleanup_stale_old();
-    // コンソール非表示の設定なら、できるだけ早い段階で窓を隠す。
-    // 隠すだけでコンソールは切り離さないので、以降の println! も
-    // 裏でコンソールに残り続ける (再表示すれば履歴ごと読める)
-    if !loaded.show_console {
-        win32::set_console_visible(false);
-        // コンソール窓の出現が遅れる環境 (Windows Terminal 等) 向けに、
-        // 現れるまでポーリングして隠す方も併走させる
-        win32::hide_console_when_ready();
+    // コンソール表示の設定なら、できるだけ早い段階で割り当てる
+    // (Windows サブシステムなので、割り当てるまではコンソール
+    // 自体が存在しない。履歴は state のリングバッファから再送
+    // される)
+    if loaded.show_console {
+        win32::set_console_visible(true);
     }
     // 二重起動制限: 既にインスタンスが居たら、その窓を前面に
     // 出して自分は終了する (モードは先に居る側が維持される)。
@@ -66,7 +70,7 @@ fn main() {
         Some((parent_pid, name)) if name.eq_ignore_ascii_case("TouchCursor.exe") => {
             std::thread::spawn(move || {
                 win32::wait_parent_exit(parent_pid);
-                println!("[TouchCursorMCP] TouchCursor exited - exiting.");
+                win32::console_write_line("[TouchCursorMCP] TouchCursor exited - exiting.");
                 std::process::exit(0);
             });
             false

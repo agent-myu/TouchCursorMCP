@@ -2697,10 +2697,12 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
                 }
                 ID_CONSOLE => {
                     // コンソール窓 (アクションログの表示先) の
-                    // 表示切り替え。窓を隠す/出すだけで、コン
-                    // ソール自体は切り離さない (ログは裏で流れ
-                    // 続ける)。状態はその場で ini に保存し、
-                    // 次回起動時は main が最初から適用する
+                    // 表示切り替え。表示は AllocConsole (履歴は
+                    // リングバッファから再送される)、非表示は
+                    // FreeConsole でコンソール自体を解放する
+                    // (ログはバッファと「ログ」タブに流れ続ける)。
+                    // 状態はその場で ini に保存し、次回起動時は
+                    // main が最初から適用する
                     let s = shared();
                     let on = SendMessageW(GetDlgItem(hwnd, ID_CONSOLE), BM_GETCHECK as u32, 0, 0) == 1;
                     *s.show_console.lock().unwrap() = on;
