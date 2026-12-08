@@ -67,6 +67,12 @@ pub fn parse_request_head(raw: &[u8]) -> Result<HeadParse, HeadError> {
             return Err(HeadError::TransferEncoding);
         }
         if name == "content-length" {
+            // RFC 9110 の Content-Length は数字のみ (1*DIGIT)。
+            // usize::parse は先頭の '+' も通してしまうので、
+            // パース前に数字だけの並びかを確認する
+            if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(HeadError::BadRequest);
+            }
             let n: usize = value.parse().map_err(|_| HeadError::BadRequest)?;
             match content_length {
                 None => content_length = Some(n),
@@ -188,6 +194,37 @@ mod tests {
     #[test]
     fn invalid_content_length_is_bad_request() {
         let raw = b"POST /mcp HTTP/1.1\r\nContent-Length: abc\r\n\r\n";
+        assert_eq!(parse_request_head(raw), Err(HeadError::BadRequest));
+    }
+
+    #[test]
+    fn content_length_with_plus_sign_is_rejected() {
+        // usize::parse は "+5" を通すが、RFC 9110 は数字のみ
+        let raw = b"POST /mcp HTTP/1.1\r\nContent-Length: +5\r\n\r\n";
+        assert_eq!(parse_request_head(raw), Err(HeadError::BadRequest));
+    }
+
+    #[test]
+    fn exactly_max_headers_is_ok() {
+        // 上限ちょうど (100 件) は通ること。超過の拒否は
+        // too_many_headers_is_rejected 側で確認している
+        let mut raw = b"POST /mcp HTTP/1.1\r\n".to_vec();
+        for i in 0..MAX_HEADERS {
+            raw.extend_from_slice(format!("X-H{}: v\r\n", i).as_bytes());
+        }
+        raw.extend_from_slice(b"\r\n");
+        let (head, _) = complete(&raw);
+        assert_eq!(head.headers.len(), MAX_HEADERS);
+    }
+
+    #[test]
+    fn empty_input_is_partial() {
+        assert_eq!(parse_request_head(b""), Ok(HeadParse::Partial));
+    }
+
+    #[test]
+    fn garbage_request_line_is_bad_request() {
+        let raw = b"\xff\xfe\x00garbage\r\n\r\n";
         assert_eq!(parse_request_head(raw), Err(HeadError::BadRequest));
     }
 
