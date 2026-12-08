@@ -18,7 +18,34 @@ use crate::updater;
 use crate::uia_bridge::{publish_uia_fetch_error, publish_uia_snapshot, uia_acquire_detail, uia_acquire_list};
 use crate::win32;
 
+use windows::core::{BOOL, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{COLORREF, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND, LPARAM, POINT};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Graphics::Gdi::{
+    CreateBitmap, CreateDIBSection, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, RGBQUAD,
+};
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE,
+    REG_OPEN_CREATE_OPTIONS, REG_SZ, REG_VALUE_TYPE,
+};
+use windows::Win32::UI::Controls::Dialogs::{ChooseColorW, CC_ANYCOLOR, CC_RGBINIT, CHOOSECOLORW};
+use windows::Win32::UI::Controls::{
+    InitCommonControlsEx, SetWindowTheme, ICC_LISTVIEW_CLASSES, ICC_TAB_CLASSES, ICC_UPDOWN_CLASS,
+    INITCOMMONCONTROLSEX, LVCOLUMNW, LVCF_SUBITEM, LVCF_TEXT, LVCF_WIDTH, LVIF_TEXT, LVITEMW,
+};
+use windows::Win32::UI::Shell::{
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, GetCursorPos, HICON, ICONINFO};
+
 type Hwnd = isize;
+
+/// picker 内の Hwnd (isize) から windows クレートの HWND へ
+fn hwnd_of(h: Hwnd) -> HWND {
+    HWND(h as *mut c_void)
+}
 const WM_DESTROY: u32 = 0x0002;
 const WM_SIZE: u32 = 0x0005;
 const WM_SHOWWINDOW: u32 = 0x0018;
@@ -153,41 +180,9 @@ const LVM_DELETEALLITEMS: usize = LVM_FIRST + 9;
 const LVM_GETNEXTITEM: usize = LVM_FIRST + 12;
 /// LVNI_SELECTED (選択行の検索)
 const LVNI_SELECTED: isize = 0x0002;
-/// LVIF_TEXT (テキストだけを持つ項目)
-const LVIF_TEXT: u32 = 0x0001;
-/// LVCOLUMN の mask: LVCF_WIDTH | LVCF_TEXT | LVCF_SUBITEM
-const LVCF_ALL: u32 = 0x0002 | 0x0004 | 0x0008;
-
-/// LVCOLUMNW (列の定義)
-#[repr(C)]
-struct LvColumnW {
-    mask: u32,
-    fmt: i32,
-    cx: i32,
-    text: *mut u16,
-    text_max: i32,
-    sub_item: i32,
-    image: i32,
-    order: i32,
-    min_width: i32,
-    default_width: i32,
-    ideal_width: i32,
-}
-
-/// LVITEMW (行とセルの定義。使うのはテキストまわりだけ)
-#[repr(C)]
-struct LvItemW {
-    mask: u32,
-    item: i32,
-    sub_item: i32,
-    state: u32,
-    state_mask: u32,
-    text: *mut u16,
-    text_max: i32,
-    image: i32,
-    lparam: isize,
-    indent: i32,
-}
+// LVCOLUMNW / LVITEMW と LVIF_* / LVCF_* 定数は windows
+// クレートのものを使う (使うのはテキストまわりだけだが、
+// 構造体はフルレイアウトのものが正)
 
 const WM_DRAWITEM: u32 = 0x002B;
 /// WM_COMMAND の通知コード (wparam 上位ワード)
@@ -221,11 +216,8 @@ const WM_CTLCOLORLISTBOX: u32 = 0x0134;
 const WM_CTLCOLOREDIT: u32 = 0x0133;
 const WM_CTLCOLORBTN: u32 = 0x0135;
 const WM_CTLCOLORSTATIC: u32 = 0x0138;
-const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 const COLOR_WINDOW: i32 = 5;
 const COLOR_WINDOWTEXT: i32 = 8;
-const KEY_READ: u32 = 0x0002_0019;
-const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
 
 #[repr(C)]
 struct WndClassW {
@@ -287,12 +279,6 @@ struct TcItemW {
     lparam: isize,
 }
 
-#[repr(C)]
-struct InitCommonControlsExT {
-    size: u32,
-    icc: u32,
-}
-
 /// WM_DRAWITEM の引数 (DRAWITEMSTRUCT)。スウォッチの
 /// オーナードロー描画で使う
 #[repr(C)]
@@ -306,25 +292,6 @@ struct DrawItemStruct {
     hdc: isize,
     rc_item: win32::Rect,
     item_data: usize,
-}
-
-/// ChooseColorW の引数 (CHOOSECOLORW)
-#[repr(C)]
-struct ChooseColorT {
-    size: u32,
-    owner: Hwnd,
-    instance: isize,
-    result: u32,
-    cust_colors: *mut u32,
-    flags: u32,
-    cust_data: isize,
-    hook: usize,
-    template_name: *const u16,
-}
-
-#[link(name = "comdlg32")]
-extern "system" {
-    fn ChooseColorW(cc: *mut ChooseColorT) -> i32;
 }
 
 #[link(name = "user32")]
@@ -387,94 +354,13 @@ extern "system" {
     fn EnumChildWindows(hwnd: Hwnd, proc_: usize, lparam: isize) -> i32;
 }
 
-#[link(name = "comctl32")]
-extern "system" {
-    fn InitCommonControlsEx(init: *const InitCommonControlsExT) -> i32;
-}
-
-#[link(name = "uxtheme")]
-extern "system" {
-    fn SetWindowTheme(hwnd: Hwnd, sub_app: *const u16, sub_id: *const u16) -> i32;
-}
-
-#[link(name = "dwmapi")]
-extern "system" {
-    fn DwmSetWindowAttribute(hwnd: Hwnd, attr: u32, value: *const c_void, size: u32) -> i32;
-}
-
-#[link(name = "advapi32")]
-extern "system" {
-    fn RegOpenKeyExW(key: isize, sub: *const u16, opt: u32, sam: u32, result: *mut isize) -> i32;
-    fn RegQueryValueExW(key: isize, name: *const u16, res: *mut u32, typ: *mut u32, data: *mut u8, len: *mut u32) -> i32;
-    fn RegCloseKey(key: isize) -> i32;
-    fn RegCreateKeyExW(key: isize, sub: *const u16, res: u32, class: *const u16, opt: u32, sam: u32, sec: *const c_void, result: *mut isize, disp: *mut u32) -> i32;
-    fn RegSetValueExW(key: isize, name: *const u16, res: u32, typ: u32, data: *const u8, len: u32) -> i32;
-    fn RegDeleteValueW(key: isize, name: *const u16) -> i32;
-}
-
 // ---------- トレイ (単独モード) まわりの FFI ----------
-
-/// NOTIFYICONDATAW (トレイアイコンの登録/更新/削除に使う。
-/// cbSize で伝える分だけ OS が読むが、構造は現行の定義どおり
-/// フルに持つ)
-#[repr(C)]
-struct NotifyIconDataW {
-    cb_size: u32,
-    hwnd: Hwnd,
-    id: u32,
-    flags: u32,
-    callback_message: u32,
-    icon: isize,
-    tip: [u16; 128],
-    state: u32,
-    state_mask: u32,
-    info: [u16; 256],
-    version: u32,
-    info_title: [u16; 64],
-    info_flags: u32,
-    guid: [u8; 16],
-    balloon_icon: isize,
-}
-
-/// ICONINFO (プログラム生成アイコン用)
-#[repr(C)]
-struct IconInfo {
-    icon: i32,
-    x_hotspot: u32,
-    y_hotspot: u32,
-    mask_bitmap: isize,
-    color_bitmap: isize,
-}
-
-/// BITMAPINFO (DIB セクション作成用。色テーブルは 32bpp では不使用)
-#[repr(C)]
-struct BitmapInfoT {
-    size: u32,
-    width: i32,
-    height: i32,
-    planes: u16,
-    bit_count: u16,
-    compression: u32,
-    size_image: u32,
-    x_pels: i32,
-    y_pels: i32,
-    clr_used: u32,
-    clr_important: u32,
-    colors: [u32; 1],
-}
-
-/// GetCursorPos の受け先
-#[repr(C)]
-#[derive(Default)]
-struct CursorPt {
-    x: i32,
-    y: i32,
-}
-
-#[link(name = "shell32")]
-extern "system" {
-    fn Shell_NotifyIconW(msg: u32, data: *mut NotifyIconDataW) -> i32;
-}
+// NOTIFYICONDATAW / Shell_NotifyIconW、ICONINFO / BITMAPINFO、
+// CreateDIBSection / CreateBitmap / CreateIconIndirect、
+// GetCursorPos / POINT は windows クレートのものを使う。
+// ポップアップメニューまわりだけ手書きのまま: クレートの
+// TrackPopupMenu は戻り値が BOOL 型で、TPM_RETURNCMD で
+// 選択項目 ID が返る実 API の意味を表せないため
 
 #[link(name = "user32")]
 extern "system" {
@@ -482,14 +368,6 @@ extern "system" {
     fn AppendMenuW(menu: Hwnd, flags: u32, id: usize, text: *const u16) -> i32;
     fn DestroyMenu(menu: Hwnd) -> i32;
     fn TrackPopupMenu(menu: Hwnd, flags: u32, x: i32, y: i32, res: i32, hwnd: Hwnd, rect: *const c_void) -> u32;
-    fn GetCursorPos(pt: *mut CursorPt) -> i32;
-    fn CreateIconIndirect(info: *const IconInfo) -> isize;
-}
-
-#[link(name = "gdi32")]
-extern "system" {
-    fn CreateDIBSection(hdc: isize, info: *const BitmapInfoT, usage: u32, bits: *mut *mut c_void, section: isize, offset: u32) -> isize;
-    fn CreateBitmap(w: i32, h: i32, planes: u32, bit_count: u32, bits: *const c_void) -> isize;
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -613,18 +491,18 @@ unsafe fn child(parent: Hwnd, class: &str, text: &str, style: u32, x: i32, y: i3
 /// 両窓のテーマ判定が食い違わないようにする
 fn system_dark_mode() -> bool {
     unsafe {
-        let mut key: isize = 0;
+        let mut key = HKEY::default();
         let sub = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
-        if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_READ, &mut key) != 0 {
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(sub.as_ptr()), None, KEY_READ, &mut key) != ERROR_SUCCESS {
             return false;
         }
         let name = wide("AppsUseLightTheme");
-        let mut typ: u32 = 0;
+        let mut typ = REG_VALUE_TYPE::default();
         let mut data: u32 = 1;
         let mut len: u32 = 4;
-        let rc = RegQueryValueExW(key, name.as_ptr(), std::ptr::null_mut(), &mut typ, &mut data as *mut u32 as *mut u8, &mut len);
-        RegCloseKey(key);
-        rc == 0 && data == 0
+        let rc = RegQueryValueExW(key, PCWSTR(name.as_ptr()), None, Some(&mut typ), Some(&mut data as *mut u32 as *mut u8), Some(&mut len));
+        let _ = RegCloseKey(key);
+        rc == ERROR_SUCCESS && data == 0
     }
 }
 
@@ -644,7 +522,7 @@ fn theme_colors(dark: bool) -> (u32, u32) {
 fn set_dark_titlebar(hwnd: Hwnd, dark: bool) {
     let v: i32 = if dark { 1 } else { 0 };
     unsafe {
-        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &v as *const i32 as *const c_void, 4);
+        let _ = DwmSetWindowAttribute(hwnd_of(hwnd), DWMWA_USE_IMMERSIVE_DARK_MODE, &v as *const i32 as *const c_void, 4);
     }
 }
 
@@ -677,7 +555,7 @@ unsafe fn picker_apply_theme(hwnd: Hwnd) {
     let mut all: Vec<Hwnd> = Vec::new();
     EnumChildWindows(hwnd, theme_collect_child as *const () as usize, &mut all as *mut Vec<Hwnd> as isize);
     for h in all {
-        SetWindowTheme(h, theme_name.as_ptr(), std::ptr::null());
+        let _ = SetWindowTheme(hwnd_of(h), PCWSTR(theme_name.as_ptr()), PCWSTR::null());
         InvalidateRect(h, std::ptr::null(), 1);
     }
     InvalidateRect(hwnd, std::ptr::null(), 1);
@@ -691,24 +569,21 @@ unsafe fn set_status(hwnd: Hwnd, text: &str) {
 
 const RUN_KEY_PATH: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE_NAME: &str = "TouchCursorMCP";
-const KEY_QUERY_VALUE: u32 = 0x0001;
-const KEY_SET_VALUE: u32 = 0x0002;
-const REG_SZ: u32 = 1;
 
 /// 自動起動が登録されているか (Run キーに自分の値があるか)。
 /// 値の中身までは見ない (登録の有無がチェックの意味なので)
 fn autostart_enabled() -> bool {
     unsafe {
-        let mut key: isize = 0;
+        let mut key = HKEY::default();
         let sub = wide(RUN_KEY_PATH);
-        if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_QUERY_VALUE, &mut key) != 0 {
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(sub.as_ptr()), None, KEY_QUERY_VALUE, &mut key) != ERROR_SUCCESS {
             return false;
         }
         let name = wide(RUN_VALUE_NAME);
         let mut len: u32 = 0;
-        let rc = RegQueryValueExW(key, name.as_ptr(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut len);
-        RegCloseKey(key);
-        rc == 0
+        let rc = RegQueryValueExW(key, PCWSTR(name.as_ptr()), None, None, None, Some(&mut len));
+        let _ = RegCloseKey(key);
+        rc == ERROR_SUCCESS
     }
 }
 
@@ -726,45 +601,40 @@ fn set_autostart(on: bool) -> Result<(), String> {
         None
     };
     unsafe {
-        let mut key: isize = 0;
+        let mut key = HKEY::default();
         let sub = wide(RUN_KEY_PATH);
         let rc = RegCreateKeyExW(
             HKEY_CURRENT_USER,
-            sub.as_ptr(),
-            0,
-            std::ptr::null(),
-            0,
+            PCWSTR(sub.as_ptr()),
+            None,
+            PCWSTR::null(),
+            REG_OPEN_CREATE_OPTIONS(0),
             KEY_SET_VALUE | KEY_QUERY_VALUE,
-            std::ptr::null(),
+            None,
             &mut key,
-            std::ptr::null_mut(),
+            None,
         );
-        if rc != 0 {
-            return Err(format!("Run キーを開けませんでした ({})", rc));
+        if rc != ERROR_SUCCESS {
+            return Err(format!("Run キーを開けませんでした ({})", rc.0));
         }
         let name = wide(RUN_VALUE_NAME);
         let result = if let Some(value) = &exe_value {
             let bytes = std::slice::from_raw_parts(value.as_ptr() as *const u8, value.len() * 2);
-            let rc = RegSetValueExW(key, name.as_ptr(), 0, REG_SZ, bytes.as_ptr(), bytes.len() as u32);
-            if rc == 0 { Ok(()) } else { Err(format!("登録に失敗しました ({})", rc)) }
+            let rc = RegSetValueExW(key, PCWSTR(name.as_ptr()), None, REG_SZ, Some(bytes));
+            if rc == ERROR_SUCCESS { Ok(()) } else { Err(format!("登録に失敗しました ({})", rc.0)) }
         } else {
-            let rc = RegDeleteValueW(key, name.as_ptr());
+            let rc = RegDeleteValueW(key, PCWSTR(name.as_ptr()));
             // 値が無い (ERROR_FILE_NOT_FOUND = 2) のは解除済み
             // ということなので成功扱い
-            if rc == 0 || rc == 2 { Ok(()) } else { Err(format!("解除に失敗しました ({})", rc)) }
+            if rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND { Ok(()) } else { Err(format!("解除に失敗しました ({})", rc.0)) }
         };
-        RegCloseKey(key);
+        let _ = RegCloseKey(key);
         result
     }
 }
 
 // ---------- トレイ (単独モードのみ) ----------
 
-const NIM_ADD: u32 = 0;
-const NIM_MODIFY: u32 = 1;
-const NIM_DELETE: u32 = 2;
-/// NIF_MESSAGE | NIF_ICON | NIF_TIP
-const NIF_ALL: u32 = 0x1 | 0x2 | 0x4;
 const TRAY_UID: u32 = 1;
 
 /// 現在のトレイ状態 (0 = 待機 / 1 = 共有中 / 2 = エラー)
@@ -803,23 +673,23 @@ unsafe fn tray_icon(state: i32) -> isize {
     };
     let fill: u32 = 0xFF00_0000 | (r << 16) | (g << 8) | b;
     let border: u32 = 0xFFFF_FFFF;
-    let info = BitmapInfoT {
-        size: std::mem::size_of::<BitmapInfoT>() as u32 - 4,
-        width: 32,
-        height: -32, // 負 = 上から下への並び (書き込み順と一致させる)
-        planes: 1,
-        bit_count: 32,
-        compression: 0,
-        size_image: 0,
-        x_pels: 0,
-        y_pels: 0,
-        clr_used: 0,
-        clr_important: 0,
-        colors: [0; 1],
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: 32,
+            biHeight: -32, // 負 = 上から下への並び (書き込み順と一致させる)
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        },
+        bmiColors: [RGBQUAD::default(); 1],
     };
     let mut bits: *mut c_void = std::ptr::null_mut();
-    let dib = CreateDIBSection(0, &info, 0, &mut bits, 0, 0);
-    if dib == 0 || bits.is_null() {
+    let dib = match CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) {
+        Ok(h) => h,
+        Err(_) => return 0,
+    };
+    if bits.is_null() {
         return 0;
     }
     let px = bits as *mut u32;
@@ -831,11 +701,11 @@ unsafe fn tray_icon(state: i32) -> isize {
     }
     // マスクは全 0 (= 全面不透明)。1bpp 32x32 は 128 バイト
     let mask_bits = [0u8; 128];
-    let mask = CreateBitmap(32, 32, 1, 1, mask_bits.as_ptr() as *const c_void);
-    let ii = IconInfo { icon: 1, x_hotspot: 0, y_hotspot: 0, mask_bitmap: mask, color_bitmap: dib };
-    let h = CreateIconIndirect(&ii);
-    DeleteObject(mask);
-    DeleteObject(dib);
+    let mask = CreateBitmap(32, 32, 1, 1, Some(mask_bits.as_ptr() as *const c_void));
+    let ii = ICONINFO { fIcon: BOOL(1), xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: dib };
+    let h = CreateIconIndirect(&ii).map(|icon| icon.0 as isize).unwrap_or(0);
+    DeleteObject(mask.0 as isize);
+    DeleteObject(dib.0 as isize);
     if h != 0 {
         icons[state as usize] = h;
     }
@@ -843,27 +713,19 @@ unsafe fn tray_icon(state: i32) -> isize {
 }
 
 /// Shell_NotifyIconW へ渡すデータを現在の状態で組み立てる
-unsafe fn tray_data(hwnd: Hwnd, state: i32) -> NotifyIconDataW {
-    let mut data = NotifyIconDataW {
-        cb_size: std::mem::size_of::<NotifyIconDataW>() as u32,
-        hwnd,
-        id: TRAY_UID,
-        flags: NIF_ALL,
-        callback_message: WM_APP_TRAY,
-        icon: tray_icon(state),
-        tip: [0; 128],
-        state: 0,
-        state_mask: 0,
-        info: [0; 256],
-        version: 0,
-        info_title: [0; 64],
-        info_flags: 0,
-        guid: [0; 16],
-        balloon_icon: 0,
+unsafe fn tray_data(hwnd: Hwnd, state: i32) -> NOTIFYICONDATAW {
+    let mut data = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd_of(hwnd),
+        uID: TRAY_UID,
+        uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+        uCallbackMessage: WM_APP_TRAY,
+        hIcon: HICON(tray_icon(state) as *mut c_void),
+        ..Default::default()
     };
     for (i, u) in tray_tip(state).encode_utf16().enumerate() {
         if i < 127 {
-            data.tip[i] = u;
+            data.szTip[i] = u;
         }
     }
     data
@@ -881,8 +743,8 @@ fn taskbar_created_msg() -> u32 {
 /// トレイアイコンを登録する (単独モードの起動時に 1 回)
 unsafe fn tray_add(hwnd: Hwnd) {
     let state = tray_state_now();
-    let mut data = tray_data(hwnd, state);
-    if Shell_NotifyIconW(NIM_ADD, &mut data) != 0 {
+    let data = tray_data(hwnd, state);
+    if Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
         *TRAY_ADDED.lock().unwrap() = true;
         *TRAY_STATE.lock().unwrap() = state;
     }
@@ -898,8 +760,8 @@ unsafe fn tray_sync(hwnd: Hwnd) {
     if state == *TRAY_STATE.lock().unwrap() {
         return;
     }
-    let mut data = tray_data(hwnd, state);
-    if Shell_NotifyIconW(NIM_MODIFY, &mut data) != 0 {
+    let data = tray_data(hwnd, state);
+    if Shell_NotifyIconW(NIM_MODIFY, &data).as_bool() {
         *TRAY_STATE.lock().unwrap() = state;
     }
 }
@@ -910,9 +772,9 @@ unsafe fn tray_remove(hwnd: Hwnd) {
         return;
     }
     let mut data = tray_data(hwnd, 0);
-    data.flags = 0;
-    data.icon = 0;
-    Shell_NotifyIconW(NIM_DELETE, &mut data);
+    data.uFlags = Default::default();
+    data.hIcon = HICON::default();
+    let _ = Shell_NotifyIconW(NIM_DELETE, &data);
     *TRAY_ADDED.lock().unwrap() = false;
     *TRAY_STATE.lock().unwrap() = -1;
 }
@@ -940,8 +802,8 @@ unsafe fn show_tray_menu(hwnd: Hwnd) {
     // MF_GRAYED (0x1) | MF_DISABLED (0x2)
     AppendMenuW(menu, if sharing { 0 } else { 0x1 | 0x2 }, ID_TRAY_STOP as usize, wide("共有を止める").as_ptr());
     AppendMenuW(menu, 0, ID_TRAY_EXIT as usize, wide("終了").as_ptr());
-    let mut pt = CursorPt::default();
-    GetCursorPos(&mut pt);
+    let mut pt = POINT::default();
+    let _ = GetCursorPos(&mut pt);
     // メニューを出した窓を前面にしておかないと、よそを
     // クリックしたときにメニューが閉じない (定番の作法)
     SetForegroundWindow(hwnd);
@@ -1443,19 +1305,19 @@ unsafe fn pick_custom_frame_color(hwnd: Hwnd) {
         let mut g = CUST_COLORS.lock().unwrap();
         g.as_mut_ptr()
     };
-    let mut cc = ChooseColorT {
-        size: std::mem::size_of::<ChooseColorT>() as u32,
-        owner: hwnd,
-        instance: 0,
-        result: *shared().frame_color.lock().unwrap(),
-        cust_colors: cust_ptr,
-        flags: 0x00000001 | 0x00000100, // CC_RGBINIT | CC_ANYCOLOR
-        cust_data: 0,
-        hook: 0,
-        template_name: std::ptr::null(),
+    let mut cc = CHOOSECOLORW {
+        lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
+        hwndOwner: hwnd_of(hwnd),
+        hInstance: HWND::default(),
+        rgbResult: COLORREF(*shared().frame_color.lock().unwrap()),
+        lpCustColors: cust_ptr as *mut COLORREF,
+        Flags: CC_RGBINIT | CC_ANYCOLOR,
+        lCustData: LPARAM(0),
+        lpfnHook: None,
+        lpTemplateName: PCWSTR::null(),
     };
-    if ChooseColorW(&mut cc) != 0 {
-        *shared().frame_color.lock().unwrap() = cc.result;
+    if ChooseColorW(&mut cc).as_bool() {
+        *shared().frame_color.lock().unwrap() = cc.rgbResult.0;
         apply_frame_settings(hwnd);
     }
 }
@@ -2030,18 +1892,13 @@ unsafe fn set_uia_label(hwnd: Hwnd, text: &str) {
 
 /// テキストだけを持つ LVITEMW を作る。text のバッファは
 /// SendMessage の間だけ呼び出し側が生かしておくこと
-fn lv_text_item(item: i32, sub_item: i32, text: *mut u16) -> LvItemW {
-    LvItemW {
+fn lv_text_item(item: i32, sub_item: i32, text: *mut u16) -> LVITEMW {
+    LVITEMW {
         mask: LVIF_TEXT,
-        item,
-        sub_item,
-        state: 0,
-        state_mask: 0,
-        text,
-        text_max: 0,
-        image: 0,
-        lparam: 0,
-        indent: 0,
+        iItem: item,
+        iSubItem: sub_item,
+        pszText: PWSTR(text),
+        ..Default::default()
     }
 }
 
@@ -2081,11 +1938,11 @@ unsafe fn refill_uia_table(hwnd: Hwnd, snap: &UiaSnapshot) {
     for (i, row) in cells.iter().enumerate() {
         let mut text0 = wide(&row[0]);
         let item = lv_text_item(i as i32, 0, text0.as_mut_ptr());
-        SendMessageW(table, LVM_INSERTITEMW as u32, 0, &item as *const LvItemW as isize);
+        SendMessageW(table, LVM_INSERTITEMW as u32, 0, &item as *const LVITEMW as isize);
         for (col, cell) in row.iter().enumerate().skip(1) {
             let mut text = wide(cell);
             let sub = lv_text_item(i as i32, col as i32, text.as_mut_ptr());
-            SendMessageW(table, LVM_SETITEMTEXTW as u32, i, &sub as *const LvItemW as isize);
+            SendMessageW(table, LVM_SETITEMTEXTW as u32, i, &sub as *const LVITEMW as isize);
         }
     }
 }
@@ -3214,9 +3071,9 @@ pub fn run(shared: Arc<Shared>) {
         // 避け、背景を窓の単一色で統一するため)。以前はページ
         // 全面ぶんの高さ (420) があり、その下辺の枠線が枠設定
         // の行 (y 418〜442) を横切って表示が崩れていた
-        InitCommonControlsEx(&InitCommonControlsExT {
-            size: std::mem::size_of::<InitCommonControlsExT>() as u32,
-            icc: 0x00000001 | 0x00000008 | 0x00000010, // ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES | ICC_UPDOWN_CLASS
+        let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+            dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES | ICC_UPDOWN_CLASS,
         });
         let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 34, ID_TAB);
         for (i, label) in ["共有", "ペアリング・鍵", "UIA", "ログ", "設定"].iter().enumerate() {
@@ -3349,20 +3206,15 @@ pub fn run(shared: Arc<Shared>) {
         );
         for (i, (title, width)) in [("名前", 150), ("種別", 60), ("矩形", 105), ("補足", 120)].iter().enumerate() {
             let mut text = wide(title);
-            let col = LvColumnW {
-                mask: LVCF_ALL,
-                fmt: 0,
+            let col = LVCOLUMNW {
+                mask: LVCF_WIDTH | LVCF_TEXT | LVCF_SUBITEM,
                 cx: px(*width),
-                text: text.as_mut_ptr(),
-                text_max: 0,
-                sub_item: i as i32,
-                image: 0,
-                order: i as i32,
-                min_width: 0,
-                default_width: 0,
-                ideal_width: 0,
+                pszText: PWSTR(text.as_mut_ptr()),
+                iSubItem: i as i32,
+                iOrder: i as i32,
+                ..Default::default()
             };
-            SendMessageW(uia_table, LVM_INSERTCOLUMNW as u32, i, &col as *const LvColumnW as isize);
+            SendMessageW(uia_table, LVM_INSERTCOLUMNW as u32, i, &col as *const LVCOLUMNW as isize);
         }
         // --- 「ログ」タブ ---
         // コンソール窓の表示切り替え (既定オン)。v0.9.1 までは

@@ -486,7 +486,7 @@ dependencies = [
 
 [[package]]
 name = "touchcursor-mcp"
-version = "0.14.2-rc.5"
+version = "0.14.2-rc.6"
 dependencies = [
  "base64",
  "ed25519-dalek",
