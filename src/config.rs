@@ -130,7 +130,9 @@ pub fn load_config() -> Config {
     let path = exe_dir().join("TouchCursorMCP.ini");
     if !path.exists() {
         let _ = std::fs::write(&path, DEFAULT_INI);
-        println!("[TouchCursorMCP] wrote default ini: {}", path.display());
+        // この時点ではコンソールがまだ無いので、log_line 経由で
+        // 履歴バッファへ残す (割り当て直後に再送されて見える)
+        crate::state::log_line(&format!("wrote default ini: {}", path.display()));
     }
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let mut cfg = Config {

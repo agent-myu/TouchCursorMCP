@@ -769,13 +769,26 @@ pub fn activate_window(hwnd: i64) -> bool {
 /// うえ、タブ単位の非表示手段も無く、設計上の行き止まりだった)。
 /// ログの履歴は state 側のリングバッファが保持し、AllocConsole
 /// 直後に再送されるため「再表示で履歴ごと戻る」挙動は維持される
+/// コンソールの割り当て/解放と書き込みを直列化するロック。
+/// HTTP スレッドの console_write_line がハンドルを取った直後に
+/// GUI スレッドが FreeConsole する、といった交差を防ぐ。
+/// ロックの取得順は CONSOLE_LOCK → LOG_HISTORY (state 側) の
+/// 一方向のみで、逆順は取らない (log_line は履歴のロックを
+/// 保持したままコンソールへ書かない)
+static CONSOLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn set_console_visible(visible: bool) {
+    let _guard = CONSOLE_LOCK.lock().unwrap();
     unsafe {
         let has_console = !GetConsoleWindow().0.is_null();
         if visible && !has_console {
             if AllocConsole().is_ok() {
                 disable_console_close_button();
-                crate::state::replay_log_history();
+                // 履歴の再送もロック保持中に行い、別スレッドの
+                // log_line と前後・重複しないようにする
+                for line in crate::state::log_history_snapshot() {
+                    console_write_line_inner(&line);
+                }
             }
         } else if !visible && has_console {
             let _ = FreeConsole();
@@ -808,6 +821,12 @@ fn disable_console_close_button() {
 /// の行き先が無いため、WriteConsoleW で UTF-16 のまま直接
 /// 書く (コードページ変換を介さないので文字化けもしない)
 pub fn console_write_line(text: &str) {
+    let _guard = CONSOLE_LOCK.lock().unwrap();
+    console_write_line_inner(text);
+}
+
+/// console_write_line の実体 (CONSOLE_LOCK を取得済みの側から呼ぶ)
+fn console_write_line_inner(text: &str) {
     unsafe {
         let Ok(h) = GetStdHandle(STD_OUTPUT_HANDLE) else {
             return;

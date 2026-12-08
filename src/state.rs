@@ -216,13 +216,11 @@ pub static LOG_HISTORY: Mutex<std::collections::VecDeque<String>> =
     Mutex::new(std::collections::VecDeque::new());
 const LOG_HISTORY_MAX: usize = 500;
 
-/// コンソールが新たに割り当てられた直後に、保持している
-/// 履歴を全行再送する (win32::set_console_visible から呼ばれる)
-pub fn replay_log_history() {
-    let lines: Vec<String> = LOG_HISTORY.lock().unwrap().iter().cloned().collect();
-    for line in lines {
-        win32::console_write_line(&line);
-    }
+/// 保持している履歴の複製を返す。コンソールが新たに割り
+/// 当てられた直後の再送用で、書き込み自体は win32 側が
+/// CONSOLE_LOCK を保持したまま行う (set_console_visible 参照)
+pub fn log_history_snapshot() -> Vec<String> {
+    LOG_HISTORY.lock().unwrap().iter().cloned().collect()
 }
 
 /// 時刻 (ローカル) つきで 1 行出す。持ち主が自分の PC で

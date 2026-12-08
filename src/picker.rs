@@ -2961,7 +2961,9 @@ pub fn run(shared: Arc<Shared>) {
             std::ptr::null_mut(),
         );
         if hwnd == 0 {
-            eprintln!("[TouchCursorMCP] failed to create picker window");
+            // 起動の致命的失敗は、コンソールの有無にかかわらず
+            // 持ち主に届くようエラーボックスで知らせる
+            win32::error_box(0, "[TouchCursorMCP] failed to create picker window", "TouchCursorMCP");
             return;
         }
         *MAIN_HWND.lock().unwrap() = hwnd;
