@@ -8,6 +8,7 @@ mod rpc;
 mod server;
 mod state;
 mod tools;
+mod trayicon;
 mod uia_bridge;
 mod uia_client;
 mod updater;

@@ -8,5 +8,6 @@ pub mod logtext;
 pub mod netprofile;
 pub mod pointer;
 pub mod scope;
+pub mod trayimg;
 pub mod uia;
 pub mod update;

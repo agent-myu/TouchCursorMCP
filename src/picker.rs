@@ -14,16 +14,14 @@ use touchcursor_mcp::update;
 use crate::config::{persist_bool_flag, persist_frame_settings, persist_gate_token_hash, persist_keys, persist_public_settings, persist_scope_settings};
 use crate::pairing::begin_pairing_cooldown;
 use crate::state::{log_line, register_log_edit, PairStatus, Shared, UiaSnapshot};
+use crate::trayicon;
 use crate::updater;
 use crate::uia_bridge::{publish_uia_fetch_error, publish_uia_snapshot, uia_acquire_detail, uia_acquire_list};
 use crate::win32;
 
-use windows::core::{BOOL, PCWSTR, PWSTR};
+use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{COLORREF, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND, LPARAM, POINT};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
-use windows::Win32::Graphics::Gdi::{
-    CreateBitmap, CreateDIBSection, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, RGBQUAD,
-};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
     RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE,
@@ -38,7 +36,7 @@ use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, GetCursorPos, HICON, ICONINFO};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, HICON};
 
 type Hwnd = isize;
 
@@ -355,9 +353,10 @@ extern "system" {
 }
 
 // ---------- トレイ (単独モード) まわりの FFI ----------
-// NOTIFYICONDATAW / Shell_NotifyIconW、ICONINFO / BITMAPINFO、
-// CreateDIBSection / CreateBitmap / CreateIconIndirect、
-// GetCursorPos / POINT は windows クレートのものを使う。
+// NOTIFYICONDATAW / Shell_NotifyIconW、GetCursorPos / POINT は
+// windows クレートのものを使う。アイコン生成側 (ICONINFO /
+// BITMAPINFO、CreateDIBSection / CreateBitmap /
+// CreateIconIndirect) は trayicon モジュールへ切り出した。
 // ポップアップメニューまわりだけ手書きのまま: クレートの
 // TrackPopupMenu は戻り値が BOOL 型で、TPM_RETURNCMD で
 // 選択項目 ID が返る実 API の意味を表せないため
@@ -407,12 +406,10 @@ static DIALOG_HWND: Mutex<Hwnd> = Mutex::new(0);
 /// ダイアログが表示しているペアリングの id (別の要求に化けたら閉じる)
 static DIALOG_PAIRING_ID: Mutex<String> = Mutex::new(String::new());
 /// トレイアイコンを登録済みかどうかと、表示済みの状態
-/// (0 = 待機 / 1 = 共有中 / 2 = エラー。-1 = 未表示)。
+/// (番号は trayicon の STATE_*。-1 = 未表示)。
 /// 状態が変わったときだけ NIM_MODIFY するために使う
 static TRAY_ADDED: Mutex<bool> = Mutex::new(false);
 static TRAY_STATE: Mutex<i32> = Mutex::new(-1);
-/// 状態別の生成済みアイコン (待機/共有中/エラーの順。遅延生成)
-static TRAY_ICONS: Mutex<[isize; 3]> = Mutex::new([0; 3]);
 /// サーバエラー (ポート使用中) を状態行へ表示済みかどうか
 static SERVER_ERR_SHOWN: Mutex<bool> = Mutex::new(false);
 /// 更新確認の実行中フラグ (二重起動の防止)
@@ -637,79 +634,36 @@ fn set_autostart(on: bool) -> Result<(), String> {
 
 const TRAY_UID: u32 = 1;
 
-/// 現在のトレイ状態 (0 = 待機 / 1 = 共有中 / 2 = エラー)
+/// 現在のトレイ状態 (番号は trayicon の STATE_*)。
+/// エラー > 更新中 > 共有中 > 待機 の優先で決める
 fn tray_state_now() -> i32 {
     let s = shared();
     if s.server_error.lock().unwrap().is_some() {
-        2
+        trayicon::STATE_ERROR
+    } else if *UPDATE_BUSY.lock().unwrap() {
+        trayicon::STATE_UPDATING
     } else if s.sharing.load(std::sync::atomic::Ordering::Relaxed) {
-        1
+        trayicon::STATE_SHARING
     } else {
-        0
+        trayicon::STATE_IDLE
     }
 }
 
 fn tray_tip(state: i32) -> &'static str {
     match state {
-        1 => "TouchCursorMCP (Standalone): 共有中",
-        2 => "TouchCursorMCP (Standalone): エラー（ポート使用中）",
+        trayicon::STATE_SHARING => "TouchCursorMCP (Standalone): 共有中",
+        trayicon::STATE_ERROR => "TouchCursorMCP (Standalone): エラー（ポート使用中）",
+        trayicon::STATE_UPDATING => "TouchCursorMCP (Standalone): 更新を確認中",
         _ => "TouchCursorMCP (Standalone): 待機中",
     }
 }
 
-/// 状態色のアイコンをプログラム生成する (32x32 の単色四角 +
-/// 白枠。色: 待機 = グレー、共有中 = 緑、エラー = 赤)。
-/// 生成したアイコンは状態ごとにキャッシュする
+/// 状態のトレイアイコン (HICON)。生成とキャッシュは trayicon
+/// モジュールが担う (共有中は枠色設定に連動した色になる)。
+/// テンプレート寸法はシステムの表示スケールで選ぶ
 unsafe fn tray_icon(state: i32) -> isize {
-    let mut icons = TRAY_ICONS.lock().unwrap();
-    let cached = icons[state as usize];
-    if cached != 0 {
-        return cached;
-    }
-    let (r, g, b): (u32, u32, u32) = match state {
-        1 => (0x2E, 0x9E, 0x4F),
-        2 => (0xD8, 0x3A, 0x28),
-        _ => (0x80, 0x80, 0x80),
-    };
-    let fill: u32 = 0xFF00_0000 | (r << 16) | (g << 8) | b;
-    let border: u32 = 0xFFFF_FFFF;
-    let info = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: 32,
-            biHeight: -32, // 負 = 上から下への並び (書き込み順と一致させる)
-            biPlanes: 1,
-            biBitCount: 32,
-            ..Default::default()
-        },
-        bmiColors: [RGBQUAD::default(); 1],
-    };
-    let mut bits: *mut c_void = std::ptr::null_mut();
-    let dib = match CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0) {
-        Ok(h) => h,
-        Err(_) => return 0,
-    };
-    if bits.is_null() {
-        return 0;
-    }
-    let px = bits as *mut u32;
-    for y in 0..32 {
-        for x in 0..32 {
-            let on_edge = x < 2 || y < 2 || x >= 30 || y >= 30;
-            *px.add(y * 32 + x) = if on_edge { border } else { fill };
-        }
-    }
-    // マスクは全 0 (= 全面不透明)。1bpp 32x32 は 128 バイト
-    let mask_bits = [0u8; 128];
-    let mask = CreateBitmap(32, 32, 1, 1, Some(mask_bits.as_ptr() as *const c_void));
-    let ii = ICONINFO { fIcon: BOOL(1), xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: dib };
-    let h = CreateIconIndirect(&ii).map(|icon| icon.0 as isize).unwrap_or(0);
-    DeleteObject(mask.0 as isize);
-    DeleteObject(dib.0 as isize);
-    if h != 0 {
-        icons[state as usize] = h;
-    }
-    h
+    let color = *shared().frame_color.lock().unwrap();
+    trayicon::icon_for(state, color, scale() >= 1.5)
 }
 
 /// Shell_NotifyIconW へ渡すデータを現在の状態で組み立てる
@@ -760,6 +714,20 @@ unsafe fn tray_sync(hwnd: Hwnd) {
     if state == *TRAY_STATE.lock().unwrap() {
         return;
     }
+    let data = tray_data(hwnd, state);
+    if Shell_NotifyIconW(NIM_MODIFY, &data).as_bool() {
+        *TRAY_STATE.lock().unwrap() = state;
+    }
+}
+
+/// トレイ表示を、状態番号が同じでも現在の実態で送り直す。
+/// 枠色の変更など「状態は同じで見た目だけ変わる」変化を
+/// 即反映するために使う
+unsafe fn tray_refresh(hwnd: Hwnd) {
+    if !*TRAY_ADDED.lock().unwrap() {
+        return;
+    }
+    let state = tray_state_now();
     let data = tray_data(hwnd, state);
     if Shell_NotifyIconW(NIM_MODIFY, &data).as_bool() {
         *TRAY_STATE.lock().unwrap() = state;
@@ -1296,6 +1264,10 @@ unsafe fn apply_frame_settings(hwnd: Hwnd) {
     }
     update_frame();
     update_preview();
+    // トレイの共有中アイコンも枠色に連動しているので、色の
+    // キャッシュを捨てて表示を送り直し、即反映させる
+    trayicon::invalidate_sharing();
+    tray_refresh(hwnd);
 }
 
 /// 「カスタム色」: Windows の色選択ダイアログを開き、選ばれた
@@ -2908,7 +2880,7 @@ pub fn run(shared: Arc<Shared>) {
             cls_extra: 0,
             wnd_extra: 0,
             instance: GetModuleHandleW(std::ptr::null()),
-            icon: 0,
+            icon: trayicon::window_icon(32),
             cursor: 0,
             background: 0, // クラスブラシは持たない (地は WM_ERASEBKGND でテーマ色を塗る)
             menu_name: std::ptr::null(),
@@ -2922,7 +2894,7 @@ pub fn run(shared: Arc<Shared>) {
             cls_extra: 0,
             wnd_extra: 0,
             instance: GetModuleHandleW(std::ptr::null()),
-            icon: 0,
+            icon: trayicon::window_icon(32),
             cursor: 0,
             background: 16,
             menu_name: std::ptr::null(),
