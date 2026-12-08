@@ -117,10 +117,30 @@ fn main() {
         std::thread::spawn(move || run_server(s));
     }
     // 公開口 (Funnel の転送先) は有効なときだけ、標準口とは
-    // 別のプロファイルで待ち受ける
+    // 別のプロファイルで待ち受ける。ただし標準口と同じポート
+    // 番号では起動しない (bind の競合で意図しない口が優先
+    // されたり、公開口だけ失敗して沈んだりするのを避ける)
     if shared.public_enabled {
-        let s = Arc::clone(&shared);
-        std::thread::spawn(move || server::run_public_server(s));
+        if shared.public_port == shared.port {
+            // ログタブにも届くよう、ピッカー (ログ欄) の登録を
+            // 待ってから出す (server の bind 失敗時と同じ扱い)
+            let port = shared.public_port;
+            std::thread::spawn(move || {
+                for _ in 0..500 {
+                    if *state::LOG_EDIT_HWND.lock().unwrap() != 0 {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                state::log_line(&format!(
+                    "public port {} is the same as the main port; public listener not started (change the public port in the picker)",
+                    port
+                ));
+            });
+        } else {
+            let s = Arc::clone(&shared);
+            std::thread::spawn(move || server::run_public_server(s));
+        }
     }
     picker::run(Arc::clone(&shared));
 }

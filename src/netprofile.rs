@@ -109,6 +109,88 @@ pub fn generate_gate_token() -> Option<String> {
     Some(out)
 }
 
+/// 未検証の文字列をログへ出す前のサニタイズ。印字可能 ASCII
+/// (0x20..=0x7E) 以外は '?' に置き換え、`max_chars` 文字で
+/// 切る。制御文字によるログ汚染と、巨大な入力による
+/// ログフラッドを防ぐためのもの
+pub fn sanitize_for_log(s: &str, max_chars: usize) -> String {
+    s.chars()
+        .take(max_chars)
+        .map(|c| {
+            if (' '..='~').contains(&c) {
+                c
+            } else {
+                '?'
+            }
+        })
+        .collect()
+}
+
+/// ゲート拒否ログのレート制限の窓 (秒)
+pub const GATE_LOG_WINDOW_SECS: u64 = 60;
+
+/// ゲート拒否 1 件に対するログ方針
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GateLogEvent {
+    /// 窓の最初の 1 件: 詳細をそのまま出す
+    First,
+    /// 窓の中の 2 件目以降: 出さずに数だけ増やす
+    Suppressed,
+    /// 窓が切り替わった: 前の窓で抑えた件数 (この値に今回の
+    /// 1 件を足したものが窓内の総数になる)
+    Summary(u32),
+}
+
+/// ゲート拒否ログのレート制限。インターネット側からの
+/// 連続アクセスでログが埋まらないよう、窓ごとに詳細は
+/// 最初の 1 件だけ出し、残りは件数サマリにまとめる
+pub struct GateRefusalLog {
+    window_start: Option<u64>,
+    suppressed: u32,
+}
+
+impl GateRefusalLog {
+    pub const fn new() -> Self {
+        GateRefusalLog {
+            window_start: None,
+            suppressed: 0,
+        }
+    }
+
+    /// 拒否が 1 件起きたことを記録し、ログ方針を返す。
+    /// `now_secs` は UNIX 時刻 (秒)
+    pub fn on_refusal(&mut self, now_secs: u64) -> GateLogEvent {
+        match self.window_start {
+            Some(start) if now_secs < start + GATE_LOG_WINDOW_SECS => {
+                self.suppressed += 1;
+                GateLogEvent::Suppressed
+            }
+            Some(_) => {
+                // 窓が切り替わる。抑えた件数を返して新しい窓を始める
+                let n = self.suppressed;
+                self.window_start = Some(now_secs);
+                self.suppressed = 0;
+                if n == 0 {
+                    GateLogEvent::First
+                } else {
+                    GateLogEvent::Summary(n)
+                }
+            }
+            None => {
+                self.window_start = Some(now_secs);
+                self.suppressed = 0;
+                GateLogEvent::First
+            }
+        }
+    }
+}
+
+impl Default for GateRefusalLog {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,6 +219,35 @@ mod tests {
         assert!(parse_public_enabled("1"));
         assert!(!parse_public_enabled("0"));
         assert!(!parse_public_enabled(""));
+    }
+
+    #[test]
+    fn sanitize_for_log_filters_and_truncates() {
+        assert_eq!(sanitize_for_log("GET", 16), "GET");
+        assert_eq!(sanitize_for_log("/mcp", 64), "/mcp");
+        // 制御文字や非 ASCII は '?' になる
+        assert_eq!(sanitize_for_log("a\r\nb\tc", 16), "a??b?c");
+        assert_eq!(sanitize_for_log("あ", 16), "?");
+        // 長さ上限で切れる
+        assert_eq!(sanitize_for_log("abcdefghij", 4), "abcd");
+        assert_eq!(sanitize_for_log("", 64), "");
+    }
+
+    #[test]
+    fn gate_refusal_log_rate_limits_per_window() {
+        let mut log = GateRefusalLog::new();
+        // 窓の最初は詳細を出す
+        assert_eq!(log.on_refusal(1000), GateLogEvent::First);
+        // 窓の中は数えるだけ
+        assert_eq!(log.on_refusal(1001), GateLogEvent::Suppressed);
+        assert_eq!(log.on_refusal(1059), GateLogEvent::Suppressed);
+        // 窓が切り替わると、抑えた 2 件がサマリで返る
+        assert_eq!(log.on_refusal(1060), GateLogEvent::Summary(2));
+        // 新しい窓も同じ動き
+        assert_eq!(log.on_refusal(1061), GateLogEvent::Suppressed);
+        assert_eq!(log.on_refusal(1120), GateLogEvent::Summary(1));
+        // 抑えた件数が無い窓の切り替わりは First
+        assert_eq!(log.on_refusal(1180), GateLogEvent::First);
     }
 
     #[test]

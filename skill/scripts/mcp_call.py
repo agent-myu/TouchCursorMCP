@@ -32,20 +32,41 @@ import struct
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 SEED_PATH = os.path.expanduser("~/.ssh/mcp_ed25519_seed")
 SHOTS_DIR = os.path.expanduser("~/workspace/touchcursor-mcp-shots")
 
 # 公開口 (Funnel の転送先) へ接続するときのゲートトークン。
-# 環境変数 TCMCP_GATE_TOKEN か --gate-token で渡す。標準口では
-# 使わない (付けてもサーバは無視する)
+# 正規の渡し方は環境変数 TCMCP_GATE_TOKEN (コマンドライン引数は
+# プロセス一覧やシェル履歴に平文で残るため、--gate-token は
+# 非推奨)。標準口では使わない (付けてもサーバは無視する)
 GATE_TOKEN = os.environ.get("TCMCP_GATE_TOKEN", "")
 
 
 def _add_gate(req: urllib.request.Request) -> None:
     if GATE_TOKEN:
         req.add_header("X-Gate-Token", GATE_TOKEN)
+
+
+def _check_gate_url(url: str) -> None:
+    """ゲートトークンを平文で遠くへ送らないための安全弁。
+
+    トークンが設定されているとき、接続先が https か
+    loopback の http でなければ、送信前にエラーで止める
+    """
+    if not GATE_TOKEN:
+        return
+    p = urllib.parse.urlparse(url)
+    if p.scheme == "https":
+        return
+    if p.scheme == "http" and p.hostname in ("127.0.0.1", "localhost", "::1"):
+        return
+    sys.exit(
+        "refusing to send the gate token to a non-https, non-loopback URL: "
+        f"{url} (use https, or a loopback URL such as the Funnel target)"
+    )
 
 # ---------------- 純 Python Ed25519 (RFC 8032、tc_mcp.py 由来) ----------------
 _b = 256
@@ -329,7 +350,13 @@ def main() -> None:
                 key_file = argv[i + 1]
             else:
                 GATE_TOKEN = argv[i + 1]
+                print(
+                    "warning: --gate-token is deprecated; pass the gate token "
+                    "via the TCMCP_GATE_TOKEN environment variable instead",
+                    file=sys.stderr,
+                )
             argv = argv[:i] + argv[i + 2 :]
+    _check_gate_url(url)
     if not argv:
         sys.exit(__doc__)
     tool = argv[0]

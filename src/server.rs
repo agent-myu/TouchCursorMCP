@@ -62,39 +62,107 @@ pub fn respond(stream: &mut TcpStream, status: &str, body: &[u8], content_type: 
 /// 未認証 DoS への対策)。通常の JSON-RPC は数 KB しかない
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 
+/// ヘッダ 1 行の長さ上限と、ヘッダ行数の上限。本文と同じく
+/// 未認証で届く入力なので、改行を送り続けてメモリとスレッドを
+/// 食わせる接続への対策として上限を設ける (通常のリクエストは
+/// 10 行程度・1 行も数百バイトしかない)
+pub const MAX_HEADER_LINE_BYTES: usize = 8192;
+pub const MAX_HEADER_LINES: usize = 100;
+
+/// 同時接続 (処理中スレッド) 数の上限。正規のクライアントは
+/// 逐次リクエストしか送らないので、これは未認証接続がスレッドを
+/// 増やし続けることへの歯止めでしかない。カウンタは口ごとに
+/// 分ける: 公開口へのフラッドで標準口 (tailnet) の枠まで
+/// 食い潰されないようにするため。公開口の上限は小さめにする
+pub const MAX_CONNECTIONS: usize = 32;
+pub const MAX_PUBLIC_CONNECTIONS: usize = 8;
+static ACTIVE_CONNECTIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static ACTIVE_PUBLIC_CONNECTIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// 読み取りタイムアウト。標準口は従来どおり 10 秒、公開口は
+/// インターネット越しのスロークライアント耐性を上げるため短め
+const READ_TIMEOUT_SECS: u64 = 10;
+const PUBLIC_READ_TIMEOUT_SECS: u64 = 4;
+
+/// 接続スレッドの冒頭で作る番人。Drop で接続数を 1 つ戻すので、
+/// handle_conn がパニックしても枠が消費されたままにならない
+struct ConnGuard(&'static std::sync::atomic::AtomicUsize);
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// ヘッダまわりの 1 行を読む (長さ上限付き)。EOF・読み取り
+/// エラー・上限超過 (改行に届く前に上限へ達した) はすべて
+/// None = 接続を打ち切る、として扱う。Take 経由で読むので、
+/// 改行を送らない相手でも確保するメモリは上限分まで
+fn read_header_line(reader: &mut BufReader<TcpStream>) -> Option<String> {
+    use std::io::Read as _;
+    let mut line = String::new();
+    match reader
+        .by_ref()
+        .take((MAX_HEADER_LINE_BYTES + 1) as u64)
+        .read_line(&mut line)
+    {
+        Ok(0) => None,
+        Ok(_) => {
+            if line.len() > MAX_HEADER_LINE_BYTES && !line.ends_with('\n') {
+                None
+            } else {
+                Some(line)
+            }
+        }
+        Err(_) => None,
+    }
+}
+
+/// 公開口のゲート拒否ログのレート制限の状態 (プロセス全体で 1 つ)
+static GATE_REFUSAL_LOG: std::sync::Mutex<touchcursor_mcp::netprofile::GateRefusalLog> =
+    std::sync::Mutex::new(touchcursor_mcp::netprofile::GateRefusalLog::new());
+
 pub fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream, profile: &ListenerProfile) {
     let peer = stream
         .peer_addr()
         .map(|a| a.ip().to_string())
         .unwrap_or_default();
-    let mut reader = BufReader::new(stream.try_clone().unwrap());
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line).is_err() {
+    let cloned = match stream.try_clone() {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let mut reader = BufReader::new(cloned);
+    let Some(request_line) = read_header_line(&mut reader) else {
         return;
-    }
+    };
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let path = parts.next().unwrap_or("").to_string();
     let mut headers: Vec<(String, String)> = Vec::new();
     let mut content_length = 0usize;
     loop {
-        let mut line = String::new();
-        match reader.read_line(&mut line) {
-            Ok(0) => return,
-            Ok(_) => {
-                let t = line.trim();
-                if t.is_empty() {
-                    break;
-                }
-                if let Some((k, v)) = t.split_once(':') {
-                    let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().to_string());
-                    if k == "content-length" {
-                        content_length = v.parse().unwrap_or(0);
-                    }
-                    headers.push((k, v));
-                }
+        let Some(line) = read_header_line(&mut reader) else {
+            return;
+        };
+        let t = line.trim();
+        if t.is_empty() {
+            break;
+        }
+        if headers.len() >= MAX_HEADER_LINES {
+            log_line(&format!(
+                "request refused: too many headers (limit {}) from {}",
+                MAX_HEADER_LINES, peer
+            ));
+            respond(&mut stream, "431 Request Header Fields Too Large", b"too many headers", "text/plain");
+            return;
+        }
+        if let Some((k, v)) = t.split_once(':') {
+            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().to_string());
+            if k == "content-length" {
+                content_length = v.parse().unwrap_or(0);
             }
-            Err(_) => return,
+            headers.push((k, v));
         }
     }
     // 公開口のゲート: トークンの提示が無い接続は、/health を
@@ -108,10 +176,39 @@ pub fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream, profile: &Listene
             .unwrap_or_default();
         let stored = shared.gate_token_hash.lock().unwrap().clone();
         if !gate_token_matches(&presented, &stored) {
-            log_line(&format!(
-                "gate refused on public port: {} {} from {}",
-                method, path, peer
-            ));
+            // 拒否のたびにログを出すと、インターネット側の
+            // スキャンでログ欄とコンソールが埋まってしまう。
+            // 最初の 1 件だけ詳細を出し、以降は窓 (60 秒) 内の
+            // 件数を数えてサマリにまとめる。method / path は
+            // 未検証の入力なので、印字可能 ASCII・長さ上限で
+            // サニタイズしてから出す
+            use touchcursor_mcp::netprofile::{sanitize_for_log, GateLogEvent};
+            let now_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let event = GATE_REFUSAL_LOG.lock().unwrap().on_refusal(now_secs);
+            match event {
+                GateLogEvent::First | GateLogEvent::Summary(_) => {
+                    let detail = format!(
+                        "{} {} from {}",
+                        sanitize_for_log(&method, 16),
+                        sanitize_for_log(&path, 64),
+                        peer
+                    );
+                    if let GateLogEvent::Summary(n) = event {
+                        log_line(&format!(
+                            "gate refused on public port: {} refusals in the last {}s (latest: {})",
+                            n + 1,
+                            touchcursor_mcp::netprofile::GATE_LOG_WINDOW_SECS,
+                            detail
+                        ));
+                    } else {
+                        log_line(&format!("gate refused on public port: {}", detail));
+                    }
+                }
+                GateLogEvent::Suppressed => {}
+            }
             respond(&mut stream, "403 Forbidden", b"forbidden", "text/plain");
             return;
         }
@@ -304,16 +401,45 @@ fn serve(shared: Arc<Shared>, profile: ListenerProfile, is_main: bool) {
     } else {
         log_line(&format!("[TouchCursorMCP] listening on {}", addr));
     }
+    // 同時接続の枠は口ごとに独立させる (公開口のフラッドで
+    // 標準口を巻き込まない)。上限と読み取りタイムアウトも
+    // 口ごとに変える
+    let (counter, limit, timeout_secs): (
+        &'static std::sync::atomic::AtomicUsize,
+        usize,
+        u64,
+    ) = if is_main {
+        (&ACTIVE_CONNECTIONS, MAX_CONNECTIONS, READ_TIMEOUT_SECS)
+    } else {
+        (
+            &ACTIVE_PUBLIC_CONNECTIONS,
+            MAX_PUBLIC_CONNECTIONS,
+            PUBLIC_READ_TIMEOUT_SECS,
+        )
+    };
     for stream in listener.incoming() {
         match stream {
             Ok(s) => {
+                // 同時接続の上限: 数えてから増やすのでは競合する
+                // ので、先に増やして上限を超えたら戻して切る
+                if counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= limit {
+                    counter.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    log_line(&format!(
+                        "connection refused: too many concurrent connections on {} port (limit {})",
+                        profile.name, limit
+                    ));
+                    continue;
+                }
                 // 読み取りタイムアウト: ヘッダや本文を送り切らない
                 // 接続がスレッドを掴んだままにならないようにする。
                 // /health やペアリングも含め全経路で効く
-                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(timeout_secs)));
                 let shared = Arc::clone(&shared);
                 let profile = profile.clone();
-                std::thread::spawn(move || handle_conn(shared, s, &profile));
+                std::thread::spawn(move || {
+                    let _guard = ConnGuard(counter);
+                    handle_conn(shared, s, &profile);
+                });
             }
             Err(_) => continue,
         }

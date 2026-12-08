@@ -20,6 +20,10 @@ use crate::win32;
 
 type Hwnd = isize;
 const WM_DESTROY: u32 = 0x0002;
+const WM_SIZE: u32 = 0x0005;
+const WM_SHOWWINDOW: u32 = 0x0018;
+/// WM_SIZE の wparam: 最小化された
+const SIZE_MINIMIZED: usize = 1;
 const WM_CLOSE: u32 = 0x0010;
 const WM_COMMAND: u32 = 0x0111;
 const WM_TIMER: u32 = 0x0113;
@@ -117,6 +121,8 @@ const ID_PUB_TOKEN_REVOKE: i32 = 266;
 const ID_PUB_TOKEN_EDIT: i32 = 267;
 /// 公開ポート節の注記
 const ID_PUB_NOTE: i32 = 268;
+/// 発行したトークンのコピーボタン
+const ID_PUB_TOKEN_COPY: i32 = 269;
 /// トレイメニューの項目 ID (WM_COMMAND ではなく TrackPopupMenu の
 /// 戻り値で受けるので、コントロール ID とは別枠でよい)
 const ID_TRAY_OPEN: i32 = 401;
@@ -129,6 +135,14 @@ const WM_APP_TRAY: u32 = 0x8000 + 20;
 /// + 自己再起動 (Standalone での更新適用)、3 = 完了 (エラー)。
 /// 完了時はボタンを再有効化し、結果はダイアログで出す
 const WM_APP_UPDATE: u32 = 0x8000 + 21;
+/// 更新ワーカー → 窓への確認依頼 (WM_APP + 22)。更新するか
+/// どうかの確認ダイアログは窓のスレッドで出す (ワーカー
+/// スレッドから別スレッド所有の窓をオーナーにしてモーダル
+/// ダイアログを出すと、入力キューのアタッチによるデッド
+/// ロックやフォーカス異常の恐れがあり、確認中に窓が閉じ
+/// られると無効な HWND を参照する)。ワーカーは
+/// UPDATE_CONFIRM のチャネルで結果を待つ
+const WM_APP_UPDATE_CONFIRM: u32 = 0x8000 + 22;
 
 /// ListView (SysListView32) のメッセージと構造体まわり
 const LVM_FIRST: usize = 0x1000;
@@ -178,6 +192,7 @@ struct LvItemW {
 const WM_DRAWITEM: u32 = 0x002B;
 /// WM_COMMAND の通知コード (wparam 上位ワード)
 const EN_CHANGE: i32 = 0x0300;
+const EN_KILLFOCUS: i32 = 0x0200;
 /// アップダウンコントロール (msctls_updown32) のメッセージ
 const UDM_SETBUDDY: u32 = 0x0400 + 105;
 const UDM_SETRANGE32: u32 = 0x0400 + 111;
@@ -333,7 +348,16 @@ extern "system" {
     fn PostQuitMessage(code: i32);
     fn DestroyWindow(hwnd: Hwnd) -> i32;
     fn PostMessageW(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> i32;
+    fn RegisterWindowMessageW(text: *const u16) -> u32;
     fn SetTimer(hwnd: Hwnd, id: usize, elapse: u32, proc_: usize) -> usize;
+    fn OpenClipboard(owner: Hwnd) -> i32;
+    fn CloseClipboard() -> i32;
+    fn EmptyClipboard() -> i32;
+    fn SetClipboardData(format: u32, mem: isize) -> isize;
+    fn GlobalAlloc(flags: u32, bytes: usize) -> isize;
+    fn GlobalLock(mem: isize) -> *mut c_void;
+    fn GlobalUnlock(mem: isize) -> i32;
+    fn GlobalFree(mem: isize) -> isize;
     fn SetWindowPos(hwnd: Hwnd, after: Hwnd, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
     fn SetLayeredWindowAttributes(hwnd: Hwnd, key: u32, alpha: u8, flags: u32) -> i32;
     fn SetForegroundWindow(hwnd: Hwnd) -> i32;
@@ -515,8 +539,21 @@ static TRAY_ICONS: Mutex<[isize; 3]> = Mutex::new([0; 3]);
 static SERVER_ERR_SHOWN: Mutex<bool> = Mutex::new(false);
 /// 更新確認の実行中フラグ (二重起動の防止)
 static UPDATE_BUSY: Mutex<bool> = Mutex::new(false);
-/// 更新ワーカーから窓へ渡す状態文面 (WM_APP_UPDATE で窓が読む)
-static UPDATE_STATUS_TEXT: Mutex<String> = Mutex::new(String::new());
+/// 更新ワーカーから窓へ渡す状態文面のキュー (WM_APP_UPDATE で
+/// 窓が先頭から 1 件ずつ取り出す)。文面と通知は対で積むので、
+/// 通知が連続しても前の文面が上書きで消えることはない
+static UPDATE_STATUS_TEXT: Mutex<std::collections::VecDeque<String>> =
+    Mutex::new(std::collections::VecDeque::new());
+/// 確認待ちの更新確認 (WM_APP_UPDATE_CONFIRM で窓が取り出す)。
+/// ワーカーが文面と返信チャネルを置いて窓へ知らせ、窓の
+/// スレッドがダイアログを出して結果をチャネルへ返す。窓が
+/// 閉じられるときは取り出して落とし (送信側が消える)、
+/// ワーカーはキャンセル扱いで目覚める
+struct PendingUpdateConfirm {
+    text: String,
+    reply: std::sync::mpsc::Sender<bool>,
+}
+static UPDATE_CONFIRM: Mutex<Option<PendingUpdateConfirm>> = Mutex::new(None);
 static REGION_HWND: Mutex<Hwnd> = Mutex::new(0);
 /// 矩形選択オーバーレイの左上 = 仮想画面の原点 (クライアント座標を
 /// スクリーン座標へ直すために使う)
@@ -832,6 +869,15 @@ unsafe fn tray_data(hwnd: Hwnd, state: i32) -> NotifyIconDataW {
     data
 }
 
+/// "TaskbarCreated" のメッセージ ID (RegisterWindowMessageW で
+/// 実行時に決まる)。explorer.exe が再起動するとタスクバーが
+/// 作り直され、登録済みのトレイアイコンは消えてしまう。その
+/// 知らせを受けて登録し直すために使う
+fn taskbar_created_msg() -> u32 {
+    static MSG: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MSG.get_or_init(|| unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) })
+}
+
 /// トレイアイコンを登録する (単独モードの起動時に 1 回)
 unsafe fn tray_add(hwnd: Hwnd) {
     let state = tray_state_now();
@@ -889,7 +935,7 @@ unsafe fn show_tray_menu(hwnd: Hwnd) {
     if menu == 0 {
         return;
     }
-    AppendMenuW(menu, 0, ID_TRAY_OPEN as usize, wide("ピッカーを開く").as_ptr());
+    AppendMenuW(menu, 0, ID_TRAY_OPEN as usize, wide("共有の設定を開く").as_ptr());
     let sharing = shared().sharing.load(std::sync::atomic::Ordering::Relaxed);
     // MF_GRAYED (0x1) | MF_DISABLED (0x2)
     AppendMenuW(menu, if sharing { 0 } else { 0x1 | 0x2 }, ID_TRAY_STOP as usize, wide("共有を止める").as_ptr());
@@ -928,13 +974,35 @@ unsafe fn show_tray_menu(hwnd: Hwnd) {
 /// (code は WM_APP_UPDATE の wparam: 0 = 継続中 / 1 = 完了 /
 /// 2 = 完了 + 自己再起動 / 3 = 完了 (エラー))
 unsafe fn post_update(hwnd: Hwnd, code: usize, text: String) {
-    *UPDATE_STATUS_TEXT.lock().unwrap() = text;
+    UPDATE_STATUS_TEXT.lock().unwrap().push_back(text);
     PostMessageW(hwnd, WM_APP_UPDATE, code, 0);
+}
+
+/// 更新するかどうかの確認を窓のスレッドへ委譲する。
+/// ダイアログ自体は WM_APP_UPDATE_CONFIRM を受けた wnd_proc が
+/// 出し、結果はチャネルで返る。窓が閉じられて返信側が消えた
+/// 場合はキャンセルとして扱う
+fn ask_update_confirm(hwnd: Hwnd, text: &str) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    *UPDATE_CONFIRM.lock().unwrap() = Some(PendingUpdateConfirm {
+        text: text.to_string(),
+        reply: tx,
+    });
+    let posted = unsafe { PostMessageW(hwnd, WM_APP_UPDATE_CONFIRM, 0, 0) };
+    if posted == 0 {
+        // 窓が閉じられた直後などでメッセージが届けられなかった。
+        // 取り出す相手が居ないまま recv すると永久に待ってしまう
+        // ので、保留を取り消してキャンセルとして返す (WM_DESTROY
+        // 側の取り消しと競合しても take なので安全)
+        let _ = UPDATE_CONFIRM.lock().unwrap().take();
+        return false;
+    }
+    rx.recv().unwrap_or(false)
 }
 
 /// 「アップデートを確認」の実処理 (ワーカースレッドで動く。curl が
 /// 数十秒掛かっても GUI を固めないため)。確認のダイアログは
-/// このスレッドから出す (TC の確認ダイアログと同じ文面構成)
+/// 窓のスレッドへ委譲する (ask_update_confirm)
 fn run_update_check(hwnd: Hwnd) {
     let current = env!("CARGO_PKG_VERSION");
     let tag = match updater::fetch_latest_tag() {
@@ -953,10 +1021,9 @@ fn run_update_check(hwnd: Hwnd) {
         }
         return;
     }
-    let yes = win32::confirm_box(
+    let yes = ask_update_confirm(
         hwnd,
         &format!("新しいバージョン {} があります（現在 v{}）。更新しますか？", tag, current),
-        "TouchCursorMCP",
     );
     if !yes {
         unsafe {
@@ -973,7 +1040,7 @@ fn run_update_check(hwnd: Hwnd) {
             if shared().standalone {
                 // 単独モード: その場で再起動して適用まで行う
                 unsafe {
-                    post_update(hwnd, 2, format!("{} に更新しました。再起動します", tag));
+                    post_update(hwnd, 2, format!("{} に更新しました。OK を押すと再起動します。", tag));
                 }
             } else {
                 // お供モード: 差し替えまでに留める。自分で再起動
@@ -983,7 +1050,10 @@ fn run_update_check(hwnd: Hwnd) {
                     post_update(
                         hwnd,
                         1,
-                        format!("{} を配置しました。適用には TC の「MCPを再起動」が必要です", tag),
+                        format!(
+                            "{} の準備が完了しました。反映するには TouchCursor の「MCP」タブで「再起動」を押してください。",
+                            tag
+                        ),
                     );
                 }
             }
@@ -1253,9 +1323,15 @@ unsafe fn apply_tab(hwnd: Hwnd) {
         ID_PUB_TOKEN_NEW,
         ID_PUB_TOKEN_REVOKE,
         ID_PUB_TOKEN_EDIT,
+        ID_PUB_TOKEN_COPY,
         ID_PUB_NOTE,
     ] {
         ShowWindow(GetDlgItem(hwnd, id), if keys_tab { 5 } else { 0 });
+    }
+    // 平文のゲートトークンは鍵タブを離れたら表示欄から消す
+    // (共有画面や UIA に写り続けないように)
+    if !keys_tab {
+        clear_pub_token_edit(hwnd);
     }
     for id in [
         ID_UIA_HEADING,
@@ -1837,18 +1913,73 @@ unsafe fn refresh_gate_ui(hwnd: Hwnd) {
     );
 }
 
-/// 公開ポート節の入力 (チェックとポート欄) の現在値を読む
-unsafe fn public_settings_from_ui(hwnd: Hwnd) -> (bool, u16) {
-    let on = SendMessageW(GetDlgItem(hwnd, ID_PUB_ENABLE), BM_GETCHECK as u32, 0, 0) == 1;
+/// 発行したトークンを表示欄へ出した時刻。平文のトークンが
+/// 画面に残り続けないよう、表示から 60 秒で自動的に消す
+/// ための記録 (消したら None に戻す)
+static PUB_TOKEN_SHOWN_AT: std::sync::Mutex<Option<std::time::Instant>> =
+    std::sync::Mutex::new(None);
+
+/// 発行トークンの表示欄を消し、表示時刻の記録も落とす。
+/// タブ切替・最小化・非表示・60 秒経過のタイミングで呼ぶ
+unsafe fn clear_pub_token_edit(hwnd: Hwnd) {
+    *PUB_TOKEN_SHOWN_AT.lock().unwrap() = None;
+    let edit = GetDlgItem(hwnd, ID_PUB_TOKEN_EDIT);
+    if edit != 0 {
+        SetWindowTextW(edit, wide("").as_ptr());
+    }
+}
+
+/// テキストをクリップボードへ入れる (CF_UNICODETEXT)。
+/// 失敗したら false
+unsafe fn set_clipboard_text(hwnd: Hwnd, text: &str) -> bool {
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    if OpenClipboard(hwnd) == 0 {
+        return false;
+    }
+    let mut ok = false;
+    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
+    if mem != 0 {
+        let ptr = GlobalLock(mem) as *mut u16;
+        if !ptr.is_null() {
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+            GlobalUnlock(mem);
+            EmptyClipboard();
+            // SetClipboardData が成功したら所有権は OS へ移る
+            ok = SetClipboardData(CF_UNICODETEXT, mem) != 0;
+        }
+        if !ok {
+            GlobalFree(mem);
+        }
+    }
+    CloseClipboard();
+    ok
+}
+
+/// ポート欄の入力を「確定できる値」として読む。空文字や
+/// 範囲外など、入力途中の無効な状態なら None (保存しない)
+unsafe fn public_port_edit_value(hwnd: Hwnd) -> Option<u16> {
     let edit = GetDlgItem(hwnd, ID_PUB_PORT_EDIT);
     let mut buf = [0u16; 16];
     let n = GetWindowTextW(edit, buf.as_mut_ptr(), buf.len() as i32);
-    let text = if n > 0 {
-        String::from_utf16_lossy(&buf[..n as usize])
-    } else {
-        String::new()
-    };
-    (on, netprofile::parse_public_port(&text))
+    if n <= 0 {
+        return None;
+    }
+    let text = String::from_utf16_lossy(&buf[..n as usize]);
+    match text.trim().parse::<u32>() {
+        Ok(v) if (1..=65535).contains(&v) => Some(v as u16),
+        _ => None,
+    }
+}
+
+/// 公開ポート節の入力 (チェックとポート欄) の現在値を読む。
+/// ポート欄が無効な入力中なら、起動時に読み込んだ現在の
+/// 設定値をそのまま使う (既定値で上書きしない)
+unsafe fn public_settings_from_ui(hwnd: Hwnd) -> (bool, u16) {
+    let on = SendMessageW(GetDlgItem(hwnd, ID_PUB_ENABLE), BM_GETCHECK as u32, 0, 0) == 1;
+    let port = public_port_edit_value(hwnd).unwrap_or_else(|| shared().public_port);
+    (on, port)
 }
 
 unsafe fn refresh_key_list(hwnd: Hwnd) {
@@ -2153,7 +2284,7 @@ unsafe fn show_pair_dialog(owner: Hwnd) {
     *DIALOG_HWND.lock().unwrap() = dlg;
     *DIALOG_PAIRING_ID.lock().unwrap() = pairing_id;
     let who = if name.is_empty() {
-        "クライアント がペアリングを求めています".to_string()
+        "クライアントがペアリングを求めています".to_string()
     } else {
         format!("{} がペアリングを求めています", name)
     };
@@ -2245,6 +2376,15 @@ unsafe extern "system" fn pair_dialog_proc(hwnd: Hwnd, msg: u32, w: usize, _l: i
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
+    if msg == taskbar_created_msg() {
+        // explorer.exe の再起動でトレイアイコンが消えた。
+        // 登録済みだった場合だけ登録し直す (単独モードでは
+        // 起動時に登録している。お供モードでは出していない)
+        if shared().standalone && *TRAY_ADDED.lock().unwrap() {
+            tray_add(hwnd);
+        }
+        return 0;
+    }
     match msg {
         WM_ERASEBKGND => {
             // 窓の地はテーマ背景の単一色で塗る (クラスブラシは
@@ -2286,6 +2426,16 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
             }
             DefWindowProcW(hwnd, msg, w, l)
         }
+        WM_SIZE if w == SIZE_MINIMIZED => {
+            // 最小化されたら平文トークンの表示を消す
+            clear_pub_token_edit(hwnd);
+            DefWindowProcW(hwnd, msg, w, l)
+        }
+        WM_SHOWWINDOW if w == 0 => {
+            // 窓が隠れたら平文トークンの表示を消す
+            clear_pub_token_edit(hwnd);
+            DefWindowProcW(hwnd, msg, w, l)
+        }
         WM_APP_PAIRING => {
             show_pair_dialog(hwnd);
             0
@@ -2308,6 +2458,17 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
             }
             0
         }
+        WM_APP_UPDATE_CONFIRM => {
+            // 更新ワーカーからの確認依頼。ダイアログは窓の
+            // スレッドであるここで出す (ワーカーから直接出すと
+            // 他スレッド所有の窓をオーナーにする問題がある)。
+            // 結果はチャネルでワーカーへ返す
+            if let Some(pending) = UPDATE_CONFIRM.lock().unwrap().take() {
+                let yes = win32::confirm_box(hwnd, &pending.text, "TouchCursorMCP");
+                let _ = pending.reply.send(yes);
+            }
+            0
+        }
         WM_APP_UPDATE => {
             // 更新ワーカーからの通知。途中経過は状態テキストへ
             // 出し、結果はダイアログで出す (TC の結果表示に
@@ -2315,7 +2476,11 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
             // 途中経過用なので空へ戻す。2 (Standalone の適用)
             // ではダイアログを閉じた後に後継を起動して自分は
             // 終わる
-            let text = UPDATE_STATUS_TEXT.lock().unwrap().clone();
+            let text = UPDATE_STATUS_TEXT
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_default();
             if w == 0 {
                 SetWindowTextW(GetDlgItem(hwnd, ID_SET_UPDATE_STATUS), wide(&text).as_ptr());
             } else {
@@ -2389,6 +2554,13 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
                 // トレイの状態表示 (待機/共有中/エラー) を追随
                 // させる (単独モードで登録されているときだけ)
                 tray_sync(hwnd);
+                // 発行トークンの平文表示は 60 秒で自動的に消す
+                let shown_at = *PUB_TOKEN_SHOWN_AT.lock().unwrap();
+                if let Some(t) = shown_at {
+                    if t.elapsed() >= std::time::Duration::from_secs(60) {
+                        clear_pub_token_edit(hwnd);
+                    }
+                }
             }
             0
         }
@@ -2462,7 +2634,7 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
                         }
                     } else if region_mode {
                         if s.shared_region.lock().unwrap().is_none() {
-                            set_status(hwnd, "まず「範囲を選ぶ」で矩形を選んでください");
+                            set_status(hwnd, "まず「範囲を選ぶ」で範囲を指定してください");
                             return 0;
                         }
                         *s.scope.lock().unwrap() = "region".to_string();
@@ -2753,12 +2925,16 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
                         port
                     ));
                 }
-                ID_PUB_PORT_EDIT if code == EN_CHANGE => {
-                    // ポート欄の変更を ini へ (範囲内の値に
-                    // なったときだけ)。起動時の初期値セットでも
-                    // ここを通るが、同じ値の保存なので無害
-                    let (on, port) = public_settings_from_ui(hwnd);
-                    persist_public_settings(on, port);
+                ID_PUB_PORT_EDIT if code == EN_KILLFOCUS => {
+                    // ポート欄は確定時 (フォーカスを失ったとき)
+                    // だけ ini へ保存する。打鍵ごとの保存だと
+                    // 打ち直しの途中で 1 文字ごとに書き換わり、
+                    // 空文字の瞬間に既定値で上書きされてしまう。
+                    // 無効な入力のまま離れたら保存しない
+                    if let Some(port) = public_port_edit_value(hwnd) {
+                        let (on, _) = public_settings_from_ui(hwnd);
+                        persist_public_settings(on, port);
+                    }
                 }
                 ID_PUB_TOKEN_NEW => {
                     // ゲートトークンの発行 (再発行で旧トークンは
@@ -2773,6 +2949,9 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
                                 GetDlgItem(hwnd, ID_PUB_TOKEN_EDIT),
                                 wide(&token).as_ptr(),
                             );
+                            // 平文表示の自動クリア (60 秒) の起点
+                            *PUB_TOKEN_SHOWN_AT.lock().unwrap() =
+                                Some(std::time::Instant::now());
                             refresh_gate_ui(hwnd);
                             log_line("gate token issued");
                         }
@@ -2786,9 +2965,23 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
                     // 接続は (再発行まで) 全部落ちる。即反映
                     *shared().gate_token_hash.lock().unwrap() = String::new();
                     persist_gate_token_hash("");
-                    SetWindowTextW(GetDlgItem(hwnd, ID_PUB_TOKEN_EDIT), wide("").as_ptr());
+                    clear_pub_token_edit(hwnd);
                     refresh_gate_ui(hwnd);
                     log_line("gate token revoked");
+                }
+                ID_PUB_TOKEN_COPY => {
+                    // 表示中のトークンをクリップボードへ
+                    let edit = GetDlgItem(hwnd, ID_PUB_TOKEN_EDIT);
+                    let mut buf = [0u16; 64];
+                    let n = GetWindowTextW(edit, buf.as_mut_ptr(), buf.len() as i32);
+                    if n > 0 {
+                        let text = String::from_utf16_lossy(&buf[..n as usize]);
+                        if set_clipboard_text(hwnd, &text) {
+                            set_status(hwnd, "トークンをコピーしました");
+                        } else {
+                            set_status(hwnd, "コピーに失敗しました");
+                        }
+                    }
                 }
                 ID_FRAME_CUSTOM => {
                     pick_custom_frame_color(hwnd);
@@ -2830,6 +3023,10 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
         }
         WM_DESTROY => {
             shared().sharing.store(false, std::sync::atomic::Ordering::SeqCst);
+            // 確認待ちの更新ワーカーがいたら、保留分を取り出して
+            // 落とす (送信側が消え、ワーカーはキャンセル扱いで
+            // 目覚める。窓が無くなるのでダイアログは出せない)
+            let _ = UPDATE_CONFIRM.lock().unwrap().take();
             // 単独モードではトレイアイコンも消す (お供モード
             // では登録されていないので何も起きない)
             tray_remove(hwnd);
@@ -3102,8 +3299,9 @@ pub fn run(shared: Arc<Shared>) {
         child(hwnd, "BUTTON", "トークンを無効化", 0, 174, 388, 150, 26, ID_PUB_TOKEN_REVOKE);
         // 発行したトークンはこの欄に一度だけ出す (ini には
         // ハッシュしか残らない)。ES_READONLY | WS_BORDER
-        child(hwnd, "EDIT", "", 0x00000800 | 0x00800000, 16, 422, 368, 22, ID_PUB_TOKEN_EDIT);
-        child(hwnd, "STATIC", "発行したトークンは上の欄に表示されます（再表示はできません）。公開ポートの変更は再起動後に反映されます", 0, 16, 450, 368, 32, ID_PUB_NOTE);
+        child(hwnd, "EDIT", "", 0x00000800 | 0x00800000, 16, 422, 272, 22, ID_PUB_TOKEN_EDIT);
+        child(hwnd, "BUTTON", "コピー", 0, 296, 421, 88, 24, ID_PUB_TOKEN_COPY);
+        child(hwnd, "STATIC", "発行したトークンは上の欄に表示されます（60 秒で自動的に消えます。再表示はできません）。公開ポートの変更は再起動後に反映されます", 0, 16, 450, 368, 32, ID_PUB_NOTE);
         // --- 「UIA」タブ ---
         // UIA の見出し。要素ツリーは画面に見えていない要素も
         // 対象になることを、見出しの注記で伝える。下の 2 つの
@@ -3119,10 +3317,16 @@ pub fn run(shared: Arc<Shared>) {
         // 下位: 読み取りがオフの間はこのチェック自体が無効
         // (グレー) になり、チェックも外れた状態になる
         child(hwnd, "BUTTON", "操作を有効にする", 0x00000003, 32, 106, 352, 22, ID_UIA_INVOKE); // BS_AUTOCHECKBOX
-        // 最小化中の窓を前面に移動可能にするか (既定オフ)。範囲 / モニタ
-        // scope で最小化窓を一覧と対象に含める許可で、操作と
-        // 同じく読み取りの下位 (読み取りがオフの間は無効化
-        // され、チェックも外れる)
+        // 最小化中の窓を前面に移動可能にするか (既定オフ)。
+        // 最小化中の窓は範囲 / モニタ scope でも ui_list には
+        // 常に出る (存在の表示は許可の対象外) ので、この
+        // チェックが門番するのは ui_invoke の restore
+        // (前面への復元) だけ。restore は ui_invoke の
+        // アクションなので、実行には読み取り・操作・この
+        // チェックの 3 つすべてが入っていることが必要
+        // (並びは読み取りの下位に並列だが、条件は 3 つ)。
+        // 操作と同じく読み取りの下位で、読み取りがオフの間は
+        // 無効化され、チェックも外れる
         child(hwnd, "BUTTON", "最小化中の窓を前面に移動可能にする", 0x00000003, 32, 130, 352, 22, ID_UIA_MINIMIZED); // BS_AUTOCHECKBOX
         // 最後の取得の表示。RPC (ui_list / ui_detail) と、この
         // タブの手動取得の両方がここへ出す (Shared の

@@ -41,13 +41,24 @@ CLI, not the bridge.
 - Every request on the public port must carry the gate token in an
   `X-Gate-Token` header, checked before signature auth — including
   `/health`. A missing or wrong token gets 403. Pass it with the
-  `TCMCP_GATE_TOKEN` environment variable or `--gate-token` on
-  `mcp_call.py`; it is added to signed RPC, unsigned RPC and health
-  requests. On the standard port the header is ignored.
+  `TCMCP_GATE_TOKEN` environment variable on `mcp_call.py` (the
+  `--gate-token` flag also works but is deprecated: command-line
+  arguments leak into process lists and shell history). It is added
+  to signed RPC, unsigned RPC and health requests. When a token is
+  set, `mcp_call.py` refuses to send it to a URL that is neither
+  https nor loopback http. On the standard port the header is
+  ignored.
 - The gate token is issued from the picker ("トークンを発行"); it is
   shown once in a read-only field and never stored — only its SHA-256
-  hash goes into the ini. Re-issuing invalidates the old token;
-  "トークンを無効化" revokes it. Issuing/revoking applies immediately.
+  hash goes into the ini. The field auto-clears 60 seconds after
+  issue, on tab switch, and when the window is minimized or hidden;
+  use the "コピー" button next to it to copy the token first.
+  Re-issuing invalidates the old token; "トークンを無効化" revokes
+  it. Issuing/revoking applies immediately.
+- When the public port is not in use, also turn Funnel itself off
+  (`tailscale funnel off`): if the bridge is stopped while Funnel
+  stays on, another local service that grabs the same port could be
+  exposed unintentionally.
 - Pairing is never accepted on the public port (`pair_request` /
   `pair_status` return JSON-RPC error -32000). Register keys via the
   tailnet (standard) port only.
@@ -107,6 +118,9 @@ window to the front, restoring it first if minimized; scope rules
 match screenshot_window),
 `type_text {"text":"..."}` (add `"secure": true` for secrets — see
 the note in the Working loop section), `key {"keys":"ctrl+l"}`,
+`ime_status` (read the foreground window's IME state — open/closed
+and the conversion mode; read-only, never changes the state — see
+the IME notes below),
 `ui_list`, `ui_detail {"title_contains": "...", "name_contains": "..."}`
 and `ui_invoke {"name": "...", "action": "invoke"}` (UI Automation —
 see the dedicated section below; the client passes these through
