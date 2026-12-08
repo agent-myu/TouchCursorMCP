@@ -1008,7 +1008,13 @@ unsafe fn preselect_last_scope(hwnd: Hwnd) {
         "monitor" => ID_RADIO_MONITOR,
         _ => return, // screen は既定の初期選択のまま
     };
-    SendMessageW(GetDlgItem(hwnd, radio), BM_SETCHECK as u32, 1, 0);
+    // プログラムからの BM_SETCHECK では自動ラジオボタンの兄弟の
+    // チェックは外れない (相互排他はクリック時のダイアログ処理が
+    // 担う)。生成時にチェック済みの「画面全体」が残って二重チェック
+    // 表示になるため、対象以外は明示的に外して1つだけチェックする
+    for id in [ID_RADIO_SCREEN, ID_RADIO_WINDOW, ID_RADIO_REGION, ID_RADIO_MONITOR] {
+        SendMessageW(GetDlgItem(hwnd, id), BM_SETCHECK as u32, if id == radio { 1 } else { 0 }, 0);
+    }
     on_scope_mode_changed(hwnd);
     match saved.kind.as_str() {
         "window" => {
