@@ -1,6 +1,6 @@
 [package]
 name = "touchcursor-mcp"
-version = "0.14.2-rc.4"
+version = "0.14.2-rc.5"
 edition = "2021"
 description = "MCP-style bridge that lets myu see and operate this PC (screenshots, window capture, input injection) over an authenticated local HTTP endpoint."
 license = "MIT"
@@ -16,6 +16,8 @@ ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 base64 = "0.22"
 getrandom = "0.3"
 sha2 = "0.10"
+subtle = "2"
+httparse = "1"
 
 [profile.release]
 opt-level = 3

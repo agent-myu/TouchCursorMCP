@@ -1,6 +1,6 @@
 //! HTTP / JSON-RPC の待ち受けと振り分け。
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 
@@ -69,6 +69,14 @@ pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 pub const MAX_HEADER_LINE_BYTES: usize = 8192;
 pub const MAX_HEADER_LINES: usize = 100;
 
+/// ヘッダブロック全体のバイト数上限。分割受信に備えて読み足し
+/// ながら貯める方式にしたため、1 行上限 × 行数上限と等価な
+/// 総量キャップとして持つ (値が外れたら接続を打ち切る)
+pub const MAX_HEADER_BYTES: usize = MAX_HEADER_LINE_BYTES * (MAX_HEADER_LINES + 1);
+
+// ヘッダ数の上限は lib 側のパーサ (httphead) と一致させる
+const _: () = assert!(MAX_HEADER_LINES == touchcursor_mcp::httphead::MAX_HEADERS);
+
 /// 同時接続 (処理中スレッド) 数の上限。正規のクライアントは
 /// 逐次リクエストしか送らないので、これは未認証接続がスレッドを
 /// 増やし続けることへの歯止めでしかない。カウンタは口ごとに
@@ -95,30 +103,6 @@ impl Drop for ConnGuard {
     }
 }
 
-/// ヘッダまわりの 1 行を読む (長さ上限付き)。EOF・読み取り
-/// エラー・上限超過 (改行に届く前に上限へ達した) はすべて
-/// None = 接続を打ち切る、として扱う。Take 経由で読むので、
-/// 改行を送らない相手でも確保するメモリは上限分まで
-fn read_header_line(reader: &mut BufReader<TcpStream>) -> Option<String> {
-    use std::io::Read as _;
-    let mut line = String::new();
-    match reader
-        .by_ref()
-        .take((MAX_HEADER_LINE_BYTES + 1) as u64)
-        .read_line(&mut line)
-    {
-        Ok(0) => None,
-        Ok(_) => {
-            if line.len() > MAX_HEADER_LINE_BYTES && !line.ends_with('\n') {
-                None
-            } else {
-                Some(line)
-            }
-        }
-        Err(_) => None,
-    }
-}
-
 /// 公開口のゲート拒否ログのレート制限の状態 (プロセス全体で 1 つ)
 static GATE_REFUSAL_LOG: std::sync::Mutex<touchcursor_mcp::netprofile::GateRefusalLog> =
     std::sync::Mutex::new(touchcursor_mcp::netprofile::GateRefusalLog::new());
@@ -133,38 +117,51 @@ pub fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream, profile: &Listene
         Err(_) => return,
     };
     let mut reader = BufReader::new(cloned);
-    let Some(request_line) = read_header_line(&mut reader) else {
-        return;
-    };
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap_or("").to_string();
-    let path = parts.next().unwrap_or("").to_string();
-    let mut headers: Vec<(String, String)> = Vec::new();
-    let mut content_length = 0usize;
-    loop {
-        let Some(line) = read_header_line(&mut reader) else {
-            return;
-        };
-        let t = line.trim();
-        if t.is_empty() {
-            break;
-        }
-        if headers.len() >= MAX_HEADER_LINES {
-            log_line(&format!(
-                "request refused: too many headers (limit {}) from {}",
-                MAX_HEADER_LINES, peer
-            ));
-            respond(&mut stream, "431 Request Header Fields Too Large", b"too many headers", "text/plain");
-            return;
-        }
-        if let Some((k, v)) = t.split_once(':') {
-            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().to_string());
-            if k == "content-length" {
-                content_length = v.parse().unwrap_or(0);
+    // ヘッダのパースは httparse に任せる。TCP の分割受信で
+    // ヘッダが 1 回の read で届き切らないことがあるため、
+    // Partial の間は上限 (行長・総量・行数) の範囲で読み足して
+    // 再パースするループにする。Complete の消費バイト数を超えた
+    // 分は本文の先頭なので、捨てずに body_prefix として本文の
+    // 読み取りへ引き継ぐ
+    use touchcursor_mcp::httphead::{parse_request_head, has_overlong_line, HeadError, HeadParse};
+    let mut pending: Vec<u8> = Vec::new();
+    let (head, body_prefix) = loop {
+        match parse_request_head(&pending) {
+            Ok(HeadParse::Complete { head, consumed }) => {
+                let rest = pending.split_off(consumed);
+                break (head, rest);
             }
-            headers.push((k, v));
+            Ok(HeadParse::Partial) => {
+                if pending.len() > MAX_HEADER_BYTES
+                    || has_overlong_line(&pending, MAX_HEADER_LINE_BYTES)
+                {
+                    return;
+                }
+                let mut chunk = [0u8; 4096];
+                match reader.read(&mut chunk) {
+                    Ok(0) => return,
+                    Ok(n) => pending.extend_from_slice(&chunk[..n]),
+                    Err(_) => return,
+                }
+            }
+            Err(HeadError::TooManyHeaders) => {
+                log_line(&format!(
+                    "request refused: too many headers (limit {}) from {}",
+                    MAX_HEADER_LINES, peer
+                ));
+                respond(&mut stream, "431 Request Header Fields Too Large", b"too many headers", "text/plain");
+                return;
+            }
+            Err(_) => {
+                respond(&mut stream, "400 Bad Request", b"bad request", "text/plain");
+                return;
+            }
         }
-    }
+    };
+    let method = head.method;
+    let path = head.path;
+    let headers = head.headers;
+    let content_length = head.content_length;
     // 公開口のゲート: トークンの提示が無い接続は、/health を
     // 含めて何も見せずに落とす (存在自体を隠すのが役目)。
     // 署名認証より手前で、ヘッダだけで判定する
@@ -231,9 +228,19 @@ pub fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream, profile: &Listene
         respond(&mut stream, "413 Payload Too Large", b"body too large", "text/plain");
         return;
     }
-    let mut body = vec![0u8; content_length];
-    if content_length > 0 && reader.read_exact(&mut body).is_err() {
-        return;
+    // 本文は「ヘッダ読み込み時に先読みしてしまった分
+    // (body_prefix) + 残りの追加 read」で Content-Length 分を
+    // 揃える。先読み分が Content-Length を超えていたら切り捨て
+    // る (応答後に接続を閉じるので余りは捨ててよい)
+    let mut body = body_prefix;
+    body.truncate(content_length);
+    if body.len() < content_length {
+        let missing = content_length - body.len();
+        let mut rest = vec![0u8; missing];
+        if reader.read_exact(&mut rest).is_err() {
+            return;
+        }
+        body.extend_from_slice(&rest);
     }
     let header = |name: &str| {
         headers

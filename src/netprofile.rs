@@ -90,11 +90,11 @@ pub fn gate_token_matches(presented: &str, stored_hash: &str) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    let mut diff = 0u8;
-    for i in 0..a.len() {
-        diff |= a[i] ^ b[i];
-    }
-    diff == 0
+    // subtle の ConstantTimeEq で定数時間比較する (自前の XOR
+    // 累積ループだと、コンパイラ最適化で定数時間性が崩れる
+    // 余地を排除できないため)
+    use subtle::ConstantTimeEq;
+    a.ct_eq(b).into()
 }
 
 /// ゲートトークンの新規発行 (OS の乱数 24 バイトを hex 化
