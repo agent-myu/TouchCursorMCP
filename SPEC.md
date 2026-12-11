@@ -1,4 +1,4 @@
-# TouchCursorMCP 仕様 (v0.16.0)
+# TouchCursorMCP 仕様 (v0.16.1-rc.1)
 
 TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を画面を見ながら
 操作するための橋。設計の経緯は TouchCursor ゴール側の
@@ -64,10 +64,12 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   releases.atom の bot entry（zip 付き Release）から RC 込みの
   最新を見る。RC の Release は prerelease として作られる
 - **物理キルスイッチ (F2)**：共有中だけホットキー（既定
-  Shift+F1、ini の `kill_hotkey` で変更可、空で無効、
-  反映は再起動後）を登録し、押されると即座に共有を止める
+  Shift+F1、ini の `kill_hotkey` で変更可、空で無効）を登録し、
+  押されると即座に共有を止める
   （押下ボタンの解放・type_text 中断・ui_invoke 中断が連動）。
-  登録に失敗したらログと状態行で知らせる
+  登録に失敗したらログと状態行で知らせる。「共有」タブの
+  「変更」ボタンからキー入力で設定でき、保存して即反映される
+  （Esc でキャンセル、Backspace / Delete で無効化）
 
 ## 起動の流れ
 - ini (TouchCursorMCP.ini) はブリッジ自身の記録で、無ければ既定を

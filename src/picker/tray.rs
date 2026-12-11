@@ -197,7 +197,7 @@ pub(super) unsafe fn register_kill_hotkey(hwnd: Hwnd) -> bool {
     if *KILL_HOTKEY_REGISTERED.lock().unwrap() {
         return true;
     }
-    let spec = shared().kill_hotkey.clone();
+    let spec = shared().kill_hotkey.lock().unwrap().clone();
     let Some((modifiers, vk)) = touchcursor_mcp::hotkey::parse_hotkey(&spec) else {
         if !spec.trim().is_empty() {
             log_line(&format!(
@@ -217,6 +217,42 @@ pub(super) unsafe fn register_kill_hotkey(hwnd: Hwnd) -> bool {
             spec
         ));
         false
+    }
+}
+
+/// キルスイッチのキー設定を終える。spec が Some なら保存して
+/// 即反映する (空文字列は無効化)。None はキャンセル
+pub(super) unsafe fn end_kill_capture(hwnd: Hwnd, spec: Option<String>) {
+    *KILL_CAPTURING.lock().unwrap() = false;
+    SetWindowTextW(GetDlgItem(hwnd, ID_KILL_CHANGE), wide("変更").as_ptr());
+    let Some(spec) = spec else {
+        set_status(hwnd, "キー設定をキャンセルしました");
+        return;
+    };
+    *shared().kill_hotkey.lock().unwrap() = spec.clone();
+    persist_kill_hotkey(&spec);
+    SetWindowTextW(
+        GetDlgItem(hwnd, ID_KILL_LABEL),
+        wide(&format!(
+            "キルスイッチ: {}",
+            touchcursor_mcp::hotkey::display_hotkey(&spec)
+        ))
+        .as_ptr(),
+    );
+    log_line(&format!(
+        "kill hotkey changed: {}",
+        if spec.is_empty() { "(disabled)" } else { &spec }
+    ));
+    // 共有中なら登録し直して即反映する
+    if shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
+        unregister_kill_hotkey(hwnd);
+        if register_kill_hotkey(hwnd) {
+            set_status(hwnd, "キルスイッチを変更しました");
+        } else {
+            set_status(hwnd, "キルスイッチを変更しました（登録失敗：競合しています）");
+        }
+    } else {
+        set_status(hwnd, "キルスイッチを変更しました");
     }
 }
 

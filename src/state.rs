@@ -145,7 +145,7 @@ pub struct Shared {
     pub clipboard_write_enabled: Mutex<bool>,
     /// 物理キルスイッチのホットキー文字列 (F2、起動時に ini
     /// から読み込む。共有開始時に picker が登録する)
-    pub kill_hotkey: String,
+    pub kill_hotkey: Mutex<String>,
     /// アップデート確認で RC 版も対象にするか (設定タブの
     /// チェックで切り替え、ini に保存される。既定オフ)
     pub update_include_rc: Mutex<bool>,

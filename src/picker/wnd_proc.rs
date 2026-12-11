@@ -269,6 +269,39 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             }
             1
         }
+        WM_KEYDOWN | WM_SYSKEYDOWN if *KILL_CAPTURING.lock().unwrap() => {
+            // キルスイッチのキー設定中: 押された組み合わせを拾う。
+            // 修飾キー単体は待ち続け、Esc 単体でキャンセル、
+            // Backspace / Delete 単体で無効化
+            let vk = w as u32;
+            let down = |code: i32| unsafe { GetKeyState(code) } < 0;
+            let mut modifiers = 0u32;
+            if down(0x11) {
+                modifiers |= touchcursor_mcp::hotkey::MOD_CONTROL;
+            }
+            if down(0x12) {
+                modifiers |= touchcursor_mcp::hotkey::MOD_ALT;
+            }
+            if down(0x10) {
+                modifiers |= touchcursor_mcp::hotkey::MOD_SHIFT;
+            }
+            if down(0x5B) || down(0x5C) {
+                modifiers |= touchcursor_mcp::hotkey::MOD_WIN;
+            }
+            let is_modifier_key = matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5);
+            if !is_modifier_key {
+                if vk == 0x1B && modifiers == 0 {
+                    end_kill_capture(hwnd, None);
+                } else if (vk == 0x08 || vk == 0x2E) && modifiers == 0 {
+                    end_kill_capture(hwnd, Some(String::new()));
+                } else if let Some(spec) = touchcursor_mcp::hotkey::format_hotkey(modifiers, vk) {
+                    end_kill_capture(hwnd, Some(spec));
+                } else {
+                    set_status(hwnd, "修飾キー（Ctrl / Alt / Shift / Win）と組み合わせてください");
+                }
+            }
+            0
+        }
         WM_COMMAND => {
             let id = (w & 0xFFFF) as i32;
             let code = ((w >> 16) & 0xFFFF) as i32;
@@ -565,6 +598,15 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         "update check includes RC: {}",
                         if on { "yes" } else { "no" }
                     ));
+                }
+                ID_KILL_CHANGE => {
+                    *KILL_CAPTURING.lock().unwrap() = true;
+                    SetWindowTextW(
+                        GetDlgItem(hwnd, ID_KILL_CHANGE),
+                        wide("キーを押してください…").as_ptr(),
+                    );
+                    set_status(hwnd, "キルスイッチに使うキーを押してください（Esc でキャンセル、Backspace で無効化）");
+                    SetFocus(hwnd);
                 }
                 ID_CONSOLE => {
                     // コンソール窓 (アクションログの表示先) の

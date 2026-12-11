@@ -53,6 +53,86 @@ pub fn parse_hotkey(s: &str) -> Option<(u32, u32)> {
     vk.map(|vk| (modifiers, vk))
 }
 
+/// (modifiers, vk) を ini 形式の文字列 ("shift+f1") へ戻す。
+/// キー設定 UI で拾った組み合わせの保存用。名前の分からない
+/// vk は None
+pub fn format_hotkey(modifiers: u32, vk: u32) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    if modifiers & MOD_CONTROL != 0 {
+        parts.push("ctrl");
+    }
+    if modifiers & MOD_ALT != 0 {
+        parts.push("alt");
+    }
+    if modifiers & MOD_SHIFT != 0 {
+        parts.push("shift");
+    }
+    if modifiers & MOD_WIN != 0 {
+        parts.push("win");
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let key = key_name(vk)?;
+    parts.push(&key);
+    Some(parts.join("+"))
+}
+
+/// ini 形式の文字列を表示用 ("Shift+F1") に整える。
+/// 空・不正なら "（無効）"
+pub fn display_hotkey(spec: &str) -> String {
+    if parse_hotkey(spec).is_none() {
+        return "（無効）".to_string();
+    }
+    spec.split('+')
+        .map(|p| {
+            let p = p.trim();
+            match p {
+                "ctrl" | "control" => "Ctrl".to_string(),
+                "alt" => "Alt".to_string(),
+                "shift" => "Shift".to_string(),
+                "win" | "super" => "Win".to_string(),
+                other => other.to_ascii_uppercase(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+fn key_name(vk: u32) -> Option<String> {
+    if (0x41..=0x5A).contains(&vk) || (0x30..=0x39).contains(&vk) {
+        return Some((vk as u8 as char).to_ascii_lowercase().to_string());
+    }
+    if (0x70..=0x87).contains(&vk) {
+        return Some(format!("f{}", vk - 0x70 + 1));
+    }
+    Some(
+        match vk {
+            0x13 => "pause",
+            0x1B => "esc",
+            0x20 => "space",
+            0x09 => "tab",
+            0x0D => "enter",
+            0x08 => "backspace",
+            0x2E => "delete",
+            0x2D => "insert",
+            0x24 => "home",
+            0x23 => "end",
+            0x21 => "pageup",
+            0x22 => "pagedown",
+            0x25 => "left",
+            0x26 => "up",
+            0x27 => "right",
+            0x28 => "down",
+            0x91 => "scrolllock",
+            0x90 => "numlock",
+            0x14 => "capslock",
+            _ => return None,
+        }
+        .to_string(),
+    )
+}
+
 fn vk_of(key: &str) -> Option<u32> {
     // 1 文字の英数字はそのまま VK コード
     let bytes = key.as_bytes();
@@ -114,6 +194,23 @@ mod tests {
             parse_hotkey("win+q"),
             Some((MOD_NOREPEAT | MOD_WIN, b'Q' as u32))
         );
+    }
+
+    #[test]
+    fn format_and_display_round_trip() {
+        assert_eq!(
+            format_hotkey(MOD_SHIFT, 0x70),
+            Some("shift+f1".to_string())
+        );
+        assert_eq!(
+            format_hotkey(MOD_CONTROL | MOD_ALT, 0x13),
+            Some("ctrl+alt+pause".to_string())
+        );
+        assert_eq!(format_hotkey(0, 0x70), None);
+        assert_eq!(format_hotkey(MOD_SHIFT, 0xFF), None);
+        assert_eq!(display_hotkey("shift+f1"), "Shift+F1");
+        assert_eq!(display_hotkey("ctrl+alt+pause"), "Ctrl+Alt+PAUSE");
+        assert_eq!(display_hotkey(""), "（無効）");
     }
 
     #[test]

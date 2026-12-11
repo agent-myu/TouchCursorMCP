@@ -116,7 +116,7 @@ fn main() {
         gate_token_hash: Mutex::new(loaded.gate_token_hash),
         clipboard_read_enabled: Mutex::new(loaded.clipboard_read_enabled),
         clipboard_write_enabled: Mutex::new(loaded.clipboard_write_enabled),
-        kill_hotkey: loaded.kill_hotkey,
+        kill_hotkey: Mutex::new(loaded.kill_hotkey),
         update_include_rc: Mutex::new(loaded.update_include_rc),
         uia_view: Mutex::new(UiaViewState {
             seq: 0,

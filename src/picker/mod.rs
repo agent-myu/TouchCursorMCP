@@ -11,7 +11,7 @@ use touchcursor_mcp::uia;
 
 use touchcursor_mcp::update;
 
-use crate::config::{persist_bool_flag, persist_frame_settings, persist_gate_token_hash, persist_keys, persist_public_settings, persist_scope_settings};
+use crate::config::{persist_bool_flag, persist_frame_settings, persist_gate_token_hash, persist_keys, persist_kill_hotkey, persist_public_settings, persist_scope_settings};
 use crate::pairing::begin_pairing_cooldown;
 use crate::state::{
     drain_log_queue, log_line, register_log_edit, register_log_wake, trim_log_edit,
@@ -83,6 +83,7 @@ const WM_APP_PAIRING: u32 = 0x8000 + 10;
 const WM_APP_REGION: u32 = 0x8000 + 11;
 const WM_PAINT: u32 = 0x000F;
 const WM_KEYDOWN: u32 = 0x0100;
+const WM_SYSKEYDOWN: u32 = 0x0104;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
@@ -157,6 +158,9 @@ const ID_CLIP_READ: i32 = 254;
 const ID_CLIP_WRITE: i32 = 255;
 /// アップデート確認で RC 版も対象にするか (設定タブ)
 const ID_UPDATE_RC: i32 = 256;
+/// キルスイッチ表示ラベルと変更ボタン (設定タブ)
+const ID_KILL_LABEL: i32 = 257;
+const ID_KILL_CHANGE: i32 = 258;
 /// 「ペアリング・鍵」タブの公開ポート (Funnel 用) 節
 const ID_PUB_HEADING: i32 = 260;
 /// 公開ポートを有効にするか
@@ -346,6 +350,7 @@ extern "system" {
     fn SetTimer(hwnd: Hwnd, id: usize, elapse: u32, proc_: usize) -> usize;
     fn KillTimer(hwnd: Hwnd, id: usize) -> i32;
     fn RegisterHotKey(hwnd: Hwnd, id: i32, modifiers: u32, vk: u32) -> i32;
+    fn GetKeyState(vk: i32) -> i16;
     fn UnregisterHotKey(hwnd: Hwnd, id: i32) -> i32;
     fn SetWindowPos(hwnd: Hwnd, after: Hwnd, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
     fn SetLayeredWindowAttributes(hwnd: Hwnd, key: u32, alpha: u8, flags: u32) -> i32;
@@ -429,6 +434,8 @@ static FLASH_LAST_REFUSAL: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 static FLASH_FADE_START: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 /// 物理キルスイッチ (F2) を登録済みかどうか (GUI スレッド専用)
 static KILL_HOTKEY_REGISTERED: Mutex<bool> = Mutex::new(false);
+/// キルスイッチのキー入力待ち中かどうか (GUI スレッド専用)
+static KILL_CAPTURING: Mutex<bool> = Mutex::new(false);
 /// 色選択ダイアログのカスタム色パレット (ChooseColorW に渡す)
 static CUST_COLORS: Mutex<[u32; 16]> = Mutex::new([0; 16]);
 /// テーマの背景ブラシと (背景色, 文字色)。picker_apply_theme が
@@ -811,7 +818,30 @@ pub fn run(shared: Arc<Shared>) {
         // も共有は自動で始まらず、従来どおり開始ボタンから。
         // 枠設定と同じく共有中でも切り替えられ、変更はその場
         // で ini に保存される (効くのは次回起動時)
-        child(hwnd, "BUTTON", "起動時に前回の範囲で共有する", 0x00000003, 16, 330, 250, 22, ID_AUTO_START); // BS_AUTOCHECKBOX
+        // キルスイッチ (F2) の表示とキー設定。「共有を止める」
+        // の近くに置く。変更ボタンで入力待ちになり、押した
+        // 組み合わせを保存して即反映する
+        child(
+            hwnd,
+            "STATIC",
+            &format!(
+                "キルスイッチ: {}",
+                touchcursor_mcp::hotkey::display_hotkey(&shared.kill_hotkey.lock().unwrap())
+            ),
+            0,
+            16,
+            334,
+            240,
+            20,
+            ID_KILL_LABEL,
+        );
+        child(hwnd, "BUTTON", "変更", 0, 268, 330, 116, 28, ID_KILL_CHANGE);
+        child(hwnd, "BUTTON", "起動時に前回の範囲で共有する", 0x00000003, 16, 362, 250, 22, ID_AUTO_START); // BS_AUTOCHECKBOX
+        // クリップボードの読み書き許可 (F4)。中身に秘密情報が
+        // 入り得るため既定オフで、読み / 書き別トグル。変更は
+        // その場で ini に保存され門番へ即反映される
+        child(hwnd, "BUTTON", "クリップボードの読み取りを許可する", 0x00000003, 16, 388, 368, 22, ID_CLIP_READ); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "クリップボードへの書き込みを許可する", 0x00000003, 16, 412, 368, 22, ID_CLIP_WRITE); // BS_AUTOCHECKBOX
         // --- 枠 (プレビュー/共有中) の色と太さ。両枠で共通の
         // 設定で、変更はプレビューへ即反映され ini にも残る。
         // 共有中でも変えられるよう、set_sharing_ui の無効化
@@ -994,17 +1024,12 @@ pub fn run(shared: Arc<Shared>) {
             20,
             ID_SET_VERSION,
         );
+        child(hwnd, "BUTTON", "アップデートで RC 版も対象にする", 0x00000003, 16, 68, 368, 22, ID_UPDATE_RC); // BS_AUTOCHECKBOX
         // 状況テキスト (左) とボタン (右) を同じ行に置く
         // (TC の設定画面の行の並びに合わせる)
-        child(hwnd, "STATIC", "", 0, 16, 74, 196, 42, ID_SET_UPDATE_STATUS);
-        child(hwnd, "BUTTON", "アップデートを確認", 0, 220, 76, 164, 28, ID_SET_UPDATE);
-        child(hwnd, "BUTTON", "Windows の起動時に自動で立ち上げる", 0x00000003, 16, 128, 330, 22, ID_SET_AUTOSTART); // BS_AUTOCHECKBOX
-        // クリップボードの読み書き許可 (F4)。中身に秘密情報が
-        // 入り得るため既定オフで、読み / 書き別トグル。変更は
-        // その場で ini に保存され門番へ即反映される
-        child(hwnd, "BUTTON", "クリップボードの読み取りを許可する", 0x00000003, 16, 164, 368, 22, ID_CLIP_READ); // BS_AUTOCHECKBOX
-        child(hwnd, "BUTTON", "クリップボードへの書き込みを許可する", 0x00000003, 16, 188, 368, 22, ID_CLIP_WRITE); // BS_AUTOCHECKBOX
-        child(hwnd, "BUTTON", "アップデートで RC 版も対象にする", 0x00000003, 16, 224, 368, 22, ID_UPDATE_RC); // BS_AUTOCHECKBOX
+        child(hwnd, "STATIC", "", 0, 16, 98, 196, 42, ID_SET_UPDATE_STATUS);
+        child(hwnd, "BUTTON", "アップデートを確認", 0, 220, 100, 164, 28, ID_SET_UPDATE);
+        child(hwnd, "BUTTON", "Windows の起動時に自動で立ち上げる", 0x00000003, 16, 152, 330, 22, ID_SET_AUTOSTART); // BS_AUTOCHECKBOX
         if autostart_enabled() {
             SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_SETCHECK as u32, 1, 0);
         }
