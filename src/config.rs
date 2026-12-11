@@ -3,6 +3,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use touchcursor_mcp::auth;
 use touchcursor_mcp::frame;
+use touchcursor_mcp::ini;
 use touchcursor_mcp::netprofile;
 use touchcursor_mcp::scope;
 use touchcursor_mcp::uia;
@@ -31,9 +32,9 @@ pub struct Config {
     pub uia_invoke_enabled: bool,
     /// 最小化中の窓を前面に移動可能にするか (既定オフ。
     /// 範囲 / モニタ scope で、最小化窓への restore
-    /// (ui_invoke) だけを許可する。一覧への表示はこの設定に
-    /// 関わらず常時行い、中身の読み取りや通常の操作は
-    /// 最小化中は許可しない。読み取りとは別のチェック
+    /// (ui_invoke) だけを許可する。一覧への表示もこの設定が
+    /// オンなときだけ行い (M-1)、中身の読み取りや通常の
+    /// 操作は最小化中は許可しない。読み取りとは別のチェック
     /// ボックスで、uia_enabled がオンのときだけ効く)
     pub uia_include_minimized: bool,
     /// コンソール窓 (アクションログの表示先) を表示するか
@@ -238,80 +239,38 @@ fn write_ini(path: &std::path::Path, content: &str) {
     }
 }
 
-/// 登録済み鍵を ini に書き戻す (ペアリング承認時)。
-/// bind / port など他の行はそのまま残し、authorized_keys 行だけ差し替える
-pub fn persist_keys(keys: &[ed25519_dalek::VerifyingKey]) {
+/// ini へ (キー, 値) の更新を書き戻す共通処理 (A2)。
+/// INI_LOCK の下で読み→差し替え (lib ini::apply_updates) →
+/// 原子的に書き換える。他の行はそのまま残り、対象キーが
+/// 無ければ末尾に足される
+fn persist_ini_updates(updates: &[(&str, String)]) {
     let _ini_guard = INI_LOCK.lock().unwrap();
     let path = exe_dir().join("TouchCursorMCP.ini");
-    let line = format!(
-        "authorized_keys={}",
-        keys.iter()
-            .map(|k| STANDARD.encode(k.to_bytes()))
-            .collect::<Vec<_>>()
-            .join(",")
-    );
     let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_INI.to_string());
-    let mut out: Vec<String> = Vec::new();
-    let mut replaced = false;
-    for l in text.lines() {
-        if l.trim_start().starts_with("authorized_keys=") {
-            if !replaced {
-                out.push(line.clone());
-                replaced = true;
-            }
-        } else {
-            out.push(l.to_string());
-        }
-    }
-    if !replaced {
-        out.push(line);
-    }
-    write_ini(&path, &(out.join("\n") + "\n"));
+    write_ini(&path, &ini::apply_updates(&text, updates));
 }
 
-/// 枠の色と太さを ini に書き戻す (ピッカーでの変更時)。
-/// 他の行はそのまま残し、frame_color / frame_width 行だけ
-/// 差し替える (無ければ末尾に足す)
+/// 登録済み鍵を ini に書き戻す (ペアリング承認時)
+pub fn persist_keys(keys: &[ed25519_dalek::VerifyingKey]) {
+    let value = keys
+        .iter()
+        .map(|k| STANDARD.encode(k.to_bytes()))
+        .collect::<Vec<_>>()
+        .join(",");
+    persist_ini_updates(&[("authorized_keys", value)]);
+}
+
+/// 枠の色と太さを ini に書き戻す (ピッカーでの変更時)
 pub fn persist_frame_settings(color: u32, width: i32) {
-    let _ini_guard = INI_LOCK.lock().unwrap();
-    let path = exe_dir().join("TouchCursorMCP.ini");
-    let updates = [
+    persist_ini_updates(&[
         ("frame_color", frame::format_frame_color(color)),
         ("frame_width", width.to_string()),
-    ];
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_INI.to_string());
-    let mut out: Vec<String> = Vec::new();
-    let mut done = [false; 2];
-    for l in text.lines() {
-        let key = l.split('=').next().map(|k| k.trim());
-        let mut replaced = false;
-        for (i, (k, v)) in updates.iter().enumerate() {
-            if key == Some(k) {
-                if !done[i] {
-                    out.push(format!("{}={}", k, v));
-                    done[i] = true;
-                }
-                replaced = true;
-            }
-        }
-        if !replaced {
-            out.push(l.to_string());
-        }
-    }
-    for (i, (k, v)) in updates.iter().enumerate() {
-        if !done[i] {
-            out.push(format!("{}={}", k, v));
-        }
-    }
-    write_ini(&path, &(out.join("\n") + "\n"));
+    ]);
 }
 
 /// 前回範囲と自動開始の有効/無効を ini に書き戻す (共有開始時と
-/// チェックボックスの変更時)。他の行はそのまま残し、対象の行
-/// だけ差し替える (無ければ末尾に足す)
+/// チェックボックスの変更時)
 pub fn persist_scope_settings(saved: Option<&scope::SavedScope>, auto_start: bool) {
-    let _ini_guard = INI_LOCK.lock().unwrap();
-    let path = exe_dir().join("TouchCursorMCP.ini");
     let (kind, title, rect, monitor) = match saved {
         Some(s) => (
             s.kind.clone(),
@@ -326,7 +285,7 @@ pub fn persist_scope_settings(saved: Option<&scope::SavedScope>, auto_start: boo
         ),
         None => (String::new(), String::new(), String::new(), String::new()),
     };
-    let updates = [
+    persist_ini_updates(&[
         ("last_scope", kind),
         ("last_scope_window_title", title),
         ("last_scope_rect", rect),
@@ -335,122 +294,28 @@ pub fn persist_scope_settings(saved: Option<&scope::SavedScope>, auto_start: boo
             "auto_start_scope",
             if auto_start { "1".to_string() } else { "0".to_string() },
         ),
-    ];
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_INI.to_string());
-    let mut out: Vec<String> = Vec::new();
-    let mut done = [false; 5];
-    for l in text.lines() {
-        let key = l.split('=').next().map(|k| k.trim());
-        let mut replaced = false;
-        for (i, (k, v)) in updates.iter().enumerate() {
-            if key == Some(k) {
-                if !done[i] {
-                    out.push(format!("{}={}", k, v));
-                    done[i] = true;
-                }
-                replaced = true;
-            }
-        }
-        if !replaced {
-            out.push(l.to_string());
-        }
-    }
-    for (i, (k, v)) in updates.iter().enumerate() {
-        if !done[i] {
-            out.push(format!("{}={}", k, v));
-        }
-    }
-    write_ini(&path, &(out.join("\n") + "\n"));
+    ]);
 }
 
 /// 公開口の設定 (有効/無効とポート) を ini に書き戻す
-/// (ピッカーでの変更時)。persist_frame_settings と同じく、
-/// 対象の行だけ差し替える (無ければ末尾に足す)
+/// (ピッカーでの変更時)
 pub fn persist_public_settings(enabled: bool, port: u16) {
-    let _ini_guard = INI_LOCK.lock().unwrap();
-    let path = exe_dir().join("TouchCursorMCP.ini");
-    let updates = [
+    persist_ini_updates(&[
         (
             "public_enabled",
             if enabled { "1".to_string() } else { "0".to_string() },
         ),
         ("public_port", port.to_string()),
-    ];
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_INI.to_string());
-    let mut out: Vec<String> = Vec::new();
-    let mut done = [false; 2];
-    for l in text.lines() {
-        let key = l.split('=').next().map(|k| k.trim());
-        let mut replaced = false;
-        for (i, (k, v)) in updates.iter().enumerate() {
-            if key == Some(k) {
-                if !done[i] {
-                    out.push(format!("{}={}", k, v));
-                    done[i] = true;
-                }
-                replaced = true;
-            }
-        }
-        if !replaced {
-            out.push(l.to_string());
-        }
-    }
-    for (i, (k, v)) in updates.iter().enumerate() {
-        if !done[i] {
-            out.push(format!("{}={}", k, v));
-        }
-    }
-    write_ini(&path, &(out.join("\n") + "\n"));
+    ]);
 }
 
-/// ゲートトークンのハッシュを ini に書き戻す (発行/無効化時)。
-/// persist_keys と同じく、対象行だけ差し替える
+/// ゲートトークンのハッシュを ini に書き戻す (発行/無効化時)
 pub fn persist_gate_token_hash(hash: &str) {
-    let _ini_guard = INI_LOCK.lock().unwrap();
-    let path = exe_dir().join("TouchCursorMCP.ini");
-    let line = format!("gate_token_hash={}", hash);
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_INI.to_string());
-    let mut out: Vec<String> = Vec::new();
-    let mut replaced = false;
-    for l in text.lines() {
-        if l.trim_start().starts_with("gate_token_hash=") {
-            if !replaced {
-                out.push(line.clone());
-                replaced = true;
-            }
-        } else {
-            out.push(l.to_string());
-        }
-    }
-    if !replaced {
-        out.push(line);
-    }
-    write_ini(&path, &(out.join("\n") + "\n"));
+    persist_ini_updates(&[("gate_token_hash", hash.to_string())]);
 }
 
 /// 有効/無効フラグ 1 行を ini に書き戻す (ピッカーでのチェック
-/// 変更時。uia_enabled / uia_invoke_enabled / show_console が共用)。
-/// persist_keys と同じく、対象行だけ差し替える (無ければ末尾に足す)
+/// 変更時。uia_enabled / uia_invoke_enabled / show_console が共用)
 pub fn persist_bool_flag(key: &str, on: bool) {
-    let _ini_guard = INI_LOCK.lock().unwrap();
-    let path = exe_dir().join("TouchCursorMCP.ini");
-    let line = format!("{}={}", key, if on { "1" } else { "0" });
-    let prefix = format!("{}=", key);
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_INI.to_string());
-    let mut out: Vec<String> = Vec::new();
-    let mut replaced = false;
-    for l in text.lines() {
-        if l.trim_start().starts_with(&prefix) {
-            if !replaced {
-                out.push(line.clone());
-                replaced = true;
-            }
-        } else {
-            out.push(l.to_string());
-        }
-    }
-    if !replaced {
-        out.push(line);
-    }
-    write_ini(&path, &(out.join("\n") + "\n"));
+    persist_ini_updates(&[(key, if on { "1".to_string() } else { "0".to_string() })]);
 }
