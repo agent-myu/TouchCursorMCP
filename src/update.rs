@@ -82,20 +82,28 @@ pub const LATEST_URL: &str = "https://github.com/agent-myu/TouchCursorMCP/releas
 pub const RELEASES_ATOM_URL: &str =
     "https://github.com/agent-myu/TouchCursorMCP/releases.atom";
 
-/// Atom フィードから先頭 (最新) エントリのタグを取り出す。
-/// エントリの link href は自リポジトリのタグ URL なので、
-/// extract_tag の厳格な検証をそのまま通す
+/// Atom フィードから、zip 付き Release の最新タグを取り出す。
+/// フィードにはタグ push 時点の entry (author はタグを打った
+/// 人) と、ワークフローが Release を作った時点の entry
+/// (author は github-actions[bot]) の両方が載る。前者の段階
+/// ではまだビルド中で zip が無く、更新を提示すると
+/// ダウンロードに失敗するため、bot の entry だけを対象に
+/// する。entry ごとに切り分けて、bot の最初のものを拾う
 pub fn extract_tag_from_atom(atom: &str) -> Option<String> {
     const PREFIX: &str =
         "href=\"https://github.com/agent-myu/TouchCursorMCP/releases/tag/";
-    let rest = atom.split_once(PREFIX)?.1;
-    let end = rest.find('"')?;
-    let tag = &rest[..end];
-    if valid_tag(tag) {
-        Some(tag.to_string())
-    } else {
-        None
+    for entry in atom.split("<entry>").skip(1) {
+        if !entry.contains("<name>github-actions[bot]</name>") {
+            continue;
+        }
+        let rest = entry.split_once(PREFIX)?.1;
+        let end = rest.find('"')?;
+        let tag = &rest[..end];
+        if valid_tag(tag) {
+            return Some(tag.to_string());
+        }
     }
+    None
 }
 
 /// タグ文字列として受け付けられる形か。ダウンロード URL の
@@ -205,33 +213,39 @@ mod tests {
     }
 
     #[test]
-    fn extract_tag_from_atom_reads_first_entry() {
+    fn extract_tag_from_atom_reads_first_bot_entry() {
+        // タグ push 時点の entry (author は人) は zip がまだ
+        // 無いので飛ばし、bot の entry を拾う
         let atom = concat!(
             "<feed><entry>",
-            "<link rel=\"alternate\" type=\"text/html\" ",
-            "href=\"https://github.com/agent-myu/TouchCursorMCP/releases/tag/v0.16.0-rc.1\"/>",
+            "<link href=\"https://github.com/agent-myu/TouchCursorMCP/releases/tag/v0.16.0-rc.5\"/>",
+            "<author><name>agent-myu</name></author>",
             "</entry><entry>",
-            "<link href=\"https://github.com/agent-myu/TouchCursorMCP/releases/tag/v0.15.2\"/>",
+            "<link href=\"https://github.com/agent-myu/TouchCursorMCP/releases/tag/v0.16.0-rc.4\"/>",
+            "<author><name>github-actions[bot]</name></author>",
             "</entry></feed>"
         );
         assert_eq!(
             extract_tag_from_atom(atom),
-            Some("v0.16.0-rc.1".to_string())
+            Some("v0.16.0-rc.4".to_string())
         );
+        // bot の entry が無ければ更新対象なし
         assert_eq!(extract_tag_from_atom("<feed></feed>"), None);
-        assert_eq!(
-            extract_tag_from_atom(
-                "href=\"https://github.com/agent-myu/TouchCursorMCP/releases/tag/evil/../x\""
-            ),
-            None
+        let human_only = concat!(
+            "<feed><entry>",
+            "<link href=\"https://github.com/agent-myu/TouchCursorMCP/releases/tag/v0.16.0-rc.5\"/>",
+            "<author><name>agent-myu</name></author>",
+            "</entry></feed>"
         );
+        assert_eq!(extract_tag_from_atom(human_only), None);
         // 別リポジトリのフィードは拾わない
-        assert_eq!(
-            extract_tag_from_atom(
-                "href=\"https://github.com/agent-myu/TouchCursor/releases/tag/v0.1.0\""
-            ),
-            None
+        let foreign = concat!(
+            "<feed><entry>",
+            "<link href=\"https://github.com/agent-myu/TouchCursor/releases/tag/v0.1.0\"/>",
+            "<author><name>github-actions[bot]</name></author>",
+            "</entry></feed>"
         );
+        assert_eq!(extract_tag_from_atom(foreign), None);
     }
 
     #[test]
