@@ -201,12 +201,56 @@ impl Shared {
 
 /// ピッカーの「ログ」タブの編集コントロールの HWND。picker が
 /// コントロール作成時に登録する。0 の間 (ピッカー作成前) は
-/// タブへの出力先が無いので、その分の行は stdout だけに出る
+/// タブへの出力先が無いので、その分の行はコンソールと履歴
+/// だけに出る
 pub static LOG_EDIT_HWND: Mutex<isize> = Mutex::new(0);
 
 /// picker が「ログ」タブの編集コントロールを作ったときに登録する
 pub fn register_log_edit(hwnd: isize) {
     *LOG_EDIT_HWND.lock().unwrap() = hwnd;
+}
+
+/// ログタブへの未反映行のキュー (H-4)。log_line は任意の
+/// スレッドから呼ばれるため、編集コントロールへの直接
+/// SendMessage はやめ、ここへ積んで GUI スレッドが一括で
+/// 追記する (GUI が詰まっても呼び出し側を道連れにしない)。
+/// GUI が死んでいる・詰まっている場合に際限なく溜まらない
+/// よう上限を設け、超えたら古い行から落とす (コンソールと
+/// 履歴バッファには残るので、監査ログ自体は失われない)
+static LOG_QUEUE: Mutex<std::collections::VecDeque<String>> =
+    Mutex::new(std::collections::VecDeque::new());
+const LOG_QUEUE_MAX: usize = 2000;
+
+/// ログキューに未反映行があることを GUI へ知らせる通知
+/// (WM_APP + 23)。picker の wnd_proc が受けて drain する
+pub const WM_APP_LOG: u32 = 0x8000 + 23;
+
+/// 通知先のピッカー主窓 HWND。picker が窓作成時に登録する
+static LOG_WAKE_HWND: Mutex<isize> = Mutex::new(0);
+
+/// picker が主窓を作ったときに通知先として登録する
+pub fn register_log_wake(hwnd: isize) {
+    *LOG_WAKE_HWND.lock().unwrap() = hwnd;
+}
+
+/// 通知が既に投げられているか。行ごとに PostMessage すると
+/// ログの連打でメッセージキューを埋めるため、未処理の通知が
+/// ある間は投げ直さない。GUI 側は drain の前にこれを下ろす
+/// (下ろしてから取り出す順序にすることで、drain 中に積まれた
+/// 行も次の通知で必ず拾われる)
+static LOG_WAKE_POSTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[link(name = "user32")]
+extern "system" {
+    fn PostMessageW(hwnd: isize, msg: u32, w: usize, l: isize) -> i32;
+}
+
+/// キューに積まれた未反映行を全部取り出す (GUI スレッド専用)。
+/// 通知済みフラグは取り出しより先に下ろす (上記参照)
+pub fn drain_log_queue() -> Vec<String> {
+    LOG_WAKE_POSTED.store(false, std::sync::atomic::Ordering::SeqCst);
+    LOG_QUEUE.lock().unwrap().drain(..).collect()
 }
 
 /// ログ履歴のリングバッファ。コンソールは AllocConsole の
@@ -228,7 +272,9 @@ pub fn log_history_snapshot() -> Vec<String> {
 /// (v0.2.1)。行き先は 3 つ: コンソール (割り当てられている
 /// ときだけ WriteConsoleW で書く)、履歴バッファ (コンソール
 /// 再表示時の再送用)、ピッカーの「ログ」タブ。タブ側は
-/// コントロールが作られてから受け取り始める。起動バナーと
+/// 直接書かず、キューへ積んで GUI スレッドへ通知するだけに
+/// する (H-4: 任意スレッドからの SendMessage は GUI が
+/// 詰まると呼び出し側ごと止まるため)。起動バナーと
 /// listening 行はタブにも出すため、表示をコントロール登録
 /// 後に寄せてある (picker の作成部と run_server を参照)。
 /// それ以外の作成前の行はコンソールと履歴だけに出る
@@ -242,10 +288,22 @@ pub fn log_line(msg: &str) {
             hist.pop_front();
         }
     }
-    let edit = *LOG_EDIT_HWND.lock().unwrap();
-    if edit != 0 {
-        win32::append_edit_text(edit, &format!("{}\r\n", line));
-        trim_log_edit(edit);
+    {
+        let mut queue = LOG_QUEUE.lock().unwrap();
+        queue.push_back(line);
+        while queue.len() > LOG_QUEUE_MAX {
+            queue.pop_front();
+        }
+    }
+    let wake = *LOG_WAKE_HWND.lock().unwrap();
+    if wake != 0
+        && !LOG_WAKE_POSTED.swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        // 通知に失敗したらフラグを戻し、次の行で投げ直せる
+        // ようにする (キュー自体は残っている)
+        if unsafe { PostMessageW(wake, WM_APP_LOG, 0, 0) } == 0 {
+            LOG_WAKE_POSTED.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 }
 

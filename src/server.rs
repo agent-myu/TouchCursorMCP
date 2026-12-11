@@ -112,6 +112,12 @@ impl Drop for ConnGuard {
 static GATE_REFUSAL_LOG: std::sync::Mutex<touchcursor_mcp::netprofile::GateRefusalLog> =
     std::sync::Mutex::new(touchcursor_mcp::netprofile::GateRefusalLog::new());
 
+/// 同時接続上限の拒否ログのレート制限の状態 (H-4)。上限に
+/// 張り付いた状態で接続が来続けると、拒否のたびにログが
+/// 流れてしまうため、ゲート拒否と同じ窓方式でまとめる
+static CONN_REFUSAL_LOG: std::sync::Mutex<touchcursor_mcp::netprofile::GateRefusalLog> =
+    std::sync::Mutex::new(touchcursor_mcp::netprofile::GateRefusalLog::new());
+
 pub fn handle_conn(
     shared: Arc<Shared>,
     mut stream: TcpStream,
@@ -473,10 +479,28 @@ fn serve(shared: Arc<Shared>, profile: ListenerProfile, is_main: bool) {
                 // ので、先に増やして上限を超えたら戻して切る
                 if counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= limit {
                     counter.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                    log_line(&format!(
-                        "connection refused: too many concurrent connections on {} port (limit {})",
-                        profile.name, limit
-                    ));
+                    // 拒否ログはレート制限する (H-4: 上限に
+                    // 張り付いたまま接続が来続けると、ログ欄と
+                    // コンソールが拒否行で埋まる)
+                    use touchcursor_mcp::netprofile::GateLogEvent;
+                    let now_secs = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    let event = CONN_REFUSAL_LOG.lock().unwrap().on_refusal(now_secs);
+                    match event {
+                        GateLogEvent::First => log_line(&format!(
+                            "connection refused: too many concurrent connections on {} port (limit {})",
+                            profile.name, limit
+                        )),
+                        GateLogEvent::Summary(n) => log_line(&format!(
+                            "connection refused: {} more connections refused in the last {}s (too many concurrent connections, limit {})",
+                            n,
+                            touchcursor_mcp::netprofile::GATE_LOG_WINDOW_SECS,
+                            limit
+                        )),
+                        GateLogEvent::Suppressed => {}
+                    }
                     continue;
                 }
                 // 読み取りタイムアウト: ヘッダや本文を送り切らない

@@ -13,7 +13,10 @@ use touchcursor_mcp::update;
 
 use crate::config::{persist_bool_flag, persist_frame_settings, persist_gate_token_hash, persist_keys, persist_public_settings, persist_scope_settings};
 use crate::pairing::begin_pairing_cooldown;
-use crate::state::{log_line, register_log_edit, PairStatus, Shared, UiaSnapshot};
+use crate::state::{
+    drain_log_queue, log_line, register_log_edit, register_log_wake, trim_log_edit, PairStatus,
+    Shared, UiaSnapshot, LOG_EDIT_HWND, WM_APP_LOG,
+};
 use crate::trayicon;
 use crate::updater;
 use crate::uia_bridge::{publish_uia_fetch_error, publish_uia_snapshot, uia_acquire_detail, uia_acquire_list};
@@ -2275,6 +2278,20 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
             show_pair_dialog(hwnd);
             0
         }
+        WM_APP_LOG => {
+            // ログタブへの追記は GUI スレッド単一で行う (H-4)。
+            // キューに溜まった行をまとめて 1 回で追記し、
+            // 切り落としも最後に 1 回だけ判定する
+            let lines = drain_log_queue();
+            let edit = *LOG_EDIT_HWND.lock().unwrap();
+            if edit != 0 && !lines.is_empty() {
+                let mut text = lines.join("\r\n");
+                text.push_str("\r\n");
+                win32::append_edit_text(edit, &text);
+                trim_log_edit(edit);
+            }
+            0
+        }
         WM_APP_TRAY => {
             // トレイアイコンからのコールバック。lparam の下位
             // ワードがマウスメッセージ (単独モードのときだけ
@@ -3228,6 +3245,10 @@ pub fn run(shared: Arc<Shared>) {
         // 十分大きく広げてから行き先として登録する (v0.11.5)
         win32::set_edit_text_limit(log_edit, 1_000_000);
         register_log_edit(log_edit);
+        // ログキューの通知先は主窓 (H-4)。以降の log_line は
+        // キューへ積んで WM_APP_LOG で知らせるだけになり、
+        // 編集コントロールへの追記は wnd_proc が行う
+        register_log_wake(hwnd);
         // 起動バナー (版数と鍵の数) は、窓ができる前に出すと
         // ログタブへ届かないので、登録が済んだこの時点で
         // log_line 経由で出す (コンソールにも同じ行が行く)。

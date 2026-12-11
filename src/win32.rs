@@ -880,11 +880,10 @@ pub fn set_edit_text_limit(hwnd: Hwnd, limit: usize) {
 
 /// 編集コントロール (ピッカーの「ログ」タブ) の末尾にテキストを
 /// 足す。EM_SETSEL で選択を末尾へ移してから EM_REPLACESEL で
-/// 差し込む。ワーカースレッドから SendMessageW で直接呼んでよい
-/// (メッセージは窓のスレッドで 1 件ずつ処理されるので、複数
-/// スレッドから同時に呼ばれてもテキストが壊れることはない。
-/// 並びが前後する可能性だけある)。最後に EM_SCROLLCARET で
-/// 表示を末尾へ追随させる
+/// 差し込む。呼び出しは GUI スレッドからだけ行う (H-4:
+/// ワーカースレッドからの直接 SendMessage は、GUI が詰まると
+/// 呼び出し側ごと止まるため、log_line はキュー＋通知方式に
+/// 変えた)。最後に EM_SCROLLCARET で表示を末尾へ追随させる
 pub fn append_edit_text(hwnd: Hwnd, text: &str) {
     if hwnd == 0 {
         return;
