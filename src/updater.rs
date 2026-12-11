@@ -37,8 +37,21 @@ fn curl_err(prefix: &str, out: &std::process::Output) -> String {
     }
 }
 
+/// System32 配下の exe の絶対パス (H-2)。裸名で起動すると
+/// カレントディレクトリや PATH の汚染で別物を掴まされる
+/// ため、SystemRoot (未設定時は C:\Windows) から組み立てる
+fn system32_exe(name: &str) -> PathBuf {
+    let root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    root.join("System32").join(name)
+}
+
 fn run_curl(args: &[&str]) -> Result<std::process::Output, String> {
-    std::process::Command::new("curl.exe")
+    // HTTPS のみ許可する (H-2): リダイレクト先も含め、http へ
+    // 落とされる経路を塞ぐ
+    std::process::Command::new(system32_exe("curl.exe"))
+        .args(["--proto", "=https", "--proto-redir", "=https"])
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -85,7 +98,18 @@ pub fn fetch_latest_tag() -> Result<String, String> {
 /// なる)。一時フォルダは成功・失敗どちらの経路でも最後に
 /// 消す (download_and_replace が担う)
 pub fn download_and_replace(tag: &str) -> Result<Vec<String>, String> {
-    let dir = std::env::temp_dir().join("TouchCursorMCP-update");
+    // 一時フォルダは固有名にする (H-2): 固定名だと、別
+    // プロセスが先回りして中身を仕込む・競合する余地がある。
+    // pid と時刻ナノ秒で十分一意になる
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "TouchCursorMCP-update-{}-{}",
+        std::process::id(),
+        nanos
+    ));
     let result = download_and_replace_in(tag, &dir);
     let _ = std::fs::remove_dir_all(&dir);
     result
@@ -110,7 +134,7 @@ fn download_and_replace_in(tag: &str, dir: &std::path::Path) -> Result<Vec<Strin
     if !dl.status.success() {
         return Err(curl_err("ダウンロードに失敗しました", &dl));
     }
-    let ex = std::process::Command::new("tar.exe")
+    let ex = std::process::Command::new(system32_exe("tar.exe"))
         .args(["-xf", zip.to_str().unwrap_or(""), "-C", dir.to_str().unwrap_or("")])
         .creation_flags(CREATE_NO_WINDOW)
         .status()
@@ -119,11 +143,21 @@ fn download_and_replace_in(tag: &str, dir: &std::path::Path) -> Result<Vec<Strin
         return Err("展開に失敗しました".to_string());
     }
     // 実行中でも差し替えられるよう、既存の exe はリネームで退ける
-    // (TC の install_mcp と同じ手順)。退避に失敗したらそこで
-    // やめる (退避できない = 差し替え先を掴まれている等で、
-    // 続けても中途半端な状態になるだけ)。配置に失敗したら
-    // 退避した旧 exe を戻してから失敗を返す
-    let mut placed: Vec<String> = Vec::new();
+    // (TC の install_mcp と同じ手順)。途中で失敗したら、既に
+    // 差し替えた分も含めて全件ロールバックする (H-2: 新旧
+    // 混在のまま残すと、版の組み合わせが想定外になる)。
+    // ロールバックは「配置した新 exe を消し、退避した旧 exe を
+    // 元の名前へ戻す」を差し替え済みの全件に行う。元々無かった
+    // exe は消すだけ
+    let mut done: Vec<(String, PathBuf, bool)> = Vec::new(); // (名前, 配置先, 退避したか)
+    let rollback = |done: &[(String, PathBuf, bool)]| {
+        for (_, dst, backed_up) in done.iter().rev() {
+            let _ = std::fs::remove_file(dst);
+            if *backed_up {
+                let _ = std::fs::rename(dst.with_extension("old"), dst);
+            }
+        }
+    };
     for name in EXE_NAMES {
         let srcf = dir.join(name);
         if !srcf.exists() {
@@ -135,25 +169,27 @@ fn download_and_replace_in(tag: &str, dir: &std::path::Path) -> Result<Vec<Strin
         if dst.exists() {
             let _ = std::fs::remove_file(&old);
             if std::fs::rename(&dst, &old).is_err() {
+                rollback(&done);
                 return Err(format!("{} を退避できませんでした", name));
             }
             backed_up = true;
         }
         if std::fs::copy(&srcf, &dst).is_err() {
+            // この 1 件分も含めて戻す (部分コピーの残骸を消し、
+            // 退避した旧 exe を元の名前へ)
+            let _ = std::fs::remove_file(&dst);
             if backed_up {
-                // ロールバック: 部分コピーの残骸を消してから
-                // 旧 exe を元の名前へ戻す
-                let _ = std::fs::remove_file(&dst);
                 let _ = std::fs::rename(&old, &dst);
             }
+            rollback(&done);
             return Err("exe の配置に失敗しました".to_string());
         }
-        placed.push(name.to_string());
+        done.push((name.to_string(), dst, backed_up));
     }
-    if placed.is_empty() {
+    if done.is_empty() {
         return Err("zip の中に exe が見つかりませんでした".to_string());
     }
-    Ok(placed)
+    Ok(done.into_iter().map(|(name, _, _)| name).collect())
 }
 
 /// 起動時の掃除: 更新で退避した *.old が残っていたら消す。
