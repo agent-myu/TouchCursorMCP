@@ -1395,12 +1395,26 @@ extern "system" {
 const CF_UNICODETEXT: u32 = 13;
 const GMEM_MOVEABLE: u32 = 0x0002;
 
+/// OpenClipboard は他アプリ (エクスプローラや常駐ツール) が
+/// 一瞬掴んでいることが多いので、少しだけ粘って開く
+unsafe fn open_clipboard_retry() -> bool {
+    for i in 0..5 {
+        if OpenClipboard(0) != 0 {
+            return true;
+        }
+        if i < 4 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    false
+}
+
 /// クリップボードへテキストを入れる (CF_UNICODETEXT)。
 /// secure のときは履歴・クラウド同期・監視から除外する
 /// 形式も併記する (M-7 のゲートトークンコピーと同じ)
 pub fn clipboard_write_text(text: &str, secure: bool) -> Result<(), String> {
     unsafe {
-        if OpenClipboard(0) == 0 {
+        if !open_clipboard_retry() {
             return Err("clipboard is busy (another app holds it open)".into());
         }
         let result = (|| {
@@ -1460,7 +1474,7 @@ pub fn clipboard_write_text(text: &str, secure: bool) -> Result<(), String> {
 /// (戻り値の bool は切り捨てたかどうか)
 pub fn clipboard_read_text(max_chars: usize) -> Result<Option<(String, bool)>, String> {
     unsafe {
-        if OpenClipboard(0) == 0 {
+        if !open_clipboard_retry() {
             return Err("clipboard is busy (another app holds it open)".into());
         }
         let result = (|| {
@@ -1477,7 +1491,13 @@ pub fn clipboard_read_text(max_chars: usize) -> Result<Option<(String, bool)>, S
             let slice = std::slice::from_raw_parts(ptr, units);
             let end = slice.iter().position(|&c| c == 0).unwrap_or(units);
             let truncated = end > max_chars;
-            let text = String::from_utf16_lossy(&slice[..end.min(max_chars)]);
+            let mut cut = end.min(max_chars);
+            // サロゲートペアの途中で切ると末尾に U+FFFD が
+            // 混ざるので、高サロゲートで終わる場合は 1 単位戻す
+            if truncated && cut > 0 && (0xD800..=0xDBFF).contains(&slice[cut - 1]) {
+                cut -= 1;
+            }
+            let text = String::from_utf16_lossy(&slice[..cut]);
             GlobalUnlock(mem);
             Ok(Some((text, truncated)))
         })();

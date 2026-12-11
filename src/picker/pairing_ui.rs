@@ -68,61 +68,11 @@ pub(super) unsafe fn clear_pub_token_edit(hwnd: Hwnd) {
     }
 }
 
-/// テキストをクリップボードへ入れる (CF_UNICODETEXT)。
-/// 失敗したら false。ゲートトークンのコピー専用なので、
-/// Windows のクリップボード履歴・クラウド同期・監視対象から
-/// 除外する形式も併記する (M-7)
-pub(super) unsafe fn set_clipboard_text(hwnd: Hwnd, text: &str) -> bool {
-    const CF_UNICODETEXT: u32 = 13;
-    const GMEM_MOVEABLE: u32 = 0x0002;
-    if OpenClipboard(hwnd) == 0 {
-        return false;
-    }
-    EmptyClipboard();
-    let mut ok = false;
-    let wide_text: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-    let mem = GlobalAlloc(GMEM_MOVEABLE, wide_text.len() * 2);
-    if mem != 0 {
-        let ptr = GlobalLock(mem) as *mut u16;
-        if !ptr.is_null() {
-            std::ptr::copy_nonoverlapping(wide_text.as_ptr(), ptr, wide_text.len());
-            GlobalUnlock(mem);
-            // SetClipboardData が成功したら所有権は OS へ移る
-            ok = SetClipboardData(CF_UNICODETEXT, mem) != 0;
-        }
-        if !ok {
-            GlobalFree(mem);
-        }
-    }
-    if ok {
-        // 値 0 の DWORD を置くと履歴・同期・監視から除外される
-        for name in [
-            "ExcludeClipboardContentFromMonitorProcessing",
-            "CanIncludeInClipboardHistory",
-            "CanUploadClipboardDataToCloud",
-        ] {
-            let format = RegisterClipboardFormatW(wide(name).as_ptr());
-            if format == 0 {
-                continue;
-            }
-            let mem = GlobalAlloc(GMEM_MOVEABLE, 4);
-            if mem == 0 {
-                continue;
-            }
-            let ptr = GlobalLock(mem) as *mut u32;
-            if ptr.is_null() {
-                GlobalFree(mem);
-                continue;
-            }
-            *ptr = 0;
-            GlobalUnlock(mem);
-            if SetClipboardData(format, mem) == 0 {
-                GlobalFree(mem);
-            }
-        }
-    }
-    CloseClipboard();
-    ok
+/// テキストをクリップボードへ入れる。失敗したら false。
+/// ゲートトークンのコピー専用なので secure (履歴・同期・
+/// 監視から除外) で書く (M-7)
+pub(super) unsafe fn set_clipboard_text(_hwnd: Hwnd, text: &str) -> bool {
+    win32::clipboard_write_text(text, true).is_ok()
 }
 
 /// ポート欄の入力を「確定できる値」として読む。空文字や

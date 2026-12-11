@@ -227,9 +227,13 @@ pub(super) unsafe fn try_auto_start(hwnd: Hwnd) {
         _ => return,
     };
     s.sharing.store(true, std::sync::atomic::Ordering::SeqCst);
-    register_kill_hotkey(hwnd);
+    let kill_ok = register_kill_hotkey(hwnd);
     set_sharing_ui(hwnd, true);
-    set_status(hwnd, &format!("共有中： {}（前回の範囲で自動開始）", label));
+    if kill_ok {
+        set_status(hwnd, &format!("共有中： {}（前回の範囲で自動開始）", label));
+    } else {
+        set_status(hwnd, &format!("共有中： {}（前回の範囲で自動開始、キルスイッチ登録失敗）", label));
+    }
     log_line(&format!("sharing started: {} (auto-start)", saved.kind));
     update_frame();
 }

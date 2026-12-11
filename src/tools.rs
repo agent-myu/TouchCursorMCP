@@ -586,7 +586,10 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
                         ),
                     );
                 }
-                std::thread::sleep(std::time::Duration::from_millis(waitfor::POLL_INTERVAL_MS));
+                let remaining = timeout_ms.saturating_sub(started.elapsed().as_millis() as u64);
+                std::thread::sleep(std::time::Duration::from_millis(
+                    remaining.min(waitfor::POLL_INTERVAL_MS),
+                ));
             }
         }
         "screenshot_window" => {

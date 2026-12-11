@@ -347,15 +347,6 @@ extern "system" {
     fn KillTimer(hwnd: Hwnd, id: usize) -> i32;
     fn RegisterHotKey(hwnd: Hwnd, id: i32, modifiers: u32, vk: u32) -> i32;
     fn UnregisterHotKey(hwnd: Hwnd, id: i32) -> i32;
-    fn OpenClipboard(owner: Hwnd) -> i32;
-    fn CloseClipboard() -> i32;
-    fn EmptyClipboard() -> i32;
-    fn SetClipboardData(format: u32, mem: isize) -> isize;
-    fn RegisterClipboardFormatW(name: *const u16) -> u32;
-    fn GlobalAlloc(flags: u32, bytes: usize) -> isize;
-    fn GlobalLock(mem: isize) -> *mut c_void;
-    fn GlobalUnlock(mem: isize) -> i32;
-    fn GlobalFree(mem: isize) -> isize;
     fn SetWindowPos(hwnd: Hwnd, after: Hwnd, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
     fn SetLayeredWindowAttributes(hwnd: Hwnd, key: u32, alpha: u8, flags: u32) -> i32;
     fn SetForegroundWindow(hwnd: Hwnd) -> i32;

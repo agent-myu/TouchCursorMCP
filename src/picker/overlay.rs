@@ -39,10 +39,12 @@ pub(super) unsafe fn flash_start(hwnd: Hwnd, kind: usize) {
         return;
     }
     let now = std::time::Instant::now();
-    let (last, cooldown_ms, ticks) = if kind == FLASH_REFUSAL {
-        (&FLASH_LAST_REFUSAL, 1_500, 4)
+    // 撮影は 240ms 点灯して 1 ティックで消灯、拒否は
+    // 120ms 間隔で点灯→消灯→点灯→消灯 (3 ティック)
+    let (last, cooldown_ms, ticks, interval_ms) = if kind == FLASH_REFUSAL {
+        (&FLASH_LAST_REFUSAL, 1_500, 3, 120)
     } else {
-        (&FLASH_LAST_CAPTURE, 600, 2)
+        (&FLASH_LAST_CAPTURE, 600, 1, 240)
     };
     {
         let mut last = last.lock().unwrap();
@@ -55,11 +57,19 @@ pub(super) unsafe fn flash_start(hwnd: Hwnd, kind: usize) {
     }
     *FLASH_TICKS_LEFT.lock().unwrap() = ticks;
     *FLASH_ON.lock().unwrap() = true;
-    SetTimer(hwnd, 3, 120, 0);
+    SetTimer(hwnd, 3, interval_ms, 0);
     update_frame();
 }
 
-/// フラッシュのティック (タイマ 3、120ms 間隔)。
+/// フラッシュを即座に消して状態を戻す。共有停止時に呼ぶ
+/// (止めてすぐ再開したときに白枠のまま始まらないように)
+pub(super) unsafe fn flash_reset(hwnd: Hwnd) {
+    KillTimer(hwnd, 3);
+    *FLASH_ON.lock().unwrap() = false;
+    *FLASH_TICKS_LEFT.lock().unwrap() = 0;
+}
+
+/// フラッシュのティック (タイマ 3)。
 /// 点灯/消灯を切り替え、残りが無くなったら通常色へ戻して
 /// タイマを止める
 pub(super) unsafe fn flash_tick(hwnd: Hwnd) {

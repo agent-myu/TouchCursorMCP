@@ -334,7 +334,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         *s.shared_hwnd.lock().unwrap() = None;
                     }
                     s.sharing.store(true, std::sync::atomic::Ordering::SeqCst);
-                    register_kill_hotkey(hwnd);
+                    let kill_ok = register_kill_hotkey(hwnd);
                     set_sharing_ui(hwnd, true);
                     let label = if window_mode {
                         "共有中： ウィンドウのみ".to_string()
@@ -345,7 +345,11 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     } else {
                         "共有中： 画面全体".to_string()
                     };
-                    set_status(hwnd, &label);
+                    if kill_ok {
+                        set_status(hwnd, &label);
+                    } else {
+                        set_status(hwnd, &format!("{}（キルスイッチ登録失敗）", label));
+                    }
                     if window_mode {
                         let title = s
                             .shared_hwnd

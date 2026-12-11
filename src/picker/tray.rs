@@ -189,11 +189,13 @@ pub(super) unsafe fn tray_remove(hwnd: Hwnd) {
 }
 
 /// 物理キルスイッチ (F2) を登録する。共有開始時に呼ぶ。
-/// ini の kill_hotkey が空・不正なら何もしない。登録に
-/// 失敗したら (他アプリとの競合) ログと状態行で知らせる
-pub(super) unsafe fn register_kill_hotkey(hwnd: Hwnd) {
+/// ini の kill_hotkey が空・不正なら何もしない。戻り値は
+/// 登録できたか (無効設定は true)。競合で失敗したら
+/// 呼び出し側が状態行に併記する (直後の set_status で
+/// 上書きされて見えなくなるのを避けるため)
+pub(super) unsafe fn register_kill_hotkey(hwnd: Hwnd) -> bool {
     if *KILL_HOTKEY_REGISTERED.lock().unwrap() {
-        return;
+        return true;
     }
     let spec = shared().kill_hotkey.clone();
     let Some((modifiers, vk)) = touchcursor_mcp::hotkey::parse_hotkey(&spec) else {
@@ -203,17 +205,18 @@ pub(super) unsafe fn register_kill_hotkey(hwnd: Hwnd) {
                 spec
             ));
         }
-        return;
+        return true;
     };
     if RegisterHotKey(hwnd, HOTKEY_ID_KILL, modifiers, vk) != 0 {
         *KILL_HOTKEY_REGISTERED.lock().unwrap() = true;
         log_line(&format!("kill hotkey registered: {}", spec));
+        true
     } else {
         log_line(&format!(
             "kill hotkey: failed to register {} (already in use by another app?)",
             spec
         ));
-        set_status(hwnd, "キルスイッチのホットキーを登録できませんでした");
+        false
     }
 }
 
@@ -228,6 +231,7 @@ pub(super) unsafe fn unregister_kill_hotkey(hwnd: Hwnd) {
 /// 共有を止める (「共有を止める」ボタンとトレイメニューで共用)
 pub(super) unsafe fn stop_sharing(hwnd: Hwnd) {
     unregister_kill_hotkey(hwnd);
+    flash_reset(hwnd);
     let s = shared();
     s.sharing.store(false, std::sync::atomic::Ordering::SeqCst);
     // 押したまま残っているボタンは現在位置で解放する (M-3)。
