@@ -1,0 +1,409 @@
+//! 枠オーバーレイ・プレビュー枠・矩形選択。picker 本体 (mod.rs) から分割 (A1)。
+//! 振る舞いは分割前と同一で、共有状態は mod.rs の static 群を使う
+
+use super::*;
+
+// ---------- 共有範囲の枠オーバーレイ ----------
+
+pub(super) unsafe extern "system" fn frame_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
+    // 塗りはクラスブラシ (枠色。sync_frame_brush が設定に合わせて
+    // 差し替える) が担う。中身はリージョンで枠だけに
+    // 抜いてあるので、DefWindowProc の背景消去だけで枠が描かれる
+    DefWindowProcW(hwnd, msg, w, l)
+}
+
+/// 枠オーバーレイの塗り色を設定に合わせる。塗りは窓クラスの
+/// 背景ブラシが担うので、色が変わっていたらクラスブラシを
+/// 差し替える (古いブラシは破棄する)
+pub(super) unsafe fn sync_frame_brush(fh: Hwnd) {
+    let color = *shared().frame_color.lock().unwrap();
+    let mut applied = FRAME_COLOR_APPLIED.lock().unwrap();
+    if *applied != Some(color) {
+        let brush = CreateSolidBrush(color);
+        // GCLP_HBRBACKGROUND = -10
+        let old = SetClassLongPtrW(fh, -10, brush);
+        if old != 0 && old != brush {
+            DeleteObject(old);
+        }
+        *applied = Some(color);
+        InvalidateRect(fh, std::ptr::null(), 1);
+    }
+}
+
+/// 枠を現在の共有状態に合わせる (250ms タイマから定期的に呼ばれる)。
+/// 共有窓の移動・リサイズに追随し、共有していないときと共有窓が
+/// 最小化されているときは隠す (最小化中はそもそも何も撮れない)
+pub(super) unsafe fn update_frame() {
+    let fh = *FRAME_HWND.lock().unwrap();
+    if fh == 0 {
+        return;
+    }
+    sync_frame_brush(fh);
+    let s = shared();
+    let scope_now = s.scope.lock().unwrap().clone();
+    let target: Option<win32::Rect> = if !s.sharing.load(std::sync::atomic::Ordering::Relaxed) {
+        None
+    } else if scope_now == "window" {
+        match *s.shared_hwnd.lock().unwrap() {
+            Some(h) if !win32::is_iconic(h) => win32::window_rect(h),
+            _ => None,
+        }
+    } else if scope_now == "region" || scope_now == "monitor" {
+        // 矩形/モニタモード: 枠は固定矩形そのもの (追随は不要だが、
+        // 同じタイマ基盤に載せて表示だけ合わせる)
+        s.fixed_scope_rect()
+    } else {
+        let (sw, sh) = win32::screen_size();
+        Some(win32::Rect { left: 0, top: 0, right: sw, bottom: sh })
+    };
+    match target {
+        None => {
+            ShowWindow(fh, 0); // SW_HIDE
+        }
+        Some(r) => {
+            let (w, h) = (r.width(), r.height());
+            if w > 0 && h > 0 {
+                let thick = frame::clamp_frame_width(*s.frame_width.lock().unwrap());
+                // 窓のリージョンを「外枠 − 内側」にして中身を抜く。
+                // リージョンの所有権は SetWindowRgn に移る
+                let outer = CreateRectRgn(0, 0, w, h);
+                if w > thick * 2 && h > thick * 2 {
+                    let inner = CreateRectRgn(thick, thick, w - thick, h - thick);
+                    CombineRgn(outer, outer, inner, 3); // RGN_DIFF
+                    DeleteObject(inner);
+                }
+                SetWindowRgn(fh, outer, 1);
+                // HWND_TOPMOST = -1 / SWP_NOACTIVATE | SWP_SHOWWINDOW
+                SetWindowPos(fh, -1, r.left, r.top, w, h, 0x0010 | 0x0040);
+            }
+        }
+    }
+}
+
+// ---------- 未共有時のプレビュー枠 (ドット線) ----------
+
+pub(super) unsafe extern "system" fn preview_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
+    match msg {
+        WM_PAINT => {
+            // 窓自体がドット矩形の形にリージョンで切り抜かれて
+            // いる (update_preview が SetWindowRgn で設定する)
+            // ので、ここではドット列の矩形だけを枠色で塗れば
+            // よい。カラーキー透過は使わない: キー色に使って
+            // いたマゼンタは枠色のプリセットにもあり、枠色 =
+            // マゼンタでドットが全部透明になる事故があった
+            // (v0.5.1)。ドットは「太さ x 太さ の四角を、太さ
+            // 1 個分空けて」並べたもの: GDI の PS_DOT ペンは
+            // 幅 1 でしか効かず、太くすると実線化してしまう
+            // ため自前で塗る。太さは共有中の実線枠と共通設定
+            // (持ち主の実機指摘: 1px のドット線は細すぎて
+            // 見えない)。矩形の列挙はリージョン構築と共通
+            // (frame::dot_rects) で、形を一致させる
+            let mut ps = PaintStruct::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            if hdc != 0 {
+                let mut client = win32::Rect::default();
+                GetClientRect(hwnd, &mut client);
+                let (cw, ch) = (client.right, client.bottom);
+                if cw > 0 && ch > 0 {
+                    let s = shared();
+                    let color = *s.frame_color.lock().unwrap();
+                    let w = frame::clamp_frame_width(*s.frame_width.lock().unwrap());
+                    let brush = CreateSolidBrush(color);
+                    for &(left, top, right, bottom) in &frame::dot_rects(cw, ch, w) {
+                        let seg = win32::Rect { left, top, right, bottom };
+                        FillRect(hdc, &seg, brush);
+                    }
+                    DeleteObject(brush);
+                }
+                EndPaint(hwnd, &ps);
+            }
+            0
+        }
+        WM_DESTROY => {
+            *PREVIEW_HWND.lock().unwrap() = 0;
+            *PREVIEW_RGN_APPLIED.lock().unwrap() = None;
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, w, l),
+    }
+}
+
+/// プレビュー窓のリージョンを、ドット矩形の和集合で作り直す。
+/// 窓はドットの部分にしか存在しなくなるので、内側は素通しに
+/// なり、枠色が何色でも (マゼンタ FF00FF でも) そのまま
+/// 表示できる。リージョンの所有権は SetWindowRgn に移る
+/// (作り直しのたびに OS が古い方を破棄する)
+pub(super) unsafe fn apply_preview_region(ph: Hwnd, cw: i32, ch: i32, thick: i32) {
+    let dots = frame::dot_rects(cw, ch, thick);
+    if dots.is_empty() {
+        // 空リージョン = 窓はどこにも存在しない
+        SetWindowRgn(ph, CreateRectRgn(0, 0, 0, 0), 1);
+        return;
+    }
+    let (l, t, r, b) = dots[0];
+    let rgn = CreateRectRgn(l, t, r, b);
+    for &(l, t, r, b) in &dots[1..] {
+        let part = CreateRectRgn(l, t, r, b);
+        CombineRgn(rgn, rgn, part, 2); // RGN_OR
+        DeleteObject(part);
+    }
+    SetWindowRgn(ph, rgn, 1);
+}
+
+/// プレビュー枠を、ピッカーで選択中の候補に合わせる (250ms タイマ
+/// から update_frame と一緒に呼ばれる)。共有中は実線の赤枠が
+/// 出るのでプレビューは隠す。矩形選択オーバーレイの表示中と、
+/// 「共有」以外のタブの表示中も隠す (候補は共有タブのもの
+/// なので)。候補はモードごとに: 窓リストの選択行 / モニタの
+/// 選択 / 選択済みの自由矩形 / 画面全体 (プライマリ画面)
+pub(super) unsafe fn update_preview() {
+    let ph = *PREVIEW_HWND.lock().unwrap();
+    if ph == 0 {
+        return;
+    }
+    let s = shared();
+    let main = *MAIN_HWND.lock().unwrap();
+    let target: Option<win32::Rect> = if main == 0
+        || current_tab(main) != 0
+        || s.sharing.load(std::sync::atomic::Ordering::Relaxed)
+        || *REGION_HWND.lock().unwrap() != 0
+    {
+        None
+    } else {
+        let checked = |id: i32| {
+            SendMessageW(GetDlgItem(main, id), BM_GETCHECK as u32, 0, 0) == 1
+        };
+        if checked(ID_RADIO_WINDOW) {
+            let sel = SendMessageW(GetDlgItem(main, ID_LIST), LB_GETCURSEL as u32, 0, 0);
+            let picked = if sel >= 0 {
+                s.picker_windows.lock().unwrap().get(sel as usize).copied()
+            } else {
+                None
+            };
+            match picked {
+                // 最小化窓は矩形が画面外ダミーなので枠は出さない
+                Some(h) if !win32::is_iconic(h) => win32::window_rect(h),
+                _ => None,
+            }
+        } else if checked(ID_RADIO_MONITOR) {
+            let sel = SendMessageW(GetDlgItem(main, ID_MONITOR_LIST), LB_GETCURSEL as u32, 0, 0);
+            if sel >= 0 {
+                s.picker_monitors
+                    .lock()
+                    .unwrap()
+                    .get(sel as usize)
+                    .map(|e| e.1)
+            } else {
+                None
+            }
+        } else if checked(ID_RADIO_REGION) {
+            *s.shared_region.lock().unwrap()
+        } else {
+            let (sw, sh) = win32::screen_size();
+            Some(win32::Rect { left: 0, top: 0, right: sw, bottom: sh })
+        }
+    };
+    match target {
+        Some(r) if r.width() > 0 && r.height() > 0 => {
+            // 窓の大きさか太さが変わっていたら、先にリージョン
+            // を作り直してから表示する (リージョンは窓座標
+            // 基準なので、位置だけの移動では作り直さない)
+            let thick = frame::clamp_frame_width(*s.frame_width.lock().unwrap());
+            let key = (r.width(), r.height(), thick);
+            let mut applied = PREVIEW_RGN_APPLIED.lock().unwrap();
+            if *applied != Some(key) {
+                apply_preview_region(ph, key.0, key.1, key.2);
+                *applied = Some(key);
+            }
+            drop(applied);
+            // HWND_TOPMOST = -1 / SWP_NOACTIVATE | SWP_SHOWWINDOW
+            SetWindowPos(ph, -1, r.left, r.top, r.width(), r.height(), 0x0010 | 0x0040);
+            InvalidateRect(ph, std::ptr::null(), 1);
+        }
+        _ => {
+            ShowWindow(ph, 0); // SW_HIDE
+        }
+    }
+}
+
+// ---------- 矩形選択オーバーレイ (自由（矩形）モード) ----------
+
+/// マウスメッセージの lparam からクライアント座標を取り出す
+pub(super) fn mouse_client(l: isize) -> (i32, i32) {
+    let x = (l & 0xFFFF) as i16 as i32;
+    let y = ((l >> 16) & 0xFFFF) as i16 as i32;
+    (x, y)
+}
+
+/// ドラッグ中の 2 点 (スクリーン座標) から正規化した矩形を作る
+pub(super) fn drag_rect() -> win32::Rect {
+    let (sx, sy) = *DRAG_START.lock().unwrap();
+    let (cx, cy) = *DRAG_CUR.lock().unwrap();
+    win32::Rect {
+        left: sx.min(cx),
+        top: sy.min(cy),
+        right: sx.max(cx),
+        bottom: sy.max(cy),
+    }
+}
+
+pub(super) unsafe fn paint_region_overlay(hwnd: Hwnd) {
+    let mut ps = PaintStruct::default();
+    let hdc = BeginPaint(hwnd, &mut ps);
+    if hdc == 0 {
+        return;
+    }
+    let mut client = win32::Rect::default();
+    GetClientRect(hwnd, &mut client);
+    // 全面を暗く塗る (窓自体が半透明なので画面は透けて見える)
+    let bg = CreateSolidBrush(0x00202020);
+    FillRect(hdc, &client, bg);
+    DeleteObject(bg);
+    if *DRAG_ON.lock().unwrap() {
+        let (ox, oy) = *REGION_ORIGIN.lock().unwrap();
+        let r = drag_rect();
+        let local = win32::Rect {
+            left: r.left - ox,
+            top: r.top - oy,
+            right: r.right - ox,
+            bottom: r.bottom - oy,
+        };
+        // 選択範囲は少し明るく塗り、赤枠で囲む
+        let fill = CreateSolidBrush(0x00404040);
+        FillRect(hdc, &local, fill);
+        DeleteObject(fill);
+        let red = CreateSolidBrush(0x000000FF);
+        let t = 3;
+        let edges = [
+            win32::Rect { left: local.left, top: local.top, right: local.right, bottom: local.top + t },
+            win32::Rect { left: local.left, top: local.bottom - t, right: local.right, bottom: local.bottom },
+            win32::Rect { left: local.left, top: local.top, right: local.left + t, bottom: local.bottom },
+            win32::Rect { left: local.right - t, top: local.top, right: local.right, bottom: local.bottom },
+        ];
+        for e in &edges {
+            FillRect(hdc, e, red);
+        }
+        DeleteObject(red);
+        // サイズ表示 (ドラッグ中の目安)
+        let font = *FONT.lock().unwrap();
+        let old_font = if font != 0 { SelectObject(hdc, font) } else { 0 };
+        SetBkMode(hdc, 1); // TRANSPARENT
+        SetTextColor(hdc, 0x00FFFFFF);
+        let text = format!("{}x{}", r.width(), r.height());
+        let mut tr = win32::Rect {
+            left: local.left + 8,
+            top: local.top + 6,
+            right: local.left + 308,
+            bottom: local.top + 34,
+        };
+        let wtext = wide(&text);
+        DrawTextW(hdc, wtext.as_ptr(), -1, &mut tr, 0);
+        if old_font != 0 {
+            SelectObject(hdc, old_font);
+        }
+    }
+    EndPaint(hwnd, &ps);
+}
+
+pub(super) unsafe extern "system" fn region_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
+    match msg {
+        WM_PAINT => {
+            paint_region_overlay(hwnd);
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let (ox, oy) = *REGION_ORIGIN.lock().unwrap();
+            let (x, y) = mouse_client(l);
+            let pt = (x + ox, y + oy);
+            *DRAG_START.lock().unwrap() = pt;
+            *DRAG_CUR.lock().unwrap() = pt;
+            *DRAG_ON.lock().unwrap() = true;
+            SetCapture(hwnd);
+            InvalidateRect(hwnd, std::ptr::null(), 1);
+            0
+        }
+        WM_MOUSEMOVE => {
+            if *DRAG_ON.lock().unwrap() {
+                let (ox, oy) = *REGION_ORIGIN.lock().unwrap();
+                let (x, y) = mouse_client(l);
+                *DRAG_CUR.lock().unwrap() = (x + ox, y + oy);
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            if *DRAG_ON.lock().unwrap() {
+                *DRAG_ON.lock().unwrap() = false;
+                ReleaseCapture();
+                let r = drag_rect();
+                // あまりに小さい矩形は誤操作として扱い、前の選択を残す
+                if r.width() >= 8 && r.height() >= 8 {
+                    *shared().shared_region.lock().unwrap() = Some(r);
+                }
+            }
+            DestroyWindow(hwnd);
+            let main = *MAIN_HWND.lock().unwrap();
+            if main != 0 {
+                PostMessageW(main, WM_APP_REGION, 0, 0);
+            }
+            0
+        }
+        WM_RBUTTONDOWN => {
+            // 右クリックはキャンセル (選択は変えない)
+            *DRAG_ON.lock().unwrap() = false;
+            DestroyWindow(hwnd);
+            0
+        }
+        WM_KEYDOWN => {
+            if w == 0x1B {
+                // Esc はキャンセル (選択は変えない)
+                *DRAG_ON.lock().unwrap() = false;
+                DestroyWindow(hwnd);
+            }
+            0
+        }
+        WM_DESTROY => {
+            *REGION_HWND.lock().unwrap() = 0;
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, w, l),
+    }
+}
+
+/// 矩形選択オーバーレイを仮想画面全体に出す。自プロセス＋
+/// ツールウィンドウなので窓列挙 (自窓除外) には混ざらない
+pub(super) unsafe fn begin_region_select() {
+    if *REGION_HWND.lock().unwrap() != 0 {
+        return;
+    }
+    let v = win32::virtual_screen_rect();
+    if v.width() <= 0 || v.height() <= 0 {
+        return;
+    }
+    *REGION_ORIGIN.lock().unwrap() = (v.left, v.top);
+    *DRAG_ON.lock().unwrap() = false;
+    let hwnd = CreateWindowExW(
+        0x00000008 | 0x00080000 | 0x00000080, // WS_EX_TOPMOST | LAYERED | TOOLWINDOW
+        wide("TouchCursorMCPRegion").as_ptr(),
+        wide("").as_ptr(),
+        0x80000000, // WS_POPUP
+        v.left,
+        v.top,
+        v.width(),
+        v.height(),
+        0,
+        0,
+        GetModuleHandleW(std::ptr::null()),
+        std::ptr::null_mut(),
+    );
+    if hwnd == 0 {
+        return;
+    }
+    *REGION_HWND.lock().unwrap() = hwnd;
+    SetLayeredWindowAttributes(hwnd, 0, 110, 0x00000002); // LWA_ALPHA
+    ShowWindow(hwnd, 5);
+    SetForegroundWindow(hwnd);
+    SetFocus(hwnd);
+    UpdateWindow(hwnd);
+}
+
