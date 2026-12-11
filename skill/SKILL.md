@@ -268,6 +268,14 @@ katakana stayed as conversion candidate #1); with the IME in direct
 (PowerShell) it always lands unchanged. If typed text comes out
 converted, check the target's IME mode first instead of resending.
 
+Long `type_text` inserts lag behind the RPC return (verified
+2026-12-12): 3,000 chars into the new Notepad showed 1,167 chars
+right after the call returned and the full 3,000 only ~50 s later.
+The input queue drains slowly on the receiving side; the text is
+not lost. After a long `type_text`, wait before screenshotting or
+sending the next input, or the still-arriving characters will
+interleave with it.
+
 The IME behaviour is app-dependent (all verified 2026-12-05):
 - **Chrome**: the IMM layer is honoured. `ime_status` tracks the
   user's toggle (open flips, conversion mode follows), and the
