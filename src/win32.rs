@@ -16,9 +16,10 @@ use windows::Win32::Graphics::Gdi::{
     BITMAPINFOHEADER, CAPTUREBLT, DIB_RGB_COLORS, HDC, HGDIOBJ, HMONITOR, MONITORINFO,
     MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
-use windows::Win32::System::Console::{
-    AllocConsole, FreeConsole, GetConsoleWindow, GetStdHandle, WriteConsoleW, STD_OUTPUT_HANDLE,
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_GENERIC_WRITE, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
+use windows::Win32::System::Console::{AllocConsole, FreeConsole, GetConsoleWindow, WriteConsoleW};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
     TH32CS_SNAPPROCESS,
@@ -906,15 +907,31 @@ pub fn console_write_line(text: &str) {
 /// console_write_line の実体 (CONSOLE_LOCK を取得済みの側から呼ぶ)
 fn console_write_line_inner(text: &str) {
     unsafe {
-        let Ok(h) = GetStdHandle(STD_OUTPUT_HANDLE) else {
+        // GetStdHandle は使わない: FreeConsole → AllocConsole の
+        // 2 回目では標準出力ハンドルが解放済みコンソールを指した
+        // まま更新されず、WriteConsoleW が無音で失敗する (実機で
+        // 2 回目の再表示だけ履歴が出なかった)。CONOUT$ を都度
+        // 開けば常に現在のコンソールを指す。ログの頻度では
+        // 開閉コストは問題にならない
+        let name: Vec<u16> = "CONOUT$".encode_utf16().chain([0]).collect();
+        let Ok(h) = CreateFileW(
+            PCWSTR(name.as_ptr()),
+            FILE_GENERIC_WRITE.0,
+            FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            Default::default(),
+            None,
+        ) else {
             return;
         };
-        if h.0.is_null() || h == INVALID_HANDLE_VALUE {
+        if h == INVALID_HANDLE_VALUE {
             return;
         }
         let units: Vec<u16> = format!("{text}\r\n").encode_utf16().collect();
         let mut written: u32 = 0;
         let _ = WriteConsoleW(h, &units, Some(&mut written), None);
+        let _ = CloseHandle(h);
     }
 }
 
