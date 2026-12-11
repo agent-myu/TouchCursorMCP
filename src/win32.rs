@@ -1370,3 +1370,118 @@ pub fn bring_to_front(hwnd: Hwnd) {
         let _ = SetForegroundWindow(h);
     }
 }
+
+// ---------- クリップボード (F4) ----------
+// windows クレートの feature を増やさず、picker 側と同じ
+// 手書き FFI で済ませる。呼び出しは HTTP スレッドからで、
+// OpenClipboard のオーナーは null (窓に紐付けない)
+
+#[link(name = "user32")]
+#[link(name = "kernel32")]
+extern "system" {
+    fn OpenClipboard(owner: isize) -> i32;
+    fn CloseClipboard() -> i32;
+    fn EmptyClipboard() -> i32;
+    fn SetClipboardData(format: u32, mem: isize) -> isize;
+    fn GetClipboardData(format: u32) -> isize;
+    fn RegisterClipboardFormatW(name: *const u16) -> u32;
+    fn GlobalAlloc(flags: u32, bytes: usize) -> isize;
+    fn GlobalLock(mem: isize) -> *mut c_void;
+    fn GlobalUnlock(mem: isize) -> i32;
+    fn GlobalFree(mem: isize) -> isize;
+    fn GlobalSize(mem: isize) -> usize;
+}
+
+const CF_UNICODETEXT: u32 = 13;
+const GMEM_MOVEABLE: u32 = 0x0002;
+
+/// クリップボードへテキストを入れる (CF_UNICODETEXT)。
+/// secure のときは履歴・クラウド同期・監視から除外する
+/// 形式も併記する (M-7 のゲートトークンコピーと同じ)
+pub fn clipboard_write_text(text: &str, secure: bool) -> Result<(), String> {
+    unsafe {
+        if OpenClipboard(0) == 0 {
+            return Err("clipboard is busy (another app holds it open)".into());
+        }
+        let result = (|| {
+            EmptyClipboard();
+            let wide_text: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+            let mem = GlobalAlloc(GMEM_MOVEABLE, wide_text.len() * 2);
+            if mem == 0 {
+                return Err("clipboard allocation failed".to_string());
+            }
+            let ptr = GlobalLock(mem) as *mut u16;
+            if ptr.is_null() {
+                GlobalFree(mem);
+                return Err("clipboard allocation failed".to_string());
+            }
+            std::ptr::copy_nonoverlapping(wide_text.as_ptr(), ptr, wide_text.len());
+            GlobalUnlock(mem);
+            // SetClipboardData が成功したら所有権は OS へ移る
+            if SetClipboardData(CF_UNICODETEXT, mem) == 0 {
+                GlobalFree(mem);
+                return Err("failed to set clipboard data".to_string());
+            }
+            if secure {
+                for name in [
+                    "ExcludeClipboardContentFromMonitorProcessing",
+                    "CanIncludeInClipboardHistory",
+                    "CanUploadClipboardDataToCloud",
+                ] {
+                    let format = RegisterClipboardFormatW(wide_z(name).as_ptr());
+                    if format == 0 {
+                        continue;
+                    }
+                    let mem = GlobalAlloc(GMEM_MOVEABLE, 4);
+                    if mem == 0 {
+                        continue;
+                    }
+                    let ptr = GlobalLock(mem) as *mut u32;
+                    if ptr.is_null() {
+                        GlobalFree(mem);
+                        continue;
+                    }
+                    *ptr = 0;
+                    GlobalUnlock(mem);
+                    if SetClipboardData(format, mem) == 0 {
+                        GlobalFree(mem);
+                    }
+                }
+            }
+            Ok(())
+        })();
+        CloseClipboard();
+        result
+    }
+}
+
+/// クリップボードのテキストを読む。テキストが無ければ
+/// Ok(None)。max_chars を超える分は切り捨てて返す
+/// (戻り値の bool は切り捨てたかどうか)
+pub fn clipboard_read_text(max_chars: usize) -> Result<Option<(String, bool)>, String> {
+    unsafe {
+        if OpenClipboard(0) == 0 {
+            return Err("clipboard is busy (another app holds it open)".into());
+        }
+        let result = (|| {
+            let mem = GetClipboardData(CF_UNICODETEXT);
+            if mem == 0 {
+                return Ok(None);
+            }
+            let size = GlobalSize(mem);
+            let ptr = GlobalLock(mem) as *const u16;
+            if ptr.is_null() {
+                return Ok(None);
+            }
+            let units = size / 2;
+            let slice = std::slice::from_raw_parts(ptr, units);
+            let end = slice.iter().position(|&c| c == 0).unwrap_or(units);
+            let truncated = end > max_chars;
+            let text = String::from_utf16_lossy(&slice[..end.min(max_chars)]);
+            GlobalUnlock(mem);
+            Ok(Some((text, truncated)))
+        })();
+        CloseClipboard();
+        result
+    }
+}

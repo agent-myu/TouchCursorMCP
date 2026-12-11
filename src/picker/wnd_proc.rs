@@ -508,6 +508,28 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         if on { "enabled" } else { "disabled" }
                     ));
                 }
+                ID_CLIP_READ => {
+                    // クリップボード読み取りの許可切り替え (F4)
+                    let s = shared();
+                    let on = SendMessageW(GetDlgItem(hwnd, ID_CLIP_READ), BM_GETCHECK as u32, 0, 0) == 1;
+                    *s.clipboard_read_enabled.lock().unwrap() = on;
+                    persist_bool_flag("clipboard_read_enabled", on);
+                    log_line(&format!(
+                        "clipboard read: {}",
+                        if on { "enabled" } else { "disabled" }
+                    ));
+                }
+                ID_CLIP_WRITE => {
+                    // クリップボード書き込みの許可切り替え (F4)
+                    let s = shared();
+                    let on = SendMessageW(GetDlgItem(hwnd, ID_CLIP_WRITE), BM_GETCHECK as u32, 0, 0) == 1;
+                    *s.clipboard_write_enabled.lock().unwrap() = on;
+                    persist_bool_flag("clipboard_write_enabled", on);
+                    log_line(&format!(
+                        "clipboard write: {}",
+                        if on { "enabled" } else { "disabled" }
+                    ));
+                }
                 ID_CONSOLE => {
                     // コンソール窓 (アクションログの表示先) の
                     // 表示切り替え。表示は AllocConsole (履歴は

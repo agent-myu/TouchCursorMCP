@@ -138,6 +138,11 @@ pub struct Shared {
     /// GUI はタイマで seq の変化を見て表へ反映する。メモリ上
     /// だけの状態で、ini にもアクションログにも残さない
     pub uia_view: Mutex<UiaViewState>,
+    /// クリップボード読み取り / 書き込みの許可 (F4)。
+    /// ピッカー「設定」タブのチェックで切り替え、ini に
+    /// 保存される。既定オフで、変更はその場で門番に反映
+    pub clipboard_read_enabled: Mutex<bool>,
+    pub clipboard_write_enabled: Mutex<bool>,
 }
 
 /// UIA 取得 1 回分のスナップショット。ピッカー「UIA」タブの

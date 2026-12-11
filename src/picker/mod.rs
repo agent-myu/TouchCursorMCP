@@ -148,6 +148,9 @@ const ID_SET_UPDATE: i32 = 251;
 const ID_SET_UPDATE_STATUS: i32 = 252;
 /// 「設定」タブの「Windows の起動時に自動で立ち上げる」チェック
 const ID_SET_AUTOSTART: i32 = 253;
+/// クリップボード読み取り / 書き込みの許可 (F4、設定タブ)
+const ID_CLIP_READ: i32 = 254;
+const ID_CLIP_WRITE: i32 = 255;
 /// 「ペアリング・鍵」タブの公開ポート (Funnel 用) 節
 const ID_PUB_HEADING: i32 = 260;
 /// 公開ポートを有効にするか
@@ -985,6 +988,11 @@ pub fn run(shared: Arc<Shared>) {
         child(hwnd, "STATIC", "", 0, 16, 74, 196, 42, ID_SET_UPDATE_STATUS);
         child(hwnd, "BUTTON", "アップデートを確認", 0, 220, 76, 164, 28, ID_SET_UPDATE);
         child(hwnd, "BUTTON", "Windows の起動時に自動で立ち上げる", 0x00000003, 16, 128, 330, 22, ID_SET_AUTOSTART); // BS_AUTOCHECKBOX
+        // クリップボードの読み書き許可 (F4)。中身に秘密情報が
+        // 入り得るため既定オフで、読み / 書き別トグル。変更は
+        // その場で ini に保存され門番へ即反映される
+        child(hwnd, "BUTTON", "クリップボードの読み取りを許可する", 0x00000003, 16, 164, 368, 22, ID_CLIP_READ); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "クリップボードへの書き込みを許可する", 0x00000003, 16, 188, 368, 22, ID_CLIP_WRITE); // BS_AUTOCHECKBOX
         if autostart_enabled() {
             SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_SETCHECK as u32, 1, 0);
         }
@@ -1041,6 +1049,12 @@ pub fn run(shared: Arc<Shared>) {
             SendMessageW(GetDlgItem(hwnd, ID_UIA_MINIMIZED), BM_SETCHECK as u32, 0, 0);
             *shared.uia_include_minimized.lock().unwrap() = false;
             EnableWindow(GetDlgItem(hwnd, ID_UIA_MINIMIZED), 0);
+        }
+        if *shared.clipboard_read_enabled.lock().unwrap() {
+            SendMessageW(GetDlgItem(hwnd, ID_CLIP_READ), BM_SETCHECK as u32, 1, 0);
+        }
+        if *shared.clipboard_write_enabled.lock().unwrap() {
+            SendMessageW(GetDlgItem(hwnd, ID_CLIP_WRITE), BM_SETCHECK as u32, 1, 0);
         }
         if *shared.show_console.lock().unwrap() {
             SendMessageW(GetDlgItem(hwnd, ID_CONSOLE), BM_SETCHECK as u32, 1, 0);

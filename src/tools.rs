@@ -1203,6 +1203,68 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
                 Err(e) => err_logged(name, e),
             }
         }
+        "clipboard_read" => {
+            // F4: 持ち主が設定タブで許可したときだけ。内容は
+            // ログに残さず文字数だけ出す (秘密情報が入り得る)
+            if !*shared.clipboard_read_enabled.lock().unwrap() {
+                return err_logged(
+                    name,
+                    "clipboard_read is disabled: the owner must enable it in the TouchCursorMCP window (Settings tab)".into(),
+                );
+            }
+            match win32::clipboard_read_text(100_000) {
+                Ok(Some((text, truncated))) => {
+                    log_line(&format!(
+                        "clipboard_read: {} chars{}",
+                        text.chars().count(),
+                        if truncated { " (truncated)" } else { "" }
+                    ));
+                    tool_text(
+                        serde_json::json!({"text": text, "truncated": truncated}).to_string(),
+                    )
+                }
+                Ok(None) => {
+                    log_line("clipboard_read: (no text)");
+                    tool_text(serde_json::json!({"text": null, "truncated": false}).to_string())
+                }
+                Err(e) => err_logged(name, e),
+            }
+        }
+        "clipboard_write" => {
+            if !*shared.clipboard_write_enabled.lock().unwrap() {
+                return err_logged(
+                    name,
+                    "clipboard_write is disabled: the owner must enable it in the TouchCursorMCP window (Settings tab)".into(),
+                );
+            }
+            let Some(text) = args.get("text").and_then(|v| v.as_str()) else {
+                return err_logged(name, "clipboard_write: text is required".into());
+            };
+            let chars = text.chars().count();
+            if chars > 100_000 {
+                return err_logged(
+                    name,
+                    format!("clipboard_write: text too long ({} chars, max 100000)", chars),
+                );
+            }
+            let secure = args.get("secure").and_then(|v| v.as_bool()).unwrap_or(false);
+            match win32::clipboard_write_text(text, secure) {
+                Ok(()) => {
+                    if secure {
+                        log_line(&format!("clipboard_write: (secure, {} chars)", chars));
+                    } else {
+                        let head: String = text.chars().take(100).collect();
+                        log_line(&format!(
+                            "clipboard_write: \"{}\" ({} chars)",
+                            one_line(&head),
+                            chars
+                        ));
+                    }
+                    tool_text(format!("written ({} chars)", chars))
+                }
+                Err(e) => err_logged(name, e),
+            }
+        }
         "batch" => {
             // 入力系ツールだけを 1 回の呼び出しで順に実行する。
             // 各 op の実行はこの call_tool 自身を再帰で通すので、共有
@@ -1333,6 +1395,10 @@ pub fn tools_list() -> serde_json::Value {
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name_contains": {"type": "string"}, "control_type": {"type": "string"}, "max_depth": {"type": "integer"}, "max_items": {"type": "integer"}}), serde_json::json!([]))},
             {"name": "ui_invoke", "description": "Act on ONE UI Automation element via its pattern - NOT via pixel input. The element is re-resolved at execution time within one window (hwnd or title_contains; in window scope the shared window is the default and the only target), matched by name (exact match unless name_contains is true) plus optional control_type; the call fails if zero or several elements match. Actions: invoke (Invoke pattern), toggle (Toggle), expand / collapse (ExpandCollapse), select (SelectionItem), set_value (Value; requires \"value\"), move (Transform; requires \"x\" and \"y\" as absolute screen coordinates, optional \"width\" / \"height\" keep the current size when omitted - use it on the window element itself to move a window), restore (Window pattern; un-minimizes the window element itself). This bypasses the pixel path entirely: it can act on covered or off-screen elements. In region scope the target window must overlap the shared region, and only elements whose bounding-rect center lies inside the region can match; in region / monitor scope a move destination is refused unless the moved element's center stays inside the shared scope. In region / monitor scope a minimized window is not a target for reading or operation - except that restore may be used on it when the owner has enabled bringing minimized windows to the front; after a restore the normal scope rules apply to its real rectangle. Requires BOTH UI Automation and UIA operation to be enabled by the owner in the bridge window.",
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name": {"type": "string"}, "name_contains": {"type": "boolean"}, "control_type": {"type": "string"}, "action": {"type": "string", "enum": ["invoke", "toggle", "expand", "collapse", "select", "set_value", "move", "restore"]}, "value": {"type": "string"}, "x": {"type": "integer"}, "y": {"type": "integer"}, "width": {"type": "integer"}, "height": {"type": "integer"}}), serde_json::json!(["name", "action"]))},
+            {"name": "clipboard_read", "description": "Read the clipboard text (up to 100000 characters, truncated flag set when cut). Returns {text, truncated}; text is null when the clipboard holds no text. The content is never written to the action log (only the character count). Requires the owner to have enabled clipboard reading in the TouchCursorMCP window (Settings tab); disabled by default.",
+             "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},
+            {"name": "clipboard_write", "description": "Write text to the clipboard (up to 100000 characters) so it can be pasted with key ctrl+v - much faster and more reliable than type_text for long text. Pass \"secure\": true for secrets: the content is then excluded from clipboard history, cloud sync and monitoring, and the action log records only the character count. Requires the owner to have enabled clipboard writing in the TouchCursorMCP window (Settings tab); disabled by default.",
+             "inputSchema": s(serde_json::json!({"text": {"type": "string"}, "secure": {"type": "boolean"}}), serde_json::json!(["text"]))},
             {"name": "batch", "description": "Run several input tools in order as one call: {\"ops\": [{\"tool\": \"click\", \"args\": {...}}, ...]}. Only input tools are allowed (click, mouse_move, scroll, drag, mouse_down, mouse_up, key, type_text, activate_window). Each op goes through the normal dispatch (sharing gate, scope checks, action log). At most 64 ops per call. Stops at the first error; the result lists every op as ok / error / skipped.",
              "inputSchema": s(serde_json::json!({"ops": {"type": "array", "items": {"type": "object", "properties": {"tool": {"type": "string"}, "args": {"type": "object"}}, "required": ["tool"]}}}), serde_json::json!(["ops"]))}
         ]

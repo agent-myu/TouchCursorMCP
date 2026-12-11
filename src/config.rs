@@ -52,6 +52,13 @@ pub struct Config {
     /// 公開口ではこのトークンの提示 (X-Gate-Token ヘッダ) が
     /// 無い接続を、署名認証より手前で全部落とす
     pub gate_token_hash: String,
+    /// クリップボード読み取り (clipboard_read) を有効にするか
+    /// (既定オフ、F4)。クリップボードには秘密情報が入り得る
+    /// ため、UIA と同じくピッカーのチェックでオプトインする
+    pub clipboard_read_enabled: bool,
+    /// クリップボード書き込み (clipboard_write) を有効に
+    /// するか (既定オフ、F4)。読み取りとは別トグル
+    pub clipboard_write_enabled: bool,
 }
 
 pub fn exe_dir() -> std::path::PathBuf {
@@ -125,6 +132,14 @@ show_console=1
 public_enabled=0
 public_port=8378
 gate_token_hash=
+# clipboard_read_enabled / clipboard_write_enabled (default 0)
+# let operators read / write the clipboard (clipboard_read /
+# clipboard_write). The clipboard may hold secrets, so both
+# are opt-in from the sharing window's Settings tab, toggled
+# separately. Writing with secure=true additionally excludes
+# the content from clipboard history and cloud sync.
+clipboard_read_enabled=0
+clipboard_write_enabled=0
 ";
 
 pub fn load_config() -> Config {
@@ -151,6 +166,8 @@ pub fn load_config() -> Config {
         public_enabled: false,
         public_port: netprofile::DEFAULT_PUBLIC_PORT,
         gate_token_hash: String::new(),
+        clipboard_read_enabled: false,
+        clipboard_write_enabled: false,
     };
     // 前回範囲は複数行に分かれているので、生の値を集めてから
     // 最後に組み立てる (組み立て規則は lib の scope が担う)
@@ -197,6 +214,8 @@ pub fn load_config() -> Config {
             "public_enabled" => cfg.public_enabled = netprofile::parse_public_enabled(v),
             "public_port" => cfg.public_port = netprofile::parse_public_port(v),
             "gate_token_hash" => cfg.gate_token_hash = v.trim().to_string(),
+            "clipboard_read_enabled" => cfg.clipboard_read_enabled = uia::parse_uia_flag(v),
+            "clipboard_write_enabled" => cfg.clipboard_write_enabled = uia::parse_uia_flag(v),
             _ => {}
         }
     }
