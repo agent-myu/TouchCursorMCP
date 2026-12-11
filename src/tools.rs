@@ -151,11 +151,13 @@ pub fn pointer_origin(
     } else {
         wins.iter().find(|w| w.title.contains(title_arg.unwrap()))
     };
+    // 存在オラクルを潰す (M-1): 「見つからない」と「範囲外」
+    // を同じ文面にし、非共有窓のタイトルも出さない
     let Some(target) = target else {
-        return Err("window not found".into());
+        return Err(format!("scope={}: window not found or outside scope", scope));
     };
     if scope == "window" && Some(target.hwnd) != *shared.shared_hwnd.lock().unwrap() {
-        return Err("scope=window: only the shared window can be targeted".into());
+        return Err("scope=window: window not found or outside scope".into());
     }
     if scope == "region" || scope == "monitor" {
         let Some(region) = shared.fixed_scope_rect() else {
@@ -170,20 +172,17 @@ pub fn pointer_origin(
         };
         if check_rect.intersect(&region).is_none() {
             return Err(format!(
-                "scope={}: window is outside the shared {}: \"{}\"",
-                scope, scope, target.title
+                "scope={}: window not found or outside scope",
+                scope
             ));
         }
     }
     if target.minimized {
-        return Err(format!(
-            "window is minimized: \"{}\" - restore it before operating",
-            target.title
-        ));
+        return Err("window is minimized - restore it before operating".into());
     }
     match win32::window_rect(target.hwnd) {
         Some(r) => Ok(Some((r.left, r.top))),
-        None => Err(format!("window is gone: \"{}\"", target.title)),
+        None => Err("window is gone".into()),
     }
 }
 
@@ -278,11 +277,13 @@ pub fn prepare_key_target(
     } else {
         wins.iter().find(|w| w.title.contains(title_arg.unwrap()))
     };
+    // 存在オラクルを潰す (M-1): 「見つからない」と「範囲外」
+    // を同じ文面にし、非共有窓のタイトルも出さない
     let Some(target) = target else {
-        return Err("window not found".into());
+        return Err(format!("scope={}: window not found or outside scope", scope));
     };
     if scope == "window" && Some(target.hwnd) != *shared.shared_hwnd.lock().unwrap() {
-        return Err("scope=window: only the shared window can be targeted".into());
+        return Err("scope=window: window not found or outside scope".into());
     }
     if scope == "region" || scope == "monitor" {
         let Some(region) = shared.fixed_scope_rect() else {
@@ -494,17 +495,18 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
             } else {
                 None
             };
+            // 存在オラクルを潰す (M-1): 「見つからない」と
+            // 「範囲外」を同じ文面にし、タイトルも出さない。
+            // 最小化チェックは scope チェックの後に置く
+            // (範囲外の最小化窓の存在・状態を漏らさない)
             let Some(target) = target else {
-                return err_logged(name, "window not found".into());
-            };
-            if scope == "window" && Some(target.hwnd) != *shared.shared_hwnd.lock().unwrap() {
-                return err_logged(name, "scope=window: only the shared window can be captured".into());
-            }
-            if win32::is_iconic(target.hwnd) {
                 return err_logged(
                     name,
-                    format!("window is minimized: \"{}\" - restore it before capturing", target.title),
+                    format!("scope={}: window not found or outside scope", scope),
                 );
+            };
+            if scope == "window" && Some(target.hwnd) != *shared.shared_hwnd.lock().unwrap() {
+                return err_logged(name, "scope=window: window not found or outside scope".into());
             }
             // 矩形/モニタモードでは、窓と共有矩形の交差部分だけを撮る
             // (矩形の外は決して出さない)。まったく交差しなければ拒否
@@ -521,16 +523,21 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
                     None => {
                         return err_logged(
                             name,
-                            format!(
-                                "scope={}: window is outside the shared {}: \"{}\"",
-                                scope, scope, target.title
-                            ),
+                            format!("scope={}: window not found or outside scope", scope),
                         )
                     }
                 }
             } else {
                 target.rect
             };
+            // scope を通った後に最小化を弾く (真っ黒な画像では
+            // なく明確なエラー。順序は存在オラクル対策で上記)
+            if win32::is_iconic(target.hwnd) {
+                return err_logged(
+                    name,
+                    "window is minimized - restore it before capturing".into(),
+                );
+            }
             // 部分キャプチャ {x, y, w, h}: 原点は対象ウィンドウの左上。
             // まず窓基準で解決し、次にキャプチャ可能矩形 (scope との
             // 交差) で切り取る。交差しなければエラー
@@ -726,12 +733,16 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
                 None
             };
             let Some(target) = target else {
-                return err_logged(name, "window not found".into());
+                return err_logged(
+                    name,
+                    format!("scope={}: window not found or outside scope", scope),
+                );
             };
             // scope 規則は screenshot_window と同じ: 窓モードは共有窓
-            // のみ、矩形/モニタモードは共有矩形と交差する窓のみ
+            // のみ、矩形/モニタモードは共有矩形と交差する窓のみ。
+            // 存在オラクルを潰すため文面は統一する (M-1)
             if scope == "window" && Some(target.hwnd) != *shared.shared_hwnd.lock().unwrap() {
-                return err_logged(name, "scope=window: only the shared window can be activated".into());
+                return err_logged(name, "scope=window: window not found or outside scope".into());
             }
             if scope == "region" || scope == "monitor" {
                 let Some(region) = shared.fixed_scope_rect() else {
@@ -747,10 +758,7 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
                 if check_rect.intersect(&region).is_none() {
                     return err_logged(
                         name,
-                        format!(
-                            "scope={}: window is outside the shared {}: \"{}\"",
-                            scope, scope, target.title
-                        ),
+                        format!("scope={}: window not found or outside scope", scope),
                     );
                 }
             }
@@ -758,7 +766,7 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
                 log_line(&format!("activate_window: \"{}\"", target.title));
                 tool_text("activated".into())
             } else {
-                err_logged(name, format!("window is gone: \"{}\"", target.title))
+                err_logged(name, "window is gone".into())
             }
         }
         "type_text" => {
@@ -1208,7 +1216,7 @@ pub fn tools_list() -> serde_json::Value {
              "inputSchema": s(serde_json::json!({"keys": {"type": "string"}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["keys"]))},
             {"name": "ime_status", "description": "Read the foreground window's IME state: open/closed and the conversion mode (hiragana / katakana / alphanumeric), decoded from the raw IME_CMODE flags. Read-only; never changes the IME state. Returns mode \"unavailable\" with a note when the state cannot be read (e.g. the foreground window has no IME window).",
              "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},
-            {"name": "ui_list", "description": "List the windows UI Automation can see within the sharing scope (hwnd, title, process id, bounding rect, whether UIA answered, rough element count). Read-only. In region scope only windows overlapping the shared region are listed - except minimized windows, which are always listed in region / monitor scope too (their rectangle is the off-screen dummy; a window's existence is not gated, though reading or operating it while minimized still is). Requires the owner to have enabled UI Automation in the bridge window.",
+            {"name": "ui_list", "description": "List the windows UI Automation can see within the sharing scope (hwnd, title, process id, bounding rect, whether UIA answered, rough element count). Read-only. In region / monitor scope only windows overlapping the shared scope are listed; minimized windows are listed there only when the owner has enabled bringing minimized windows to the front (their rectangle is the off-screen dummy). Requires the owner to have enabled UI Automation in the bridge window.",
              "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},
             {"name": "ui_detail", "description": "Read the UI Automation element tree of one window (hwnd or title_contains; in window scope the shared window is the default and the only target). Returns compact rows (name, control type, absolute bounding rect, is_enabled, is_offscreen, depth), optionally filtered by name_contains / control_type, capped by max_depth / max_items and a time budget; \"truncated\": true means the walk was cut. In region scope the target window must overlap the shared region, and only elements whose bounding-rect center lies inside the region are returned. Read-only: elements are a map - act on the returned rects with the normal input tools. Requires UI Automation enabled by the owner.",
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name_contains": {"type": "string"}, "control_type": {"type": "string"}, "max_depth": {"type": "integer"}, "max_items": {"type": "integer"}}), serde_json::json!([]))},

@@ -133,10 +133,11 @@ fn uia_target_window_inner(
             return Err("scope=window: the shared window is gone".into());
         };
         if args.get("hwnd").is_some() || args.get("title_contains").is_some() {
+            // 存在オラクルを潰す (M-1): 「見つからない」と
+            // 「共有窓でない」を同じ文面にする
             return match find(&wins) {
                 Some(w) if w.hwnd == shared_hwnd => Ok(w),
-                Some(_) => Err("scope=window: only the shared window can be inspected".into()),
-                None => Err("window not found".into()),
+                _ => Err("scope=window: window not found or outside scope".into()),
             };
         }
         return match wins.iter().find(|w| w.hwnd == shared_hwnd) {
@@ -145,7 +146,10 @@ fn uia_target_window_inner(
         };
     }
     let Some(target) = find(&wins) else {
-        return Err("window not found: specify hwnd or title_contains (see ui_list)".into());
+        return Err(format!(
+            "scope={}: window not found or outside scope (specify hwnd or title_contains, see ui_list)",
+            scope
+        ));
     };
     if scope == "monitor" {
         let Some(mon) = shared.fixed_scope_rect() else {
@@ -156,23 +160,16 @@ fn uia_target_window_inner(
             // 前面移動の設定が入っているときだけ通す (所属
             // は見ない。復元先は復元後に通常規則で判定
             // される)
-            if !for_restore {
-                return Err(format!(
-                    "scope=monitor: window is minimized: \"{}\"",
-                    target.title
-                ));
-            }
+            // 最小化窓の可視性は ui_list と揃える (M-1):
+            // 前面移動が無効な間は存在自体を出さない
             if !include_minimized(shared) {
-                return Err(format!(
-                    "scope=monitor: window is minimized and bringing minimized windows to the front is not enabled: \"{}\"",
-                    target.title
-                ));
+                return Err("scope=monitor: window not found or outside scope".into());
+            }
+            if !for_restore {
+                return Err("scope=monitor: window is minimized".into());
             }
         } else if !uia::window_on_monitor(ui_rect(target.rect), ui_rect(mon)) {
-            return Err(format!(
-                "scope=monitor: window is not on the shared monitor: \"{}\"",
-                target.title
-            ));
+            return Err("scope=monitor: window not found or outside scope".into());
         }
     }
     if scope == "region" {
@@ -182,26 +179,17 @@ fn uia_target_window_inner(
         if target.minimized {
             // monitor と同じ規則 (restore の解決 + 前面移動
             // の設定が入っているときだけ通す)
-            if !for_restore {
-                return Err(format!(
-                    "scope=region: window is minimized: \"{}\"",
-                    target.title
-                ));
-            }
             if !include_minimized(shared) {
-                return Err(format!(
-                    "scope=region: window is minimized and bringing minimized windows to the front is not enabled: \"{}\"",
-                    target.title
-                ));
+                return Err("scope=region: window not found or outside scope".into());
+            }
+            if !for_restore {
+                return Err("scope=region: window is minimized".into());
             }
         } else if target.rect.intersect(&region).is_none() {
             // 窓の採否は範囲との交差で見る (中心ルールは
             // 要素単位の絞り込み用。範囲をすっぽり含む大きな
             // 窓でも、その中の要素は対象になり得るため)
-            return Err(format!(
-                "scope=region: window does not overlap the shared region: \"{}\"",
-                target.title
-            ));
+            return Err("scope=region: window not found or outside scope".into());
         }
     }
     Ok(target)
@@ -219,22 +207,28 @@ pub fn uia_acquire_list(shared: &Shared, scope: &str) -> Result<Vec<uia::ListRow
         let hwnd = *shared.shared_hwnd.lock().unwrap();
         wins.retain(|w| Some(w.hwnd) == hwnd);
     } else if scope == "region" {
-        // 範囲と交差する窓だけ。最小化中の窓は矩形を問わず
-        // 常時入れる (存在の表示はチェックの対象外。前面へ
-        // の復元を許可するかどうかだけがチェックの役割)
+        // 範囲と交差する窓だけ。最小化中の窓は、前面移動が
+        // 有効なときだけ入れる (M-1: 無効な間は存在自体を
+        // 出さない。最小化窓の矩形は画面外ダミーで所属を
+        // 判定できないため、有効時は所属を問わず入れる)
+        let minimized_ok = include_minimized(shared);
         match shared.fixed_scope_rect() {
             Some(region) => {
-                wins.retain(|w| w.minimized || w.rect.intersect(&region).is_some());
+                wins.retain(|w| {
+                    (w.minimized && minimized_ok) || w.rect.intersect(&region).is_some()
+                });
             }
             None => wins.clear(),
         }
     } else if scope == "monitor" {
+        let minimized_ok = include_minimized(shared);
         match shared.fixed_scope_rect() {
             Some(mon) => {
                 let mon = ui_rect(mon);
-                // 最小化中の窓は所属を問わず常時入れる
-                // (region と同じ規則)
-                wins.retain(|w| w.minimized || uia::window_on_monitor(ui_rect(w.rect), mon));
+                wins.retain(|w| {
+                    (w.minimized && minimized_ok)
+                        || uia::window_on_monitor(ui_rect(w.rect), mon)
+                });
             }
             None => wins.clear(),
         }
