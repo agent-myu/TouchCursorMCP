@@ -1813,6 +1813,7 @@ unsafe fn set_clipboard_text(hwnd: Hwnd, text: &str) -> bool {
         for name in [
             "ExcludeClipboardContentFromMonitorProcessing",
             "CanIncludeInClipboardHistory",
+            "CanUploadClipboardDataToCloud",
         ] {
             let format = RegisterClipboardFormatW(wide(name).as_ptr());
             if format == 0 {

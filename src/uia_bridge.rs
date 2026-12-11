@@ -146,8 +146,10 @@ fn uia_target_window_inner(
         };
     }
     let Some(target) = find(&wins) else {
+        // 範囲外と文面を完全に揃える (M-1 存在オラクル対策。
+        // ヒントの有無でも判別できないようにする)
         return Err(format!(
-            "scope={}: window not found or outside scope (specify hwnd or title_contains, see ui_list)",
+            "scope={}: window not found or outside scope",
             scope
         ));
     };

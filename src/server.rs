@@ -344,14 +344,68 @@ pub fn handle_conn(
             .map(|(_, v)| v.clone())
             .unwrap_or_default()
     };
+    // 署名のある経路では、JSON パースより先に署名検証と
+    // リプレイ判定を済ませる (M-4 追補: ダミーの X-Signature
+    // で 1MB 上限だけ素通りして未認証 JSON 展開を走らせる
+    // 経路を閉じる。検証は生の本文だけでできる)。
+    // 署名の無い経路は本文が 4KB 上限なので、先にパースして
+    // ペアリングだけを受け、それ以外は 401 で落とす
+    if has_signature {
+        let keys = shared.keys.lock().unwrap().clone();
+        if keys.is_empty() {
+            respond(&mut stream, "503 Service Unavailable", b"no authorized keys configured", "text/plain");
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let ts: i64 = header("x-timestamp").parse().unwrap_or(0);
+        let verified = auth::verify(
+            &keys,
+            &header("x-key-id"),
+            &header("x-signature"),
+            ts,
+            &method,
+            &path,
+            &body,
+            now,
+        );
+        if !verified {
+            // 認証失敗は監査ログに残す (未知の鍵か、署名/時刻の不一致か)
+            let presented: Option<[u8; 32]> = STANDARD
+                .decode(header("x-key-id").trim())
+                .ok()
+                .and_then(|raw| raw.try_into().ok());
+            let known = presented
+                .map(|b| keys.iter().any(|k| k.to_bytes() == b))
+                .unwrap_or(false);
+            let why = if known {
+                "signature mismatch or stale timestamp"
+            } else {
+                "unknown key"
+            };
+            let kid_prefix = touchcursor_mcp::netprofile::sanitize_for_log(&header("x-key-id"), 8);
+            log_auth_failure(&format!("{} (key-id {}...)", why, kid_prefix));
+            respond(&mut stream, "401 Unauthorized", b"unauthorized", "text/plain");
+            return;
+        }
+        // 署名リプレイ対策: 検証に通っても、同一署名の再送は拒否する
+        if !check_and_record_signature(&shared, &header("x-key-id"), &header("x-signature")) {
+            log_auth_failure(&format!("replayed signature rejected (from {})", peer));
+            respond(&mut stream, "401 Unauthorized", b"replayed signature", "text/plain");
+            return;
+        }
+    }
     let Ok(req) = serde_json::from_slice::<serde_json::Value>(&body) else {
         respond(&mut stream, "400 Bad Request", b"bad json", "text/plain");
         return;
     };
     // ペアリングだけは認証なしで受ける (鍵登録そのものが目的なので)。
-    // それ以外のメソッドは従来どおり署名必須。ただしペアリングを
-    // 受け付けるかどうかは口ごとの方針: 公開口からは受け付けない
-    // (鍵の登録は tailnet 側の口からだけ)
+    // それ以外のメソッドは署名必須 (上の検証を通ったものだけが
+    // ここへ来る)。ただしペアリングを受け付けるかどうかは口
+    // ごとの方針: 公開口からは受け付けない (鍵の登録は tailnet
+    // 側の口からだけ)
     let rpc_method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
     if rpc_method == "pair_request" || rpc_method == "pair_status" {
         if !profile.allow_pairing {
@@ -373,50 +427,15 @@ pub fn handle_conn(
         respond(&mut stream, "200 OK", &bytes, "application/json");
         return;
     }
-    // 認証
-    let keys = shared.keys.lock().unwrap().clone();
-    if keys.is_empty() {
-        respond(&mut stream, "503 Service Unavailable", b"no authorized keys configured", "text/plain");
-        return;
-    }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let ts: i64 = header("x-timestamp").parse().unwrap_or(0);
-    let verified = auth::verify(
-        &keys,
-        &header("x-key-id"),
-        &header("x-signature"),
-        ts,
-        &method,
-        &path,
-        &body,
-        now,
-    );
-    if !verified {
-        // 認証失敗は監査ログに残す (未知の鍵か、署名/時刻の不一致か)
-        let presented: Option<[u8; 32]> = STANDARD
-            .decode(header("x-key-id").trim())
-            .ok()
-            .and_then(|raw| raw.try_into().ok());
-        let known = presented
-            .map(|b| keys.iter().any(|k| k.to_bytes() == b))
-            .unwrap_or(false);
-        let why = if known {
-            "signature mismatch or stale timestamp"
+    if !has_signature {
+        // 署名なしでペアリング以外は受けない。鍵が未登録の間は
+        // 従来どおり 503 で「まず鍵を登録せよ」と分かる形にする
+        if shared.keys.lock().unwrap().is_empty() {
+            respond(&mut stream, "503 Service Unavailable", b"no authorized keys configured", "text/plain");
         } else {
-            "unknown key"
-        };
-        let kid_prefix = touchcursor_mcp::netprofile::sanitize_for_log(&header("x-key-id"), 8);
-        log_auth_failure(&format!("{} (key-id {}...)", why, kid_prefix));
-        respond(&mut stream, "401 Unauthorized", b"unauthorized", "text/plain");
-        return;
-    }
-    // 署名リプレイ対策: 検証に通っても、同一署名の再送は拒否する
-    if !check_and_record_signature(&shared, &header("x-key-id"), &header("x-signature")) {
-        log_auth_failure(&format!("replayed signature rejected (from {})", peer));
-        respond(&mut stream, "401 Unauthorized", b"replayed signature", "text/plain");
+            log_auth_failure(&format!("unsigned request rejected (from {})", peer));
+            respond(&mut stream, "401 Unauthorized", b"unauthorized", "text/plain");
+        }
         return;
     }
     match handle_rpc(&shared, &req) {

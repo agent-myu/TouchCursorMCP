@@ -70,7 +70,7 @@ fn parse_url(url: &str) -> (String, u16, String) {
 fn http_raw(url: &str, method: &str, headers: &[(&str, String)], body: &[u8]) -> Result<(u16, Vec<u8>), String> {
     // https は未対応。黙って http として解釈せず明示エラーにする
     // (公開口へは mcp_call.py を使う)
-    if url.starts_with("https://") {
+    if url.to_ascii_lowercase().starts_with("https://") {
         return Err("https:// URLs are not supported by mcp-call (plain HTTP only); use mcp_call.py for the public port".into());
     }
     let (host, port, path) = parse_url(url);

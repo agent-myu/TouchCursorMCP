@@ -295,9 +295,10 @@ pub fn prepare_key_target(
             target.rect
         };
         if check_rect.intersect(&region).is_none() {
+            // 未発見と文面を揃える (M-1 存在オラクル対策)
             return Err(format!(
-                "scope={}: window is outside the shared {}",
-                scope, scope
+                "scope={}: window not found or outside scope",
+                scope
             ));
         }
     }
