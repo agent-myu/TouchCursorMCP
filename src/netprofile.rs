@@ -297,6 +297,18 @@ mod tests {
     }
 
     #[test]
+    fn gate_refusal_log_clock_rollback_stays_suppressed() {
+        let mut log = GateRefusalLog::new();
+        assert_eq!(log.on_refusal(1000), GateLogEvent::First);
+        // 時刻が巻き戻っても (NTP 補正など) 窓内として抑え、
+        // ログが噴き出さない。窓の起点も動かない
+        assert_eq!(log.on_refusal(500), GateLogEvent::Suppressed);
+        assert_eq!(log.on_refusal(0), GateLogEvent::Suppressed);
+        // 起点 + 窓幅を過ぎれば通常どおりサマリで切り替わる
+        assert_eq!(log.on_refusal(1060), GateLogEvent::Summary(2));
+    }
+
+    #[test]
     fn deadline_remaining_counts_down_to_none() {
         use std::time::{Duration, Instant};
         let start = Instant::now();
@@ -329,5 +341,11 @@ mod tests {
         // 別のトークンのハッシュとは合わない
         let other = generate_gate_token().expect("random source");
         assert!(!gate_token_matches(&token, &hash_gate_token(&other)));
+        // 保存ハッシュの長さが不正 (切り詰め・伸長・非 hex)
+        // なら、内容によらず合わない (フェイルクローズ)
+        assert!(!gate_token_matches(&token, &hash[..63]));
+        assert!(!gate_token_matches(&token, &format!("{}0", hash)));
+        assert!(!gate_token_matches(&token, &"z".repeat(64)));
+        assert!(!gate_token_matches(&token, "not-a-hash"));
     }
 }
