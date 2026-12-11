@@ -1067,7 +1067,8 @@ pub fn list_windows() -> Vec<WindowInfo> {
     unsafe {
         WINDOWS = Vec::new();
         let _ = EnumWindows(Some(enum_cb), LPARAM(0));
-        WINDOWS.clone()
+        // static mut への参照を作らない (static_mut_refs 警告対策)
+        (*std::ptr::addr_of!(WINDOWS)).clone()
     }
 }
 

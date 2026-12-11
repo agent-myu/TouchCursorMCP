@@ -593,7 +593,7 @@ pub fn run(shared: Arc<Shared>) {
         let class_name = wide("TouchCursorMCPicker");
         let cls = WndClassW {
             style: 0,
-            wnd_proc: wnd_proc as usize,
+            wnd_proc: wnd_proc as *const () as usize,
             cls_extra: 0,
             wnd_extra: 0,
             instance: GetModuleHandleW(std::ptr::null()),
@@ -607,7 +607,7 @@ pub fn run(shared: Arc<Shared>) {
         let dlg_class_name = wide("TouchCursorMCPairDlg");
         let dlg_cls = WndClassW {
             style: 0,
-            wnd_proc: pair_dialog_proc as usize,
+            wnd_proc: pair_dialog_proc as *const () as usize,
             cls_extra: 0,
             wnd_extra: 0,
             instance: GetModuleHandleW(std::ptr::null()),
