@@ -199,6 +199,22 @@ impl Shared {
     pub fn any_pressed(&self) -> bool {
         !self.pressed_buttons.lock().unwrap().is_empty()
     }
+
+    /// 押下中のまま残っている全ボタンを現在カーソル位置で
+    /// 解放して記録をクリアする (M-3)。共有停止時に呼ぶ。
+    /// 解放したボタン名を返す (ログ用)
+    pub fn release_pressed_buttons(&self) -> Vec<String> {
+        let buttons: Vec<String> = self
+            .pressed_buttons
+            .lock()
+            .unwrap()
+            .drain()
+            .collect();
+        for b in &buttons {
+            let _ = win32::mouse_up_in_place(b);
+        }
+        buttons
+    }
 }
 
 // ---------- アクションログ (コンソール + 「ログ」タブ) ----------

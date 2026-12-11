@@ -383,11 +383,25 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
                 None => (x, y),
             };
             // 離せたときだけ押下記録を消す。失敗したら記録を残し、
-            // 次の mouse_up でもこの例外経路で再試行できるように
-            return match win32::mouse_up(x, y, button) {
+            // 次の mouse_up でもこの例外経路で再試行できるように。
+            // 共有中かつ範囲内のときだけ指定座標へ動かして離し、
+            // 共有停止後・範囲外では現在位置で離すだけにする
+            // (M-3: 例外経路を範囲外へのカーソル移動に使わせない)
+            let in_scope = shared.sharing.load(std::sync::atomic::Ordering::SeqCst)
+                && check_point_scope(shared, x, y).is_ok();
+            let result = if in_scope {
+                win32::mouse_up(x, y, button)
+            } else {
+                win32::mouse_up_in_place(button)
+            };
+            return match result {
                 Ok(()) => {
                     shared.take_pressed(button);
-                    log_line(&format!("mouse_up: ({}, {}) {}", x, y, button));
+                    if in_scope {
+                        log_line(&format!("mouse_up: ({}, {}) {}", x, y, button));
+                    } else {
+                        log_line(&format!("mouse_up: (in place) {}", button));
+                    }
                     tool_text("released".into())
                 }
                 Err(e) => err_logged(name, e),
@@ -1213,7 +1227,7 @@ pub fn tools_list() -> serde_json::Value {
              "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["x", "y"]))},
             {"name": "mouse_down", "description": "Press and hold a mouse button at screen coordinates (release with mouse_up). Optional hwnd or title_contains targets a window: x/y are then relative to that window's top-left, resolved at execution time.",
              "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["x", "y"]))},
-            {"name": "mouse_up", "description": "Release a mouse button held down by mouse_down, at screen coordinates. A button held by mouse_down can always be released, even outside the sharing scope or after sharing stops. Optional hwnd or title_contains targets a window: x/y are then relative to that window's top-left, resolved at execution time; if that window can no longer be found, the coordinates are used as absolute screen coordinates so the release is never blocked.",
+            {"name": "mouse_up", "description": "Release a mouse button held down by mouse_down, at screen coordinates. A button held by mouse_down can always be released, even outside the sharing scope or after sharing stops; in that case it is released at the current cursor position without moving the cursor (the coordinates are only honored while sharing and inside the scope). Stopping sharing also releases any held buttons automatically. Optional hwnd or title_contains targets a window: x/y are then relative to that window's top-left, resolved at execution time; if that window can no longer be found, the coordinates are used as absolute screen coordinates so the release is never blocked.",
              "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["x", "y"]))},
             {"name": "drag", "description": "Drag from one point to another (press, move in steps, release). For moving windows, selecting text, drag & drop. Optional hwnd or title_contains targets a window: both endpoints are then relative to that window's top-left, resolved at execution time.",
              "inputSchema": s(serde_json::json!({"from_x": {"type": "integer"}, "from_y": {"type": "integer"}, "to_x": {"type": "integer"}, "to_y": {"type": "integer"}, "button": {"type": "string", "enum": ["left", "right", "middle"]}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["from_x", "from_y", "to_x", "to_y"]))},

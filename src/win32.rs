@@ -341,6 +341,27 @@ pub fn mouse_up(x: i32, y: i32, button: &str) -> Result<(), String> {
     send(&[mouse(MOUSEEVENTF_MOVE, x, y, 0), mouse(up, x, y, 0)])
 }
 
+/// カーソルを動かさず、現在位置でボタンを離す (M-3)。
+/// MOUSEEVENTF_MOVE も絶対座標フラグも付けないので、離す
+/// 操作が範囲外へのカーソル移動を伴わない。共有停止時の
+/// 自動解放と、範囲外 mouse_up の例外経路で使う
+pub fn mouse_up_in_place(button: &str) -> Result<(), String> {
+    let (_, up) = button_flags(button);
+    send(&[INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: 0,
+                dwFlags: up,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }])
+}
+
 /// ドラッグ: 始点で押して、途中を刻みながら終点まで動かして離す。
 /// 窓の移動・テキスト選択・ドラッグ&ドロップに使う。
 /// 途中で失敗しても、押したボタンは必ず離す試みをしてから

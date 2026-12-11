@@ -754,6 +754,15 @@ unsafe fn tray_remove(hwnd: Hwnd) {
 unsafe fn stop_sharing(hwnd: Hwnd) {
     let s = shared();
     s.sharing.store(false, std::sync::atomic::Ordering::SeqCst);
+    // 押したまま残っているボタンは現在位置で解放する (M-3)。
+    // 共有を止めたのにボタンだけ押され続ける状態を残さない
+    let released = s.release_pressed_buttons();
+    if !released.is_empty() {
+        log_line(&format!(
+            "released held mouse button(s) on sharing stop: {}",
+            released.join(", ")
+        ));
+    }
     set_sharing_ui(hwnd, false);
     set_status(hwnd, "停止しました");
     log_line("sharing stopped");
@@ -2877,6 +2886,8 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
         }
         WM_DESTROY => {
             shared().sharing.store(false, std::sync::atomic::Ordering::SeqCst);
+            // 終了時も押下中のボタンを残さない (M-3)
+            let _ = shared().release_pressed_buttons();
             // ログキューの通知先とログ欄の登録を外す (消えた
             // 窓への誤ポスト防止。以後の log_line はコンソール
             // と履歴だけに出る)
