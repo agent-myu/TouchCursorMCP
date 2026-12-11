@@ -252,8 +252,11 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
         }
         0x0008 => {
             // WM_KILLFOCUS: キー入力待ち中に他へフォーカスが
-            // 移ったら自動キャンセル (待ち状態で残らないように)
-            if *KILL_CAPTURING.lock().unwrap() {
+            // 移ったら自動キャンセル (待ち状態で残らないように)。
+            // ただし変更ボタン自身への移動は除く (再クリック
+            // キャンセルが WM_COMMAND 側で効くように)
+            let capturing = *KILL_CAPTURING.lock().unwrap();
+            if capturing && (w as Hwnd) != GetDlgItem(hwnd, ID_KILL_CHANGE) {
                 end_kill_capture(hwnd, None);
             }
             DefWindowProcW(hwnd, msg, w, l)
