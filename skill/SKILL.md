@@ -118,6 +118,14 @@ window to the front, restoring it first if minimized; scope rules
 match screenshot_window),
 `type_text {"text":"..."}` (add `"secure": true` for secrets — see
 the note in the Working loop section), `key {"keys":"ctrl+l"}`,
+`wait_for {"title_contains": "...", "state": "present|gone",
+"timeout_ms": 5000}` (waits server-side for a window to appear or
+disappear within the sharing scope — prefer this over sleep +
+repeated screenshots; timeout capped at 15000 ms),
+`clipboard_read` / `clipboard_write {"text": "..."}` (only when the
+owner has enabled them in the Settings tab; write + `key ctrl+v`
+is the fast path for long text — see the type_text lag note;
+add `"secure": true` for secrets),
 `ime_status` (read the foreground window's IME state — open/closed
 and the conversion mode; read-only, never changes the state — see
 the IME notes below),
