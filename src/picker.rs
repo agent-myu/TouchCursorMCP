@@ -14,8 +14,8 @@ use touchcursor_mcp::update;
 use crate::config::{persist_bool_flag, persist_frame_settings, persist_gate_token_hash, persist_keys, persist_public_settings, persist_scope_settings};
 use crate::pairing::begin_pairing_cooldown;
 use crate::state::{
-    drain_log_queue, log_line, register_log_edit, register_log_wake, trim_log_edit, PairStatus,
-    Shared, UiaSnapshot, LOG_EDIT_HWND, WM_APP_LOG,
+    drain_log_queue, log_line, register_log_edit, register_log_wake, trim_log_edit,
+    unregister_log_targets, PairStatus, Shared, UiaSnapshot, LOG_EDIT_HWND, WM_APP_LOG,
 };
 use crate::trayicon;
 use crate::updater;
@@ -2877,6 +2877,10 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
         }
         WM_DESTROY => {
             shared().sharing.store(false, std::sync::atomic::Ordering::SeqCst);
+            // ログキューの通知先とログ欄の登録を外す (消えた
+            // 窓への誤ポスト防止。以後の log_line はコンソール
+            // と履歴だけに出る)
+            unregister_log_targets();
             // 確認待ちの更新ワーカーがいたら、保留分を取り出して
             // 落とす (送信側が消え、ワーカーはキャンセル扱いで
             // 目覚める。窓が無くなるのでダイアログは出せない)

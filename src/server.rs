@@ -114,8 +114,12 @@ static GATE_REFUSAL_LOG: std::sync::Mutex<touchcursor_mcp::netprofile::GateRefus
 
 /// 同時接続上限の拒否ログのレート制限の状態 (H-4)。上限に
 /// 張り付いた状態で接続が来続けると、拒否のたびにログが
-/// 流れてしまうため、ゲート拒否と同じ窓方式でまとめる
-static CONN_REFUSAL_LOG: std::sync::Mutex<touchcursor_mcp::netprofile::GateRefusalLog> =
+/// 流れてしまうため、ゲート拒否と同じ窓方式でまとめる。
+/// 口ごとに分ける (公開口へのフラッドで標準口の拒否ログが
+/// 抑制・合算されないように)
+static CONN_REFUSAL_LOG_MAIN: std::sync::Mutex<touchcursor_mcp::netprofile::GateRefusalLog> =
+    std::sync::Mutex::new(touchcursor_mcp::netprofile::GateRefusalLog::new());
+static CONN_REFUSAL_LOG_PUBLIC: std::sync::Mutex<touchcursor_mcp::netprofile::GateRefusalLog> =
     std::sync::Mutex::new(touchcursor_mcp::netprofile::GateRefusalLog::new());
 
 pub fn handle_conn(
@@ -176,7 +180,7 @@ pub fn handle_conn(
                 {
                     return;
                 }
-                if !arm_deadline(&stream) {
+                if !arm_deadline(reader.get_ref()) {
                     return;
                 }
                 let mut chunk = [0u8; 4096];
@@ -278,13 +282,13 @@ pub fn handle_conn(
     body.truncate(content_length);
     // 本文もチャンク読みで、締切の残り時間を毎回設定し直す
     // (read_exact 一発では途中で締切を再設定できない)
+    let mut chunk = [0u8; 16 * 1024];
     while body.len() < content_length {
-        if !arm_deadline(&stream) {
+        if !arm_deadline(reader.get_ref()) {
             return;
         }
-        let want = (content_length - body.len()).min(16 * 1024);
-        let mut chunk = vec![0u8; want];
-        match reader.read(&mut chunk) {
+        let want = (content_length - body.len()).min(chunk.len());
+        match reader.read(&mut chunk[..want]) {
             Ok(0) => return,
             Ok(n) => body.extend_from_slice(&chunk[..n]),
             Err(_) => return,
@@ -487,16 +491,25 @@ fn serve(shared: Arc<Shared>, profile: ListenerProfile, is_main: bool) {
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_secs())
                         .unwrap_or(0);
-                    let event = CONN_REFUSAL_LOG.lock().unwrap().on_refusal(now_secs);
+                    let refusal_log = if is_main {
+                        &CONN_REFUSAL_LOG_MAIN
+                    } else {
+                        &CONN_REFUSAL_LOG_PUBLIC
+                    };
+                    let event = refusal_log.lock().unwrap().on_refusal(now_secs);
                     match event {
                         GateLogEvent::First => log_line(&format!(
                             "connection refused: too many concurrent connections on {} port (limit {})",
                             profile.name, limit
                         )),
+                        // Summary(n) の n は前の窓で抑えた件数。
+                        // ゲート拒否ログと揃えて、窓内の総数
+                        // (抑えた分＋最初の 1 件) で出す
                         GateLogEvent::Summary(n) => log_line(&format!(
-                            "connection refused: {} more connections refused in the last {}s (too many concurrent connections, limit {})",
-                            n,
+                            "connection refused: {} refusals in the last {}s on {} port (too many concurrent connections, limit {})",
+                            n + 1,
                             touchcursor_mcp::netprofile::GATE_LOG_WINDOW_SECS,
+                            profile.name,
                             limit
                         )),
                         GateLogEvent::Suppressed => {}

@@ -232,9 +232,26 @@ pub const WM_APP_LOG: u32 = 0x8000 + 23;
 /// 通知先のピッカー主窓 HWND。picker が窓作成時に登録する
 static LOG_WAKE_HWND: Mutex<isize> = Mutex::new(0);
 
-/// picker が主窓を作ったときに通知先として登録する
+/// picker が主窓を作ったときに通知先として登録する。
+/// 登録時点でキューに未反映行があれば、その場で 1 回通知
+/// しておく (窓生成前の行が次の log_line まで表示されない
+/// ままになるのを防ぐ)
 pub fn register_log_wake(hwnd: isize) {
     *LOG_WAKE_HWND.lock().unwrap() = hwnd;
+    if hwnd != 0
+        && !LOG_QUEUE.lock().unwrap().is_empty()
+        && !LOG_WAKE_POSTED.swap(true, std::sync::atomic::Ordering::SeqCst)
+        && !win32::post_message(hwnd, WM_APP_LOG, 0, 0)
+    {
+        LOG_WAKE_POSTED.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// picker 主窓の破棄時に通知先とログ欄の登録を外す
+/// (消えた窓への誤ポスト・誤書き込みを防ぐ)
+pub fn unregister_log_targets() {
+    *LOG_WAKE_HWND.lock().unwrap() = 0;
+    *LOG_EDIT_HWND.lock().unwrap() = 0;
 }
 
 /// 通知が既に投げられているか。行ごとに PostMessage すると

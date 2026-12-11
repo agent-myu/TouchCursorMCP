@@ -100,25 +100,43 @@ pub fn fetch_latest_tag() -> Result<String, String> {
 pub fn download_and_replace(tag: &str) -> Result<Vec<String>, String> {
     // 一時フォルダは固有名にする (H-2): 固定名だと、別
     // プロセスが先回りして中身を仕込む・競合する余地がある。
-    // pid と時刻ナノ秒で十分一意になる
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!(
-        "TouchCursorMCP-update-{}-{}",
-        std::process::id(),
-        nanos
-    ));
+    // OS 乱数のサフィックスで名前を予測不能にし、create_dir
+    // (既存ならエラー) で「自分が作った空フォルダ」である
+    // ことを保証する。衝突したら名前を変えて数回だけ粘る
+    let mut dir = None;
+    for _ in 0..8 {
+        let mut bytes = [0u8; 8];
+        if getrandom::fill(&mut bytes).is_err() {
+            break;
+        }
+        let suffix: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
+        let candidate = std::env::temp_dir().join(format!(
+            "TouchCursorMCP-update-{}-{}",
+            std::process::id(),
+            suffix
+        ));
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => {
+                dir = Some(candidate);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(format!("一時フォルダを作成できませんでした: {}", e));
+            }
+        }
+    }
+    let Some(dir) = dir else {
+        return Err("一時フォルダを作成できませんでした".to_string());
+    };
     let result = download_and_replace_in(tag, &dir);
     let _ = std::fs::remove_dir_all(&dir);
     result
 }
 
 fn download_and_replace_in(tag: &str, dir: &std::path::Path) -> Result<Vec<String>, String> {
+    // dir は呼び出し側が作ったばかりの空フォルダ (上記参照)
     let dir = dir.to_path_buf();
-    let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::create_dir_all(&dir);
     let zip = dir.join("TouchCursorMCP.zip");
     let url = update::download_url(tag);
     let dl = run_curl(&[

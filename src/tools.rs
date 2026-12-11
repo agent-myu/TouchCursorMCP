@@ -325,6 +325,22 @@ pub fn prepare_key_target(
             );
         }
     }
+    // 復帰後の実矩形でもう一度 scope を確認する (最小化窓は
+    // 復元後矩形で事前判定したが、DPI やモニタ構成の変化で
+    // 実際の復帰位置がずれていることがある)
+    if scope == "region" || scope == "monitor" {
+        if let Some(region) = shared.fixed_scope_rect() {
+            match win32::window_rect(target.hwnd) {
+                Some(r) if r.intersect(&region).is_some() => {}
+                _ => {
+                    return Err(format!(
+                        "scope={}: window is outside the shared {} after activation; no input was sent",
+                        scope, scope
+                    ));
+                }
+            }
+        }
+    }
     Ok(())
 }
 
