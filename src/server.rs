@@ -74,6 +74,11 @@ pub const MAX_HEADER_LINES: usize = 100;
 /// 総量キャップとして持つ (値が外れたら接続を打ち切る)
 pub const MAX_HEADER_BYTES: usize = MAX_HEADER_LINE_BYTES * (MAX_HEADER_LINES + 1);
 
+/// 公開口のヘッダブロック総量上限。インターネット越しに届く
+/// 入力なので、標準口よりずっと小さく締める (通常のリクエスト
+/// のヘッダは 1KB 程度しかない)
+pub const MAX_PUBLIC_HEADER_BYTES: usize = 32 * 1024;
+
 // ヘッダ数の上限は lib 側のパーサ (httphead) と一致させる
 const _: () = assert!(MAX_HEADER_LINES == touchcursor_mcp::httphead::MAX_HEADERS);
 
@@ -107,7 +112,35 @@ impl Drop for ConnGuard {
 static GATE_REFUSAL_LOG: std::sync::Mutex<touchcursor_mcp::netprofile::GateRefusalLog> =
     std::sync::Mutex::new(touchcursor_mcp::netprofile::GateRefusalLog::new());
 
-pub fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream, profile: &ListenerProfile) {
+pub fn handle_conn(
+    shared: Arc<Shared>,
+    mut stream: TcpStream,
+    profile: &ListenerProfile,
+    timeout_secs: u64,
+    header_cap: usize,
+) {
+    // リクエスト全体の絶対締切 (H-1: Slowloris 対策)。
+    // 読み取りタイムアウトは「1 回の read が止まっている時間」
+    // しか縛れないため、少しずつ送り続ける接続は接続枠を
+    // 掴んだままになれる。ヘッダ＋本文の受信全体に締切を
+    // 設け、各 read の前に残り時間を読み取りタイムアウトへ
+    // 設定し直すことで、総受信時間を timeout_secs 以内に縛る
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    // 締切までの残り時間を読み取りタイムアウトに設定する。
+    // 締切を過ぎていたら false (呼び出し側は接続を打ち切る)
+    let arm_deadline = |stream: &TcpStream| -> bool {
+        match touchcursor_mcp::netprofile::deadline_remaining(
+            deadline,
+            std::time::Instant::now(),
+        ) {
+            Some(remain) => {
+                let _ = stream.set_read_timeout(Some(remain));
+                true
+            }
+            None => false,
+        }
+    };
     let peer = stream
         .peer_addr()
         .map(|a| a.ip().to_string())
@@ -132,9 +165,12 @@ pub fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream, profile: &Listene
                 break (head, rest);
             }
             Ok(HeadParse::Partial) => {
-                if pending.len() > MAX_HEADER_BYTES
+                if pending.len() > header_cap
                     || has_overlong_line(&pending, MAX_HEADER_LINE_BYTES)
                 {
+                    return;
+                }
+                if !arm_deadline(&stream) {
                     return;
                 }
                 let mut chunk = [0u8; 4096];
@@ -234,13 +270,19 @@ pub fn handle_conn(shared: Arc<Shared>, mut stream: TcpStream, profile: &Listene
     // る (応答後に接続を閉じるので余りは捨ててよい)
     let mut body = body_prefix;
     body.truncate(content_length);
-    if body.len() < content_length {
-        let missing = content_length - body.len();
-        let mut rest = vec![0u8; missing];
-        if reader.read_exact(&mut rest).is_err() {
+    // 本文もチャンク読みで、締切の残り時間を毎回設定し直す
+    // (read_exact 一発では途中で締切を再設定できない)
+    while body.len() < content_length {
+        if !arm_deadline(&stream) {
             return;
         }
-        body.extend_from_slice(&rest);
+        let want = (content_length - body.len()).min(16 * 1024);
+        let mut chunk = vec![0u8; want];
+        match reader.read(&mut chunk) {
+            Ok(0) => return,
+            Ok(n) => body.extend_from_slice(&chunk[..n]),
+            Err(_) => return,
+        }
     }
     let header = |name: &str| {
         headers
@@ -439,13 +481,21 @@ fn serve(shared: Arc<Shared>, profile: ListenerProfile, is_main: bool) {
                 }
                 // 読み取りタイムアウト: ヘッダや本文を送り切らない
                 // 接続がスレッドを掴んだままにならないようにする。
-                // /health やペアリングも含め全経路で効く
+                // /health やペアリングも含め全経路で効く。
+                // handle_conn 側ではこれをリクエスト全体の絶対
+                // 締切として扱い、各 read の前に残り時間へ
+                // 設定し直す (H-1)
                 let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(timeout_secs)));
+                let header_cap = if is_main {
+                    MAX_HEADER_BYTES
+                } else {
+                    MAX_PUBLIC_HEADER_BYTES
+                };
                 let shared = Arc::clone(&shared);
                 let profile = profile.clone();
                 std::thread::spawn(move || {
                     let _guard = ConnGuard(counter);
-                    handle_conn(shared, s, &profile);
+                    handle_conn(shared, s, &profile, timeout_secs, header_cap);
                 });
             }
             Err(_) => continue,

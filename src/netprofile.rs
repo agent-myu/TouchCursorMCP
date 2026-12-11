@@ -126,6 +126,21 @@ pub fn sanitize_for_log(s: &str, max_chars: usize) -> String {
         .collect()
 }
 
+/// リクエスト全体の絶対締切までの残り時間 (H-1: Slowloris
+/// 対策)。締切を過ぎている、または残りが 0 なら None で、
+/// 呼び出し側は接続を打ち切る。残りがある場合はそれを
+/// 次の read のタイムアウトに設定することで、少しずつ
+/// 送り続ける接続でも総受信時間が締切を超えない
+pub fn deadline_remaining(
+    deadline: std::time::Instant,
+    now: std::time::Instant,
+) -> Option<std::time::Duration> {
+    match deadline.checked_duration_since(now) {
+        Some(remain) if !remain.is_zero() => Some(remain),
+        _ => None,
+    }
+}
+
 /// ゲート拒否ログのレート制限の窓 (秒)
 pub const GATE_LOG_WINDOW_SECS: u64 = 60;
 
@@ -248,6 +263,27 @@ mod tests {
         assert_eq!(log.on_refusal(1120), GateLogEvent::Summary(1));
         // 抑えた件数が無い窓の切り替わりは First
         assert_eq!(log.on_refusal(1180), GateLogEvent::First);
+    }
+
+    #[test]
+    fn deadline_remaining_counts_down_to_none() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(10);
+        assert_eq!(
+            deadline_remaining(deadline, start),
+            Some(Duration::from_secs(10))
+        );
+        assert_eq!(
+            deadline_remaining(deadline, start + Duration::from_secs(9)),
+            Some(Duration::from_secs(1))
+        );
+        // 締切ちょうど・過ぎた場合は None (打ち切り)
+        assert_eq!(deadline_remaining(deadline, deadline), None);
+        assert_eq!(
+            deadline_remaining(deadline, deadline + Duration::from_secs(1)),
+            None
+        );
     }
 
     #[test]
