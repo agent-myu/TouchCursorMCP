@@ -15,7 +15,8 @@ use crate::config::{persist_bool_flag, persist_frame_settings, persist_gate_toke
 use crate::pairing::begin_pairing_cooldown;
 use crate::state::{
     drain_log_queue, log_line, register_log_edit, register_log_wake, trim_log_edit,
-    unregister_log_targets, PairStatus, Shared, UiaSnapshot, LOG_EDIT_HWND, WM_APP_LOG,
+    unregister_log_targets, PairStatus, Shared, UiaSnapshot, FLASH_REFUSAL,
+    LOG_EDIT_HWND, WM_APP_FLASH, WM_APP_LOG,
 };
 use crate::trayicon;
 use crate::updater;
@@ -338,6 +339,7 @@ extern "system" {
     fn PostMessageW(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> i32;
     fn RegisterWindowMessageW(text: *const u16) -> u32;
     fn SetTimer(hwnd: Hwnd, id: usize, elapse: u32, proc_: usize) -> usize;
+    fn KillTimer(hwnd: Hwnd, id: usize) -> i32;
     fn OpenClipboard(owner: Hwnd) -> i32;
     fn CloseClipboard() -> i32;
     fn EmptyClipboard() -> i32;
@@ -418,6 +420,13 @@ static UIA_FETCH_BUSY: Mutex<bool> = Mutex::new(false);
 /// 枠オーバーレイのクラスブラシへ反映済みの枠色 (色が変わった
 /// ときだけブラシを作り直すために使う)
 static FRAME_COLOR_APPLIED: Mutex<Option<u32>> = Mutex::new(None);
+/// 共有枠フラッシュ (F1) の残りティック数と現在の点灯状態。
+/// GUI スレッドだけが触る (WM_APP_FLASH とタイマ 3)
+static FLASH_TICKS_LEFT: Mutex<u32> = Mutex::new(0);
+static FLASH_ON: Mutex<bool> = Mutex::new(false);
+/// フラッシュのクールダウン用: 種別ごとの最終開始時刻
+static FLASH_LAST_CAPTURE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+static FLASH_LAST_REFUSAL: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 /// 色選択ダイアログのカスタム色パレット (ChooseColorW に渡す)
 static CUST_COLORS: Mutex<[u32; 16]> = Mutex::new([0; 16]);
 /// テーマの背景ブラシと (背景色, 文字色)。picker_apply_theme が

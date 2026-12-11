@@ -82,6 +82,12 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             }
             0
         }
+        WM_APP_FLASH => {
+            // 共有枠フラッシュ (F1): 撮影直後のカシャッ /
+            // 拒否時の 2 回点滅
+            flash_start(hwnd, w);
+            0
+        }
         WM_APP_TRAY => {
             // トレイアイコンからのコールバック。lparam の下位
             // ワードがマウスメッセージ (単独モードのときだけ
@@ -165,7 +171,10 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             0
         }
         WM_TIMER => {
-            if w == 2 {
+            if w == 3 {
+                // 共有枠フラッシュの点滅 (F1、120ms 間隔)
+                flash_tick(hwnd);
+            } else if w == 2 {
                 // 赤枠オーバーレイとプレビュー枠の追随 (250ms 間隔)
                 update_frame();
                 update_preview();

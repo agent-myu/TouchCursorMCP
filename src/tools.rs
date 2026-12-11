@@ -9,7 +9,7 @@ use touchcursor_mcp::pointer;
 use touchcursor_mcp::uia;
 use touchcursor_mcp::waitfor;
 
-use crate::state::{log_line, one_line, Shared, UiaSnapshot};
+use crate::state::{log_line, one_line, request_frame_flash, Shared, UiaSnapshot, FLASH_CAPTURE, FLASH_REFUSAL};
 use crate::uia_bridge::{publish_uia_snapshot, scope_limit_rect, scope_region, uia_acquire_detail, uia_acquire_list, uia_gate, uia_target_window, uia_target_window_for_restore};
 use crate::uia_client;
 use crate::win32::{self, Rect};
@@ -52,6 +52,9 @@ pub fn tool_error(msg: String) -> serde_json::Value {
 /// ログに残してからツールエラーを返す (call_tool の失敗経路用)
 pub fn err_logged(tool: &str, msg: String) -> serde_json::Value {
     log_line(&format!("{} -> error: {}", tool, msg));
+    // 拒否・ブロックを持ち主に知らせる 2 回点滅 (F1)。
+    // 共有していないときは picker 側で何もしない
+    request_frame_flash(FLASH_REFUSAL);
     tool_error(msg)
 }
 
@@ -477,6 +480,8 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
                     match encode_capture(rgb, w, h, get_i("max_width").or(Some(1280)), format) {
                         Ok((bytes, mime, ow, oh)) => {
                             log_line(&format!("screenshot: \"{}\" {}x{}", label, w, h));
+                            // 撮影完了直後のカシャッ (F1)。画像には映らない
+                            request_frame_flash(FLASH_CAPTURE);
                             tool_image(
                                 bytes,
                                 &mime,
@@ -657,6 +662,7 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
                     match encode_capture(rgb, w, h, get_i("max_width"), format) {
                         Ok((bytes, mime, ow, oh)) => {
                             log_line(&format!("screenshot_window: \"{}\" {}x{}", target.title, w, h));
+                            request_frame_flash(FLASH_CAPTURE);
                             tool_image(
                                 bytes,
                                 &mime,

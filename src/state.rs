@@ -250,6 +250,25 @@ const LOG_QUEUE_MAX: usize = 2000;
 /// (WM_APP + 23)。picker の wnd_proc が受けて drain する
 pub const WM_APP_LOG: u32 = 0x8000 + 23;
 
+/// 共有枠フラッシュの依頼通知 (WM_APP + 24、F1)。
+/// wparam: FLASH_CAPTURE / FLASH_REFUSAL
+pub const WM_APP_FLASH: u32 = 0x8000 + 24;
+/// スクショ撮影直後の「カシャッ」(1 回だけ光る)
+pub const FLASH_CAPTURE: usize = 1;
+/// 拒否・ブロック発生時の 2 回点滅
+pub const FLASH_REFUSAL: usize = 2;
+
+/// ツール実行スレッドから共有枠のフラッシュを依頼する (F1)。
+/// 実際の描画は GUI スレッド (picker) が行う。ピッカー窓が
+/// 無ければ何もしない。撮影後トリガなのでスクショ画像には
+/// 映り込まない
+pub fn request_frame_flash(kind: usize) {
+    let wake = *LOG_WAKE_HWND.lock().unwrap();
+    if wake != 0 {
+        let _ = win32::post_message(wake, WM_APP_FLASH, kind, 0);
+    }
+}
+
 /// 通知先のピッカー主窓 HWND。picker が窓作成時に登録する
 static LOG_WAKE_HWND: Mutex<isize> = Mutex::new(0);
 

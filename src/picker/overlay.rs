@@ -15,8 +15,71 @@ pub(super) unsafe extern "system" fn frame_proc(hwnd: Hwnd, msg: u32, w: usize, 
 /// 枠オーバーレイの塗り色を設定に合わせる。塗りは窓クラスの
 /// 背景ブラシが担うので、色が変わっていたらクラスブラシを
 /// 差し替える (古いブラシは破棄する)
+/// 今この瞬間に枠へ出す色。フラッシュ点灯中 (F1) は
+/// 白 (枠色自体が白なら黒) に差し替える
+pub(super) fn effective_frame_color() -> u32 {
+    let base = *shared().frame_color.lock().unwrap();
+    if *FLASH_ON.lock().unwrap() {
+        if base == 0x00FFFFFF {
+            0x00000000
+        } else {
+            0x00FFFFFF
+        }
+    } else {
+        base
+    }
+}
+
+/// 共有枠フラッシュを開始する (F1、GUI スレッド専用)。
+/// 撮影は 1 回だけ約 240ms、拒否は 2 回点滅。連打で
+/// チカチカしないよう種別ごとにクールダウンを置く。
+/// 共有していないときは枠自体が出ていないので何もしない
+pub(super) unsafe fn flash_start(hwnd: Hwnd, kind: usize) {
+    if !shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let now = std::time::Instant::now();
+    let (last, cooldown_ms, ticks) = if kind == FLASH_REFUSAL {
+        (&FLASH_LAST_REFUSAL, 1_500, 4)
+    } else {
+        (&FLASH_LAST_CAPTURE, 600, 2)
+    };
+    {
+        let mut last = last.lock().unwrap();
+        if let Some(t) = *last {
+            if now.duration_since(t) < std::time::Duration::from_millis(cooldown_ms) {
+                return;
+            }
+        }
+        *last = Some(now);
+    }
+    *FLASH_TICKS_LEFT.lock().unwrap() = ticks;
+    *FLASH_ON.lock().unwrap() = true;
+    SetTimer(hwnd, 3, 120, 0);
+    update_frame();
+}
+
+/// フラッシュのティック (タイマ 3、120ms 間隔)。
+/// 点灯/消灯を切り替え、残りが無くなったら通常色へ戻して
+/// タイマを止める
+pub(super) unsafe fn flash_tick(hwnd: Hwnd) {
+    let left = {
+        let mut left = FLASH_TICKS_LEFT.lock().unwrap();
+        *left = left.saturating_sub(1);
+        *left
+    };
+    if left == 0 {
+        *FLASH_ON.lock().unwrap() = false;
+        KillTimer(hwnd, 3);
+    } else {
+        let mut on = FLASH_ON.lock().unwrap();
+        *on = !*on;
+    }
+    update_frame();
+}
+
 pub(super) unsafe fn sync_frame_brush(fh: Hwnd) {
-    let color = *shared().frame_color.lock().unwrap();
+    let color = effective_frame_color();
     let mut applied = FRAME_COLOR_APPLIED.lock().unwrap();
     if *applied != Some(color) {
         let brush = CreateSolidBrush(color);
