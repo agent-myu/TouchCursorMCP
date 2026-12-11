@@ -72,21 +72,22 @@ pub struct InvokeOutcome {
 /// ui_list 用: 窓ごとに UIA の応答を調べ、入力と同じ順で返す。
 /// 期限までに報告の無かった窓は responded = false で埋める
 /// (1 つの窓の無応答で、他の窓の結果まで失わないため、結果は
-/// 窓ごとに逐次送る)
-pub fn probe_windows(hwnds: &[i64]) -> Vec<WindowProbe> {
+/// 窓ごとに逐次送る)。ワーカー上限に達していたら Err で
+/// busy を明示する (全窓「応答なし」に化けさせない)
+pub fn probe_windows(hwnds: &[i64]) -> Result<Vec<WindowProbe>, String> {
     #[cfg(windows)]
     {
         win::probe_windows(hwnds)
     }
     #[cfg(not(windows))]
     {
-        hwnds
+        Ok(hwnds
             .iter()
             .map(|_| WindowProbe {
                 responded: false,
                 element_count: None,
             })
-            .collect()
+            .collect())
     }
 }
 
@@ -286,18 +287,16 @@ mod win {
         }
     }
 
-    pub fn probe_windows(hwnds: &[i64]) -> Vec<WindowProbe> {
+    pub fn probe_windows(hwnds: &[i64]) -> Result<Vec<WindowProbe>, String> {
         let n = hwnds.len();
-        // ワーカー枠が無ければ spawn せず、全窓「応答なし」で
-        // 即返す (H-3)
+        // ワーカー枠が無ければ spawn せず busy として即返す
+        // (H-3。全窓「応答なし」に化けさせると、サーバ高負荷と
+        // 対象アプリの不応答を切り分けられない)
         let Some(guard) = try_acquire_worker() else {
-            return hwnds
-                .iter()
-                .map(|_| WindowProbe {
-                    responded: false,
-                    element_count: None,
-                })
-                .collect();
+            return Err(
+                "UI Automation is busy (too many concurrent UIA operations); try again shortly"
+                    .into(),
+            );
         };
         // 全体の期限: 窓が増えても際限なく待たない
         let overall = Duration::from_millis((1500 + 800 * n as u64).min(12_000));
@@ -331,14 +330,15 @@ mod win {
                 Err(_) => break,
             }
         }
-        out.into_iter()
+        Ok(out
+            .into_iter()
             .map(|p| {
                 p.unwrap_or(WindowProbe {
                     responded: false,
                     element_count: None,
                 })
             })
-            .collect()
+            .collect())
     }
 
     /// 1 窓分の応答確認: 要素が取れて軽いプロパティが読めれば

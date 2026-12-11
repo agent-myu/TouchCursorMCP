@@ -41,11 +41,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEINPUT, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, DeleteMenu, EnumWindows, FindWindowW, GetForegroundWindow, GetSystemMenu,
-    GetSystemMetrics, GetWindow, GetWindowLongW, GetWindowPlacement, GetWindowRect,
+    BringWindowToTop, DeleteMenu, EnumWindows, FindWindowW, GetAncestor, GetForegroundWindow,
+    GetSystemMenu, GetSystemMetrics, GetWindow, GetWindowLongW, GetWindowPlacement, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    MessageBoxW, SendMessageTimeoutW, SendMessageW, SetForegroundWindow, SetWindowTextW,
-    ShowWindow, GW_OWNER, GWL_EXSTYLE, IDOK, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION,
+    MessageBoxW, PostMessageW, SendMessageTimeoutW, SendMessageW, SetForegroundWindow,
+    SetWindowTextW, ShowWindow, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, IDOK, MB_ICONERROR,
+    MB_ICONINFORMATION, MB_ICONQUESTION,
     MB_OK, MB_OKCANCEL,
     MF_BYCOMMAND, MONITORINFOF_PRIMARY, SC_CLOSE, SMTO_ABORTIFHUNG, SM_CXVIRTUALSCREEN,
     SM_CXSCREEN, SM_CYVIRTUALSCREEN, SM_CYSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
@@ -755,6 +756,20 @@ pub fn window_owner(hwnd: i64) -> i64 {
             Err(_) => 0,
         }
     }
+}
+
+/// 窓のルート所有者 (GA_ROOTOWNER) の hwnd (無ければ 0)。
+/// 「名前を付けて保存 → 上書き確認」のようにモーダルが
+/// ネストしても、1 ホップの GW_OWNER ではなく最上位の
+/// 所有者まで辿って判定できる
+pub fn root_owner(hwnd: i64) -> i64 {
+    unsafe { hwnd_value(GetAncestor(hwnd_of(hwnd as Hwnd), GA_ROOTOWNER)) as i64 }
+}
+
+/// 窓へメッセージを投げる (PostMessageW の薄いラッパー)。
+/// 投げられたら true。state のログキュー通知 (H-4) が使う
+pub fn post_message(hwnd: isize, msg: u32, w: usize, l: isize) -> bool {
+    unsafe { PostMessageW(Some(hwnd_of(hwnd)), msg, WPARAM(w), LPARAM(l)).is_ok() }
 }
 
 /// 窓を前面に出す。最小化されていたら復元してから前面へ。

@@ -215,8 +215,9 @@ pub fn pointer_origin_unchecked(args: &serde_json::Value) -> Option<(i32, i32)> 
 ///   前面化し、GetForegroundWindow が対象窓になったことを
 ///   確定チェックしてから戻る。前面化に失敗したらエラーで、
 ///   入力は送らない。scope=window では所有ダイアログ
-///   (GW_OWNER == 共有窓) が前面にある場合も対象とみなす
-///   (モーダルダイアログは共有窓の一部)
+///   (ルート所有者が共有窓) が前面にある場合も対象とみなす
+///   (モーダルダイアログは共有窓の一部。ネストしたモーダル
+///   でも辿れるよう GA_ROOTOWNER で判定する)
 /// - 窓指定が無い場合: scope が画面全体でなければ、現在の
 ///   フォアグラウンド窓が scope 内であることを確認する。
 ///   範囲外なら勝手に前面化せずエラー (持ち主が今使っている
@@ -236,7 +237,7 @@ pub fn prepare_key_target(
                 let fg = win32::foreground_window();
                 if fg != 0
                     && (Some(fg) == shared_hwnd
-                        || Some(win32::window_owner(fg)) == shared_hwnd)
+                        || Some(win32::root_owner(fg)) == shared_hwnd)
                 {
                     Ok(())
                 } else {
@@ -248,6 +249,17 @@ pub fn prepare_key_target(
                     return Err(format!("scope={}: no {} selected", scope, scope));
                 };
                 let fg = win32::foreground_window();
+                // 自分 (TouchCursorMCP) の窓は対象にしない:
+                // ピッカーが共有範囲と重なってフォーカスを
+                // 持っていると、リモート入力で自分の GUI を
+                // 操作できてしまう (list_windows の自プロセス
+                // 除外と揃える)
+                if fg != 0 && win32::window_process_id(fg) == Some(std::process::id()) {
+                    return Err(format!(
+                        "scope={}: the foreground window is the TouchCursorMCP window itself; pass hwnd/title_contains to target a window inside the shared {}",
+                        scope, scope
+                    ));
+                }
                 match win32::window_rect(fg) {
                     Some(r) if fg != 0 && r.intersect(&region).is_some() => Ok(()),
                     _ => Err(format!(
@@ -292,7 +304,7 @@ pub fn prepare_key_target(
     // ことがあるため、短く粘って確認する
     let is_target_fg = |fg: i64| {
         fg == target.hwnd
-            || (scope == "window" && win32::window_owner(fg) == target.hwnd)
+            || (scope == "window" && win32::root_owner(fg) == target.hwnd)
     };
     if !is_target_fg(win32::foreground_window()) {
         if !win32::activate_window(target.hwnd) {

@@ -240,7 +240,9 @@ pub fn uia_acquire_list(shared: &Shared, scope: &str) -> Result<Vec<uia::ListRow
         }
     }
     let hwnds: Vec<i64> = wins.iter().map(|w| w.hwnd).collect();
-    let probes = uia_client::probe_windows(&hwnds);
+    // ワーカー上限の busy はエラーとして伝播させる (全窓
+    // 「応答なし」に化けさせない)
+    let probes = uia_client::probe_windows(&hwnds)?;
     Ok(wins
         .iter()
         .zip(probes.iter())

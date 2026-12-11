@@ -245,10 +245,7 @@ pub fn register_log_wake(hwnd: isize) {
 static LOG_WAKE_POSTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-#[link(name = "user32")]
-extern "system" {
-    fn PostMessageW(hwnd: isize, msg: u32, w: usize, l: isize) -> i32;
-}
+
 
 /// キューに積まれた未反映行を全部取り出す (GUI スレッド専用)。
 /// 通知済みフラグは取り出しより先に下ろす (上記参照)
@@ -305,7 +302,7 @@ pub fn log_line(msg: &str) {
     {
         // 通知に失敗したらフラグを戻し、次の行で投げ直せる
         // ようにする (キュー自体は残っている)
-        if unsafe { PostMessageW(wake, WM_APP_LOG, 0, 0) } == 0 {
+        if !win32::post_message(wake, WM_APP_LOG, 0, 0) {
             LOG_WAKE_POSTED.store(false, std::sync::atomic::Ordering::SeqCst);
         }
     }
