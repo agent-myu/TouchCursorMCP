@@ -4,6 +4,7 @@ pub mod capture;
 pub mod frame;
 pub mod httphead;
 pub mod ime;
+pub mod ini;
 pub mod keyspec;
 pub mod limits;
 pub mod logtext;
