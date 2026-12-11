@@ -8,7 +8,7 @@ Use this when the user asks myu to look at or operate their Windows PC
 ## Preconditions
 
 - TouchCursorMCP.exe is running on the PC, with the operator's public
-  key in its `authorized_keys` (the operator keeps the matching Ed25519
+  key in its auth ledger (`TouchCursorMCP.json`) (the operator keeps the matching Ed25519
   seed in a local file outside this repo; the client reads it from
   there).
   If the key is not registered yet, run the client's `pair` command:

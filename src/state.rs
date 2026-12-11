@@ -50,7 +50,7 @@ pub struct Shared {
     /// できていれば None のまま
     pub server_error: Mutex<Option<String>>,
     /// 登録済みの公開鍵 (ペアリング承認で増える)
-    pub keys: Mutex<Vec<ed25519_dalek::VerifyingKey>>,
+    pub keys: Mutex<Vec<touchcursor_mcp::authledger::KeyEntry>>,
     /// 共有中かどうか (ピッカー窓の開始/停止で切り替える)。
     /// Arc なのは、ui_invoke のワーカースレッドが実行直前に
     /// 「まだ共有中か」を確認できるようにするため (H-3)

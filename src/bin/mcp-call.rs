@@ -187,7 +187,7 @@ fn main() {
         println!("wrote {}", key_file.display());
         println!("public key: {}", pub_b64);
         println!("register it with `mcp-call pair` (recommended), or paste it into");
-        println!("authorized_keys in TouchCursorMCP.ini by hand.");
+        println!("the manual key registration in the TouchCursorMCP window.");
         return;
     }
 

@@ -1,7 +1,6 @@
 //! 設定 (ini) の読み込みと書き戻し。
 
-use base64::{engine::general_purpose::STANDARD, Engine};
-use touchcursor_mcp::auth;
+use touchcursor_mcp::authledger::{self, KeyEntry, Ledger};
 use touchcursor_mcp::frame;
 use touchcursor_mcp::hotkey;
 use touchcursor_mcp::ini;
@@ -15,7 +14,7 @@ use touchcursor_mcp::uia;
 pub struct Config {
     pub bind: String,
     pub port: u16,
-    pub keys: Vec<ed25519_dalek::VerifyingKey>,
+    pub keys: Vec<KeyEntry>,
     /// 枠（共有中の実線枠／プレビュー枠）の色 (COLORREF)
     pub frame_color: u32,
     /// 枠の太さ (物理ピクセル)
@@ -78,14 +77,12 @@ pub fn exe_dir() -> std::path::PathBuf {
 
 pub const DEFAULT_INI: &str = "\
 # TouchCursorMCP settings - this file is managed by TouchCursorMCP itself.
-# You normally never need to edit it: authorized_keys is written for you
-# when you approve a pairing in the TouchCursorMCP window.
+# You normally never need to edit it. Registered keys and the gate
+# token hash live in TouchCursorMCP.json next to this file.
 # bind: 0.0.0.0 (all interfaces). Set to 127.0.0.1 for local only, or to
 # this machine's Tailscale address to restrict listening to the tailnet.
 bind=0.0.0.0
 port=8377
-# authorized_keys: comma-separated Ed25519 public keys (base64, 32 bytes each)
-authorized_keys=
 # frame_color (RRGGBB hex) and frame_width (1-10 px) set the colour
 # and thickness of the sharing frame and the preview frame. Both are
 # editable from the sharing window.
@@ -133,13 +130,12 @@ show_console=1
 # meant to be the target of `tailscale funnel`. That port is
 # gated: every request must present the gate token in an
 # X-Gate-Token header before signature auth even runs, and
-# pairing is never accepted there. gate_token_hash is the
-# SHA-256 of the token (the token itself is never stored;
+# pairing is never accepted there. The token's SHA-256 hash is
+# kept in TouchCursorMCP.json (the token itself is never stored;
 # it is shown once in the sharing window when issued).
 # Toggled from the sharing window; applied at startup.
 public_enabled=0
 public_port=8378
-gate_token_hash=
 # clipboard_read_enabled / clipboard_write_enabled (default 0)
 # let operators read / write the clipboard (clipboard_read /
 # clipboard_write). The clipboard may hold secrets, so both
@@ -207,7 +203,9 @@ pub fn load_config() -> Config {
         match k.trim() {
             "bind" => cfg.bind = v.trim().to_string(),
             "port" => cfg.port = v.trim().parse().unwrap_or(8377),
-            "authorized_keys" => cfg.keys = auth::parse_keys(v),
+            // authorized_keys は台帳 (TouchCursorMCP.json) へ移行済み。
+            // ini の行は残っていても読み込まない (C7)
+            "authorized_keys" => {}
             // 不正な値は既定にフォールバックする (パース規則は lib 側)
             "frame_color" => {
                 if let Some(c) = frame::parse_frame_color(v) {
@@ -234,7 +232,7 @@ pub fn load_config() -> Config {
             "show_console" => cfg.show_console = v.trim() != "0",
             "public_enabled" => cfg.public_enabled = netprofile::parse_public_enabled(v),
             "public_port" => cfg.public_port = netprofile::parse_public_port(v),
-            "gate_token_hash" => cfg.gate_token_hash = v.trim().to_string(),
+            "gate_token_hash" => {}
             "clipboard_read_enabled" => cfg.clipboard_read_enabled = uia::parse_uia_flag(v),
             "clipboard_write_enabled" => cfg.clipboard_write_enabled = uia::parse_uia_flag(v),
             "kill_hotkey" => cfg.kill_hotkey = v.trim().to_string(),
@@ -242,6 +240,9 @@ pub fn load_config() -> Config {
             _ => {}
         }
     }
+    let ledger = load_ledger();
+    cfg.keys = ledger.keys;
+    cfg.gate_token_hash = ledger.gate_token_hash;
     cfg.last_scope = scope::build_saved_scope(
         last_kind.as_deref(),
         last_title.as_deref(),
@@ -292,14 +293,48 @@ fn persist_ini_updates(updates: &[(&str, String)]) {
     write_ini(&path, &ini::apply_updates(&text, updates));
 }
 
-/// 登録済み鍵を ini に書き戻す (ペアリング承認時)
-pub fn persist_keys(keys: &[ed25519_dalek::VerifyingKey]) {
-    let value = keys
-        .iter()
-        .map(|k| STANDARD.encode(k.to_bytes()))
-        .collect::<Vec<_>>()
-        .join(",");
-    persist_ini_updates(&[("authorized_keys", value)]);
+/// 認証台帳 (TouchCursorMCP.json) を読み込む。無ければ見本
+/// エントリ入りの初期内容で作成する。壊れていたら鍵なしで
+/// 起動せず止める (認証が空になる事故防止)
+fn load_ledger() -> Ledger {
+    let path = exe_dir().join("TouchCursorMCP.json");
+    if !path.exists() {
+        let _ = std::fs::write(&path, authledger::default_text());
+        crate::state::log_line(&format!("wrote default ledger: {}", path.display()));
+        return Ledger::default();
+    }
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    match authledger::parse(&text) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("TouchCursorMCP.json is broken ({}): {}", path.display(), e);
+            std::process::exit(1);
+        }
+    }
+}
+
+/// 認証台帳へ書き戻す (ペアリング承認・鍵削除・手動登録・
+/// ゲートトークン発行/無効化時)。INI_LOCK を共用して直列化し、
+/// 一時ファイル経由で原子的に置き換える
+pub fn persist_auth(keys: &[KeyEntry], gate_token_hash: &str) {
+    let _guard = INI_LOCK.lock().unwrap();
+    let path = exe_dir().join("TouchCursorMCP.json");
+    let ledger = Ledger {
+        keys: keys.to_vec(),
+        gate_token_hash: gate_token_hash.to_string(),
+    };
+    let tmp = path.with_extension("json.tmp");
+    use std::io::Write;
+    let result = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(authledger::serialize(&ledger).as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, &path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 /// 枠の色と太さを ini に書き戻す (ピッカーでの変更時)
@@ -352,9 +387,6 @@ pub fn persist_public_settings(enabled: bool, port: u16) {
 }
 
 /// ゲートトークンのハッシュを ini に書き戻す (発行/無効化時)
-pub fn persist_gate_token_hash(hash: &str) {
-    persist_ini_updates(&[("gate_token_hash", hash.to_string())]);
-}
 
 /// キルスイッチのホットキーを ini に書き戻す (キー設定 UI)。
 /// 空文字列は無効

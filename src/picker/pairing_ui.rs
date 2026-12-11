@@ -100,6 +100,14 @@ pub(super) unsafe fn public_settings_from_ui(hwnd: Hwnd) -> (bool, u16) {
     (on, port)
 }
 
+/// 現在の鍵一覧とゲートトークンハッシュを台帳へ書き戻す
+pub(super) fn persist_current_auth() {
+    let s = shared();
+    let keys = s.keys.lock().unwrap().clone();
+    let hash = s.gate_token_hash.lock().unwrap().clone();
+    persist_auth(&keys, &hash);
+}
+
 pub(super) unsafe fn refresh_key_list(hwnd: Hwnd) {
     let list = GetDlgItem(hwnd, ID_KEY_LIST);
     if list == 0 {
@@ -108,14 +116,18 @@ pub(super) unsafe fn refresh_key_list(hwnd: Hwnd) {
     SendMessageW(list, LB_RESETCONTENT as u32, 0, 0);
     let keys = shared().keys.lock().unwrap().clone();
     for k in &keys {
-        let label = auth::fingerprint(k);
+        let label = if k.name.is_empty() {
+            auth::fingerprint(&k.key)
+        } else {
+            format!("{} ({})", k.name, auth::fingerprint(&k.key))
+        };
         SendMessageW(list, LB_ADDSTRING as u32, 0, wide(&label).as_ptr() as isize);
     }
     *KEY_LIST_COUNT.lock().unwrap() = keys.len();
 }
 
 /// 選択中の登録鍵を削除する。メモリ上の鍵セットへ即反映し、
-/// ini にも書き戻す (承認時の書き戻しと同じ persist_keys)
+/// 台帳にも書き戻す
 pub(super) unsafe fn delete_selected_key(hwnd: Hwnd) {
     let sel = SendMessageW(GetDlgItem(hwnd, ID_KEY_LIST), LB_GETCURSEL as u32, 0, 0);
     if sel < 0 {
@@ -127,18 +139,76 @@ pub(super) unsafe fn delete_selected_key(hwnd: Hwnd) {
         let mut keys = s.keys.lock().unwrap();
         if (sel as usize) < keys.len() {
             let k = keys.remove(sel as usize);
-            persist_keys(&keys);
-            Some((auth::fingerprint(&k), keys.len()))
+            Some((auth::fingerprint(&k.key), keys.len()))
         } else {
             None
         }
     };
+    if removed.is_some() {
+        persist_current_auth();
+    }
     if let Some((fp, left)) = removed {
         log_line(&format!("key removed: {} ({} key(s) left)", fp, left));
         set_status(hwnd, "鍵を削除しました");
     }
     refresh_key_list(hwnd);
     refresh_pair_button(hwnd);
+}
+
+/// 編集コントロールの文字列を読む
+unsafe fn edit_text_of(hwnd: Hwnd, id: i32) -> String {
+    let edit = GetDlgItem(hwnd, id);
+    let mut buf = [0u16; 1024];
+    let n = GetWindowTextW(edit, buf.as_mut_ptr(), buf.len() as i32);
+    if n <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..n as usize])
+}
+
+/// 公開鍵の手動登録 (C6)。貼り付け欄の OpenSSH 行 / 生 base64 を
+/// 解釈し、台帳へ追加して即反映する。名前欄が空なら OpenSSH 行の
+/// コメントを使う。重複は追加しない
+pub(super) unsafe fn add_manual_key(hwnd: Hwnd) {
+    let text = edit_text_of(hwnd, ID_KEY_MANUAL_EDIT);
+    let Some(key) = auth::parse_one_key(text.trim()) else {
+        set_status(hwnd, "公開鍵として読めませんでした");
+        return;
+    };
+    let mut name = edit_text_of(hwnd, ID_KEY_MANUAL_NAME).trim().to_string();
+    if name.is_empty() {
+        // OpenSSH 行 "ssh-ed25519 AAAA... コメント" のコメント部
+        let parts: Vec<&str> = text.split_whitespace().collect();
+        if parts.len() > 2 {
+            name = parts[2..].join(" ");
+        }
+    }
+    let added = {
+        let s = shared();
+        let mut keys = s.keys.lock().unwrap();
+        if keys.iter().any(|k| k.key.to_bytes() == key.to_bytes()) {
+            false
+        } else {
+            keys.push(touchcursor_mcp::authledger::KeyEntry {
+                name,
+                key,
+                added_at: touchcursor_mcp::authledger::format_added_at(now_unix()),
+                source: "manual".into(),
+            });
+            true
+        }
+    };
+    if added {
+        persist_current_auth();
+        SetWindowTextW(GetDlgItem(hwnd, ID_KEY_MANUAL_EDIT), wide("").as_ptr());
+        SetWindowTextW(GetDlgItem(hwnd, ID_KEY_MANUAL_NAME), wide("").as_ptr());
+        log_line(&format!("key registered manually: {}", auth::fingerprint(&key)));
+        set_status(hwnd, "鍵を登録しました");
+        refresh_key_list(hwnd);
+        refresh_pair_button(hwnd);
+    } else {
+        set_status(hwnd, "その鍵は登録済みです");
+    }
 }
 
 /// 「UIA」タブの「最後の取得：…」ラベルへ文面を出す
@@ -310,7 +380,7 @@ pub(super) unsafe fn start_manual_uia_fetch(hwnd: Hwnd, target: Option<i64>) {
     });
 }
 
-/// 承認: クライアントの鍵を登録し、ini に書き戻して受付を閉じる
+/// 承認: クライアントの鍵を登録し、台帳に書き戻して受付を閉じる
 pub(super) fn approve_pairing() {
     let s = shared();
     let key = {
@@ -319,17 +389,24 @@ pub(super) fn approve_pairing() {
             Some(p) if p.status == PairStatus::Pending && std::time::Instant::now() <= p.expires_at => {
                 p.status = PairStatus::Approved;
                 p.finished_at = Some(std::time::Instant::now());
-                Some(p.key)
+                Some((p.key, p.name.clone()))
             }
             _ => None,
         }
     };
-    if let Some(key) = key {
+    if let Some((key, name)) = key {
         let mut keys = s.keys.lock().unwrap();
-        if !keys.iter().any(|k| k.to_bytes() == key.to_bytes()) {
-            keys.push(key);
+        if !keys.iter().any(|k| k.key.to_bytes() == key.to_bytes()) {
+            keys.push(touchcursor_mcp::authledger::KeyEntry {
+                name,
+                key,
+                added_at: touchcursor_mcp::authledger::format_added_at(now_unix()),
+                source: "pairing".into(),
+            });
         }
-        persist_keys(&keys);
+        drop(keys);
+        persist_current_auth();
+        let keys = s.keys.lock().unwrap();
         *s.pairing_armed_until.lock().unwrap() = None;
         log_line(&format!("pairing approved - key registered ({} key(s) total)", keys.len()));
     }

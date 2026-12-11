@@ -686,6 +686,9 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 ID_KEY_DELETE => {
                     delete_selected_key(hwnd);
                 }
+                ID_KEY_MANUAL_ADD => {
+                    add_manual_key(hwnd);
+                }
                 ID_PUB_ENABLE => {
                     // 公開ポートの有効/無効。ini に保存し、反映は
                     // 再起動後 (待ち受けは起動時に決まるため)
@@ -716,7 +719,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         Some(token) => {
                             let hash = netprofile::hash_gate_token(&token);
                             *shared().gate_token_hash.lock().unwrap() = hash.clone();
-                            persist_gate_token_hash(&hash);
+                            persist_current_auth();
                             SetWindowTextW(
                                 GetDlgItem(hwnd, ID_PUB_TOKEN_EDIT),
                                 wide(&token).as_ptr(),
@@ -736,7 +739,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     // ゲートトークンの無効化。以後の公開口への
                     // 接続は (再発行まで) 全部落ちる。即反映
                     *shared().gate_token_hash.lock().unwrap() = String::new();
-                    persist_gate_token_hash("");
+                    persist_current_auth();
                     clear_pub_token_edit(hwnd);
                     refresh_gate_ui(hwnd);
                     log_line("gate token revoked");

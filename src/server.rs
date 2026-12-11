@@ -351,7 +351,7 @@ pub fn handle_conn(
     // 署名の無い経路は本文が 4KB 上限なので、先にパースして
     // ペアリングだけを受け、それ以外は 401 で落とす
     if has_signature {
-        let keys = shared.keys.lock().unwrap().clone();
+        let keys: Vec<_> = shared.keys.lock().unwrap().iter().map(|e| e.key).collect();
         if keys.is_empty() {
             respond(&mut stream, "503 Service Unavailable", b"no authorized keys configured", "text/plain");
             return;

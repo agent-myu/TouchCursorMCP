@@ -11,7 +11,7 @@ use touchcursor_mcp::uia;
 
 use touchcursor_mcp::update;
 
-use crate::config::{persist_bool_flag, persist_frame_settings, persist_gate_token_hash, persist_keys, persist_kill_hotkey, persist_public_settings, persist_scope_settings};
+use crate::config::{persist_auth, persist_bool_flag, persist_frame_settings, persist_kill_hotkey, persist_public_settings, persist_scope_settings};
 use crate::pairing::begin_pairing_cooldown;
 use crate::state::{
     drain_log_queue, log_line, register_log_edit, register_log_wake, trim_log_edit,
@@ -181,6 +181,11 @@ const ID_PUB_TOKEN_EDIT: i32 = 267;
 const ID_PUB_NOTE: i32 = 268;
 /// 発行したトークンのコピーボタン
 const ID_PUB_TOKEN_COPY: i32 = 269;
+/// 手動鍵登録 (C6): 公開鍵貼り付け欄・名前欄・登録ボタン
+const ID_KEY_MANUAL_LABEL: i32 = 270;
+const ID_KEY_MANUAL_EDIT: i32 = 271;
+const ID_KEY_MANUAL_NAME: i32 = 272;
+const ID_KEY_MANUAL_ADD: i32 = 273;
 /// トレイメニューの項目 ID (WM_COMMAND ではなく TrackPopupMenu の
 /// 戻り値で受けるので、コントロール ID とは別枠でよい)
 const ID_TRAY_OPEN: i32 = 401;
@@ -489,6 +494,13 @@ pub fn notify_pairing() {
             PostMessageW(h, WM_APP_PAIRING, 0, 0);
         }
     }
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 fn shared() -> Arc<Shared> {
@@ -875,25 +887,31 @@ pub fn run(shared: Arc<Shared>) {
         // 登録鍵の管理 (失効): 一覧はフィンガープリント表示で、
         // 選んだ鍵をその場で削除できる
         child(hwnd, "STATIC", "登録済み鍵", 0, 16, 84, 200, 20, ID_KEY_LABEL);
-        child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 108, 368, 120, ID_KEY_LIST);
-        child(hwnd, "BUTTON", "選択した鍵を削除", 0, 16, 236, 180, 26, ID_KEY_DELETE);
+        child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 108, 368, 68, ID_KEY_LIST);
+        child(hwnd, "BUTTON", "選択した鍵を削除", 0, 16, 180, 180, 26, ID_KEY_DELETE);
+        // 手動登録 (C6): tailnet 外クライアント向け。OpenSSH 行
+        // でも生 base64 でも可、名前は任意 (コメントが初期値)
+        child(hwnd, "STATIC", "公開鍵を手動で登録（ssh-ed25519 … または base64）", 0, 16, 212, 368, 20, ID_KEY_MANUAL_LABEL);
+        child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 232, 368, 22, ID_KEY_MANUAL_EDIT); // ES_AUTOHSCROLL | WS_BORDER
+        child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 258, 240, 22, ID_KEY_MANUAL_NAME);
+        child(hwnd, "BUTTON", "名前を付けて登録", 0, 264, 257, 120, 24, ID_KEY_MANUAL_ADD);
         // 公開ポート (Tailscale Funnel の転送先) の節。有効化と
         // ポートとゲートトークンの管理だけを置き、Funnel 自体の
         // 設定は Tailscale 側の仕事として切り分ける。変更は ini
         // に保存され、待ち受けへの反映は再起動後 (bind / port と
         // 同じ扱い)。ゲートトークンの発行/無効化だけは即反映
-        child(hwnd, "STATIC", "公開ポート（Tailscale Funnel 用）", 0, 16, 280, 300, 20, ID_PUB_HEADING);
-        child(hwnd, "BUTTON", "公開ポートを有効にする", 0x00000003, 32, 304, 300, 22, ID_PUB_ENABLE); // BS_AUTOCHECKBOX
-        child(hwnd, "STATIC", "ポート:", 0, 32, 334, 50, 20, ID_PUB_PORT_LABEL);
-        child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 88, 332, 64, 22, ID_PUB_PORT_EDIT); // ES_NUMBER | WS_BORDER
+        child(hwnd, "STATIC", "公開ポート（Tailscale Funnel 用）", 0, 16, 288, 300, 20, ID_PUB_HEADING);
+        child(hwnd, "BUTTON", "公開ポートを有効にする", 0x00000003, 32, 310, 300, 22, ID_PUB_ENABLE); // BS_AUTOCHECKBOX
+        child(hwnd, "STATIC", "ポート:", 0, 32, 336, 50, 20, ID_PUB_PORT_LABEL);
+        child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 88, 334, 64, 22, ID_PUB_PORT_EDIT); // ES_NUMBER | WS_BORDER
         child(hwnd, "STATIC", "ゲートトークン: 未発行", 0, 16, 362, 368, 20, ID_PUB_TOKEN_LABEL);
-        child(hwnd, "BUTTON", "トークンを発行", 0, 16, 388, 150, 26, ID_PUB_TOKEN_NEW);
-        child(hwnd, "BUTTON", "トークンを無効化", 0, 174, 388, 150, 26, ID_PUB_TOKEN_REVOKE);
+        child(hwnd, "BUTTON", "トークンを発行", 0, 16, 384, 150, 26, ID_PUB_TOKEN_NEW);
+        child(hwnd, "BUTTON", "トークンを無効化", 0, 174, 384, 150, 26, ID_PUB_TOKEN_REVOKE);
         // 発行したトークンはこの欄に一度だけ出す (ini には
         // ハッシュしか残らない)。ES_READONLY | WS_BORDER
-        child(hwnd, "EDIT", "", 0x00000800 | 0x00800000, 16, 422, 272, 22, ID_PUB_TOKEN_EDIT);
-        child(hwnd, "BUTTON", "コピー", 0, 296, 421, 88, 24, ID_PUB_TOKEN_COPY);
-        child(hwnd, "STATIC", "発行したトークンは上の欄に表示されます（60 秒で自動的に消えます。再表示はできません）。公開ポートの変更は再起動後に反映されます", 0, 16, 450, 368, 32, ID_PUB_NOTE);
+        child(hwnd, "EDIT", "", 0x00000800 | 0x00800000, 16, 414, 272, 22, ID_PUB_TOKEN_EDIT);
+        child(hwnd, "BUTTON", "コピー", 0, 296, 413, 88, 24, ID_PUB_TOKEN_COPY);
+        child(hwnd, "STATIC", "発行したトークンは上の欄に表示されます（60 秒で自動的に消えます。再表示はできません）。公開ポートの変更は再起動後に反映されます", 0, 16, 442, 368, 32, ID_PUB_NOTE);
         // --- 「UIA」タブ ---
         // UIA の見出し。要素ツリーは画面に見えていない要素も
         // 対象になることを、見出しの注記で伝える。下の 2 つの
