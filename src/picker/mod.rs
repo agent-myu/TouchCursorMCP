@@ -73,6 +73,9 @@ const SIZE_MINIMIZED: usize = 1;
 const WM_CLOSE: u32 = 0x0010;
 const WM_COMMAND: u32 = 0x0111;
 const WM_TIMER: u32 = 0x0113;
+/// 物理キルスイッチ (F2) のホットキー通知と登録 ID
+const WM_HOTKEY: u32 = 0x0312;
+const HOTKEY_ID_KILL: i32 = 1;
 const WM_SETFONT: u32 = 0x0030;
 /// サーバスレッド → 窓への「ペアリング要求が来た」通知 (WM_APP + 10)
 const WM_APP_PAIRING: u32 = 0x8000 + 10;
@@ -340,6 +343,8 @@ extern "system" {
     fn RegisterWindowMessageW(text: *const u16) -> u32;
     fn SetTimer(hwnd: Hwnd, id: usize, elapse: u32, proc_: usize) -> usize;
     fn KillTimer(hwnd: Hwnd, id: usize) -> i32;
+    fn RegisterHotKey(hwnd: Hwnd, id: i32, modifiers: u32, vk: u32) -> i32;
+    fn UnregisterHotKey(hwnd: Hwnd, id: i32) -> i32;
     fn OpenClipboard(owner: Hwnd) -> i32;
     fn CloseClipboard() -> i32;
     fn EmptyClipboard() -> i32;
@@ -427,6 +432,8 @@ static FLASH_ON: Mutex<bool> = Mutex::new(false);
 /// フラッシュのクールダウン用: 種別ごとの最終開始時刻
 static FLASH_LAST_CAPTURE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 static FLASH_LAST_REFUSAL: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// 物理キルスイッチ (F2) を登録済みかどうか (GUI スレッド専用)
+static KILL_HOTKEY_REGISTERED: Mutex<bool> = Mutex::new(false);
 /// 色選択ダイアログのカスタム色パレット (ChooseColorW に渡す)
 static CUST_COLORS: Mutex<[u32; 16]> = Mutex::new([0; 16]);
 /// テーマの背景ブラシと (背景色, 文字色)。picker_apply_theme が

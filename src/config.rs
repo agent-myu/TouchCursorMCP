@@ -3,6 +3,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use touchcursor_mcp::auth;
 use touchcursor_mcp::frame;
+use touchcursor_mcp::hotkey;
 use touchcursor_mcp::ini;
 use touchcursor_mcp::netprofile;
 use touchcursor_mcp::scope;
@@ -59,6 +60,10 @@ pub struct Config {
     /// クリップボード書き込み (clipboard_write) を有効に
     /// するか (既定オフ、F4)。読み取りとは別トグル
     pub clipboard_write_enabled: bool,
+    /// 物理キルスイッチのホットキー (F2、既定 ctrl+alt+pause)。
+    /// 共有中だけ登録され、押すと即座に共有を止める。ini の
+    /// kill_hotkey で変更でき、空にすれば無効。反映は再起動後
+    pub kill_hotkey: String,
 }
 
 pub fn exe_dir() -> std::path::PathBuf {
@@ -140,6 +145,12 @@ gate_token_hash=
 # the content from clipboard history and cloud sync.
 clipboard_read_enabled=0
 clipboard_write_enabled=0
+# kill_hotkey is the owner's emergency stop: while sharing,
+# pressing it stops sharing immediately (held buttons are
+# released, in-flight typing aborts). Default ctrl+alt+pause;
+# set e.g. kill_hotkey=ctrl+alt+f9 if your keyboard has no
+# Pause key, or leave it empty to disable. Applied at startup.
+kill_hotkey=ctrl+alt+pause
 ";
 
 pub fn load_config() -> Config {
@@ -168,6 +179,7 @@ pub fn load_config() -> Config {
         gate_token_hash: String::new(),
         clipboard_read_enabled: false,
         clipboard_write_enabled: false,
+        kill_hotkey: hotkey::DEFAULT_KILL_HOTKEY.to_string(),
     };
     // 前回範囲は複数行に分かれているので、生の値を集めてから
     // 最後に組み立てる (組み立て規則は lib の scope が担う)
@@ -216,6 +228,7 @@ pub fn load_config() -> Config {
             "gate_token_hash" => cfg.gate_token_hash = v.trim().to_string(),
             "clipboard_read_enabled" => cfg.clipboard_read_enabled = uia::parse_uia_flag(v),
             "clipboard_write_enabled" => cfg.clipboard_write_enabled = uia::parse_uia_flag(v),
+            "kill_hotkey" => cfg.kill_hotkey = v.trim().to_string(),
             _ => {}
         }
     }

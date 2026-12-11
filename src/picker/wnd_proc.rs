@@ -82,6 +82,18 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             }
             0
         }
+        WM_HOTKEY => {
+            // 物理キルスイッチ (F2): 共有中なら即座に止める。
+            // ボタン解放・type_text 中断・ui_invoke 中断は
+            // stop_sharing 経由で連動する
+            if w == HOTKEY_ID_KILL as usize
+                && shared().sharing.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                log_line("kill hotkey pressed");
+                stop_sharing(hwnd);
+            }
+            0
+        }
         WM_APP_FLASH => {
             // 共有枠フラッシュ (F1): 撮影直後のカシャッ /
             // 拒否時の 2 回点滅
@@ -322,6 +334,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         *s.shared_hwnd.lock().unwrap() = None;
                     }
                     s.sharing.store(true, std::sync::atomic::Ordering::SeqCst);
+                    register_kill_hotkey(hwnd);
                     set_sharing_ui(hwnd, true);
                     let label = if window_mode {
                         "共有中： ウィンドウのみ".to_string()
@@ -703,6 +716,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             0
         }
         WM_DESTROY => {
+            unregister_kill_hotkey(hwnd);
             shared().sharing.store(false, std::sync::atomic::Ordering::SeqCst);
             // 終了時も押下中のボタンを残さない (M-3)
             let _ = shared().release_pressed_buttons();

@@ -143,6 +143,9 @@ pub struct Shared {
     /// 保存される。既定オフで、変更はその場で門番に反映
     pub clipboard_read_enabled: Mutex<bool>,
     pub clipboard_write_enabled: Mutex<bool>,
+    /// 物理キルスイッチのホットキー文字列 (F2、起動時に ini
+    /// から読み込む。共有開始時に picker が登録する)
+    pub kill_hotkey: String,
 }
 
 /// UIA 取得 1 回分のスナップショット。ピッカー「UIA」タブの
