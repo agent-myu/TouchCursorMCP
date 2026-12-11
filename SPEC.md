@@ -1,4 +1,4 @@
-# TouchCursorMCP 仕様 (v0.16.0-rc.5)
+# TouchCursorMCP 仕様 (v0.16.0)
 
 TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を画面を見ながら
 操作するための橋。設計の経緯は TouchCursor ゴール側の
@@ -58,6 +58,11 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   ツールが拒否されたときは白と枠色のカチカチ 2 回点滅で、
   見た目で区別できる。
   連打対策にクールダウン（撮影 600ms / 拒否 1500ms）がある
+- **アップデート確認**：通常は releases/latest（正式版のみ）を
+  見る。設定タブの「アップデートで RC 版も対象にする」
+  （ini の `update_include_rc`、既定オフ）を有効にすると、
+  releases.atom の bot entry（zip 付き Release）から RC 込みの
+  最新を見る。RC の Release は prerelease として作られる
 - **物理キルスイッチ (F2)**：共有中だけホットキー（既定
   Shift+F1、ini の `kill_hotkey` で変更可、空で無効、
   反映は再起動後）を登録し、押されると即座に共有を止める

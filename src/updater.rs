@@ -99,13 +99,20 @@ pub fn fetch_latest_tag(include_rc: bool) -> Result<String, String> {
 /// releases/latest は prerelease (RC) を除外するため、
 /// 持ち主が「RC 版も対象にする」を有効にしたときだけ使う
 fn fetch_latest_tag_including_rc() -> Result<String, String> {
+    // 経路上のキャッシュが古いフィードを返し続けるのを
+    // 避けるため、latest 取得と同じく時刻クエリを付ける
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let url = format!("{}?t={}", update::RELEASES_ATOM_URL, secs);
     let out = run_curl(&[
         "-fsSL",
         "--connect-timeout",
         "10",
         "--max-time",
         "60",
-        update::RELEASES_ATOM_URL,
+        url.as_str(),
     ])?;
     if !out.status.success() {
         return Err(curl_err("アップデート情報を取得できませんでした", &out));

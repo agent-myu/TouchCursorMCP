@@ -96,8 +96,12 @@ pub fn extract_tag_from_atom(atom: &str) -> Option<String> {
         if !entry.contains("<name>github-actions[bot]</name>") {
             continue;
         }
-        let rest = entry.split_once(PREFIX)?.1;
-        let end = rest.find('"')?;
+        let Some((_, rest)) = entry.split_once(PREFIX) else {
+            continue;
+        };
+        let Some(end) = rest.find('"') else {
+            continue;
+        };
         let tag = &rest[..end];
         if valid_tag(tag) {
             return Some(tag.to_string());
