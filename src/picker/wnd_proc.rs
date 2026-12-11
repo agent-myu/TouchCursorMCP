@@ -552,6 +552,16 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         if on { "enabled" } else { "disabled" }
                     ));
                 }
+                ID_UPDATE_RC => {
+                    let s = shared();
+                    let on = SendMessageW(GetDlgItem(hwnd, ID_UPDATE_RC), BM_GETCHECK as u32, 0, 0) == 1;
+                    *s.update_include_rc.lock().unwrap() = on;
+                    persist_bool_flag("update_include_rc", on);
+                    log_line(&format!(
+                        "update check includes RC: {}",
+                        if on { "yes" } else { "no" }
+                    ));
+                }
                 ID_CONSOLE => {
                     // コンソール窓 (アクションログの表示先) の
                     // 表示切り替え。表示は AllocConsole (履歴は

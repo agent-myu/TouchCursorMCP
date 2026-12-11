@@ -146,6 +146,9 @@ pub struct Shared {
     /// 物理キルスイッチのホットキー文字列 (F2、起動時に ini
     /// から読み込む。共有開始時に picker が登録する)
     pub kill_hotkey: String,
+    /// アップデート確認で RC 版も対象にするか (設定タブの
+    /// チェックで切り替え、ini に保存される。既定オフ)
+    pub update_include_rc: Mutex<bool>,
 }
 
 /// UIA 取得 1 回分のスナップショット。ピッカー「UIA」タブの

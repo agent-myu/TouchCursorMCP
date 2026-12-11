@@ -40,7 +40,8 @@ pub(super) fn ask_update_confirm(hwnd: Hwnd, text: &str) -> bool {
 /// 窓のスレッドへ委譲する (ask_update_confirm)
 pub(super) fn run_update_check(hwnd: Hwnd) {
     let current = env!("CARGO_PKG_VERSION");
-    let tag = match updater::fetch_latest_tag() {
+    let include_rc = *shared().update_include_rc.lock().unwrap();
+    let tag = match updater::fetch_latest_tag(include_rc) {
         Ok(t) => t,
         Err(e) => {
             log_line(&format!("update check failed: {}", e.replace('\n', " ")));

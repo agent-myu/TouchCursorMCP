@@ -67,7 +67,10 @@ fn run_curl(args: &[&str]) -> Result<std::process::Output, String> {
 /// GitHub API は使わない (レート制限回避。TC と同じ流儀)。
 /// URL には時刻のクエリを付ける (経路上のキャッシュが古い
 /// リダイレクトを返し続けるのを避けるため。TC と同じ対策)
-pub fn fetch_latest_tag() -> Result<String, String> {
+pub fn fetch_latest_tag(include_rc: bool) -> Result<String, String> {
+    if include_rc {
+        return fetch_latest_tag_including_rc();
+    }
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -90,6 +93,28 @@ pub fn fetch_latest_tag() -> Result<String, String> {
     }
     let final_url = String::from_utf8_lossy(&out.stdout).trim().to_string();
     update::extract_tag(&final_url).ok_or_else(|| "最新版のタグを読み取れませんでした".to_string())
+}
+
+/// RC 込みの最新タグを GitHub API から取得する。
+/// releases/latest は prerelease (RC) を除外するため、
+/// 持ち主が「RC 版も対象にする」を有効にしたときだけ使う
+fn fetch_latest_tag_including_rc() -> Result<String, String> {
+    let out = run_curl(&[
+        "-fsSL",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        "60",
+        "-H",
+        "Accept: application/vnd.github+json",
+        update::RELEASES_API_URL,
+    ])?;
+    if !out.status.success() {
+        return Err(curl_err("アップデート情報を取得できませんでした", &out));
+    }
+    let json = String::from_utf8_lossy(&out.stdout);
+    update::extract_tag_from_api_json(&json)
+        .ok_or_else(|| "最新版のタグを読み取れませんでした".to_string())
 }
 
 /// 指定タグの zip を取得・展開し、exe を差し替える。

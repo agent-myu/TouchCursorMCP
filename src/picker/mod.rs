@@ -155,6 +155,8 @@ const ID_SET_AUTOSTART: i32 = 253;
 /// クリップボード読み取り / 書き込みの許可 (F4、設定タブ)
 const ID_CLIP_READ: i32 = 254;
 const ID_CLIP_WRITE: i32 = 255;
+/// アップデート確認で RC 版も対象にするか (設定タブ)
+const ID_UPDATE_RC: i32 = 256;
 /// 「ペアリング・鍵」タブの公開ポート (Funnel 用) 節
 const ID_PUB_HEADING: i32 = 260;
 /// 公開ポートを有効にするか
@@ -1009,6 +1011,7 @@ pub fn run(shared: Arc<Shared>) {
         // その場で ini に保存され門番へ即反映される
         child(hwnd, "BUTTON", "クリップボードの読み取りを許可する", 0x00000003, 16, 164, 368, 22, ID_CLIP_READ); // BS_AUTOCHECKBOX
         child(hwnd, "BUTTON", "クリップボードへの書き込みを許可する", 0x00000003, 16, 188, 368, 22, ID_CLIP_WRITE); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "アップデートで RC 版も対象にする", 0x00000003, 16, 224, 368, 22, ID_UPDATE_RC); // BS_AUTOCHECKBOX
         if autostart_enabled() {
             SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_SETCHECK as u32, 1, 0);
         }
@@ -1071,6 +1074,9 @@ pub fn run(shared: Arc<Shared>) {
         }
         if *shared.clipboard_write_enabled.lock().unwrap() {
             SendMessageW(GetDlgItem(hwnd, ID_CLIP_WRITE), BM_SETCHECK as u32, 1, 0);
+        }
+        if *shared.update_include_rc.lock().unwrap() {
+            SendMessageW(GetDlgItem(hwnd, ID_UPDATE_RC), BM_SETCHECK as u32, 1, 0);
         }
         if *shared.show_console.lock().unwrap() {
             SendMessageW(GetDlgItem(hwnd, ID_CONSOLE), BM_SETCHECK as u32, 1, 0);

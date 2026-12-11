@@ -37,7 +37,11 @@ jobs:
           } else {
             $tag = "v0.1.0"
           }
-          gh release create $tag TouchCursorMCP.zip --title "TouchCursorMCP $tag" --notes "TouchCursorMCP release ($tag). Download TouchCursorMCP.zip and extract it." 2>$null
+          # RC タグは prerelease として作る (releases/latest から
+          # 除外され、正式版だけが通常の更新対象になる)
+          $pre = @()
+          if ($tag -match "-rc") { $pre = @("--prerelease") }
+          gh release create $tag TouchCursorMCP.zip --title "TouchCursorMCP $tag" --notes "TouchCursorMCP release ($tag). Download TouchCursorMCP.zip and extract it." @pre 2>$null
           if ($LASTEXITCODE -ne 0) {
             gh release upload $tag TouchCursorMCP.zip --clobber
           }

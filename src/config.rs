@@ -64,6 +64,9 @@ pub struct Config {
     /// 共有中だけ登録され、押すと即座に共有を止める。ini の
     /// kill_hotkey で変更でき、空にすれば無効。反映は再起動後
     pub kill_hotkey: String,
+    /// アップデート確認で RC 版 (prerelease) も対象にするか
+    /// (既定オフ)。オフの間は releases/latest (正式版のみ)
+    pub update_include_rc: bool,
 }
 
 pub fn exe_dir() -> std::path::PathBuf {
@@ -151,6 +154,10 @@ clipboard_write_enabled=0
 # set e.g. kill_hotkey=ctrl+alt+f9 if your keyboard has no
 # Pause key, or leave it empty to disable. Applied at startup.
 kill_hotkey=ctrl+alt+pause
+# update_include_rc=1 makes the update check consider RC
+# (prerelease) builds too, via the GitHub API. Default 0:
+# only stable releases (releases/latest) are offered.
+update_include_rc=0
 ";
 
 pub fn load_config() -> Config {
@@ -180,6 +187,7 @@ pub fn load_config() -> Config {
         clipboard_read_enabled: false,
         clipboard_write_enabled: false,
         kill_hotkey: hotkey::DEFAULT_KILL_HOTKEY.to_string(),
+        update_include_rc: false,
     };
     // 前回範囲は複数行に分かれているので、生の値を集めてから
     // 最後に組み立てる (組み立て規則は lib の scope が担う)
@@ -229,6 +237,7 @@ pub fn load_config() -> Config {
             "clipboard_read_enabled" => cfg.clipboard_read_enabled = uia::parse_uia_flag(v),
             "clipboard_write_enabled" => cfg.clipboard_write_enabled = uia::parse_uia_flag(v),
             "kill_hotkey" => cfg.kill_hotkey = v.trim().to_string(),
+            "update_include_rc" => cfg.update_include_rc = uia::parse_uia_flag(v),
             _ => {}
         }
     }
