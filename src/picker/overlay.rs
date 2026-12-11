@@ -15,23 +15,49 @@ pub(super) unsafe extern "system" fn frame_proc(hwnd: Hwnd, msg: u32, w: usize, 
 /// 枠オーバーレイの塗り色を設定に合わせる。塗りは窓クラスの
 /// 背景ブラシが担うので、色が変わっていたらクラスブラシを
 /// 差し替える (古いブラシは破棄する)
-/// 今この瞬間に枠へ出す色。フラッシュ点灯中 (F1) は
-/// 白 (枠色自体が白なら黒) に差し替える
+/// フラッシュの点灯色 (枠色自体が白なら黒)
+fn flash_color(base: u32) -> u32 {
+    if base == 0x00FFFFFF {
+        0x00000000
+    } else {
+        0x00FFFFFF
+    }
+}
+
+/// COLORREF (0x00BBGGRR) 同士を t (0.0..=1.0) で補間する
+fn blend_color(from: u32, to: u32, t: f32) -> u32 {
+    let mut out = 0u32;
+    for shift in [0, 8, 16] {
+        let a = ((from >> shift) & 0xFF) as f32;
+        let b = ((to >> shift) & 0xFF) as f32;
+        out |= ((a + (b - a) * t).round() as u32) << shift;
+    }
+    out
+}
+
+/// カシャッのフェード時間 (白→枠色へ戻るまで)
+const FLASH_FADE_MS: u64 = 300;
+
+/// 今この瞬間に枠へ出す色 (F1)。カシャッのフェード中は
+/// 白から枠色へ補間し、拒否点滅の点灯中は白、それ以外は
+/// 枠色そのまま
 pub(super) fn effective_frame_color() -> u32 {
     let base = *shared().frame_color.lock().unwrap();
+    if let Some(start) = *FLASH_FADE_START.lock().unwrap() {
+        let t = (start.elapsed().as_millis() as f32 / FLASH_FADE_MS as f32).min(1.0);
+        return blend_color(flash_color(base), base, t);
+    }
     if *FLASH_ON.lock().unwrap() {
-        if base == 0x00FFFFFF {
-            0x00000000
-        } else {
-            0x00FFFFFF
-        }
+        flash_color(base)
     } else {
         base
     }
 }
 
 /// 共有枠フラッシュを開始する (F1、GUI スレッド専用)。
-/// 撮影は 1 回だけ約 240ms、拒否は 2 回点滅。連打で
+/// 撮影 (カシャッ) は白へ一気に変えて枠色へゆっくり
+/// フェードで戻し、拒否は白と枠色のカチカチ 2 回点滅。
+/// 見た目で区別できるようにするための使い分け。連打で
 /// チカチカしないよう種別ごとにクールダウンを置く。
 /// 共有していないときは枠自体が出ていないので何もしない
 pub(super) unsafe fn flash_start(hwnd: Hwnd, kind: usize) {
@@ -39,12 +65,12 @@ pub(super) unsafe fn flash_start(hwnd: Hwnd, kind: usize) {
         return;
     }
     let now = std::time::Instant::now();
-    // 撮影は 240ms 点灯して 1 ティックで消灯、拒否は
-    // 120ms 間隔で点灯→消灯→点灯→消灯 (3 ティック)
+    // 拒否は 120ms 間隔で点灯→消灯→点灯→消灯 (3 ティック)。
+    // 撮影はフェードで、30ms 間隔のティックが補間を進める
     let (last, cooldown_ms, ticks, interval_ms) = if kind == FLASH_REFUSAL {
         (&FLASH_LAST_REFUSAL, 1_500, 3, 120)
     } else {
-        (&FLASH_LAST_CAPTURE, 600, 1, 240)
+        (&FLASH_LAST_CAPTURE, 600, 0, 30)
     };
     {
         let mut last = last.lock().unwrap();
@@ -56,7 +82,13 @@ pub(super) unsafe fn flash_start(hwnd: Hwnd, kind: usize) {
         *last = Some(now);
     }
     *FLASH_TICKS_LEFT.lock().unwrap() = ticks;
-    *FLASH_ON.lock().unwrap() = true;
+    if kind == FLASH_REFUSAL {
+        *FLASH_FADE_START.lock().unwrap() = None;
+        *FLASH_ON.lock().unwrap() = true;
+    } else {
+        *FLASH_ON.lock().unwrap() = false;
+        *FLASH_FADE_START.lock().unwrap() = Some(now);
+    }
     SetTimer(hwnd, 3, interval_ms, 0);
     update_frame();
 }
@@ -67,12 +99,22 @@ pub(super) unsafe fn flash_reset(hwnd: Hwnd) {
     KillTimer(hwnd, 3);
     *FLASH_ON.lock().unwrap() = false;
     *FLASH_TICKS_LEFT.lock().unwrap() = 0;
+    *FLASH_FADE_START.lock().unwrap() = None;
 }
 
 /// フラッシュのティック (タイマ 3)。
 /// 点灯/消灯を切り替え、残りが無くなったら通常色へ戻して
 /// タイマを止める
 pub(super) unsafe fn flash_tick(hwnd: Hwnd) {
+    // カシャッのフェード中は補間を進め、終わったら止める
+    if let Some(start) = *FLASH_FADE_START.lock().unwrap() {
+        if start.elapsed() >= std::time::Duration::from_millis(FLASH_FADE_MS) {
+            *FLASH_FADE_START.lock().unwrap() = None;
+            KillTimer(hwnd, 3);
+        }
+        update_frame();
+        return;
+    }
     let left = {
         let mut left = FLASH_TICKS_LEFT.lock().unwrap();
         *left = left.saturating_sub(1);

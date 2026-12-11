@@ -425,6 +425,8 @@ static FLASH_ON: Mutex<bool> = Mutex::new(false);
 /// フラッシュのクールダウン用: 種別ごとの最終開始時刻
 static FLASH_LAST_CAPTURE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 static FLASH_LAST_REFUSAL: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// カシャッのフェード開始時刻 (Some の間、白→枠色へ補間する)
+static FLASH_FADE_START: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 /// 物理キルスイッチ (F2) を登録済みかどうか (GUI スレッド専用)
 static KILL_HOTKEY_REGISTERED: Mutex<bool> = Mutex::new(false);
 /// 色選択ダイアログのカスタム色パレット (ChooseColorW に渡す)
