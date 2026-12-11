@@ -60,7 +60,7 @@ pub struct Config {
     /// クリップボード書き込み (clipboard_write) を有効に
     /// するか (既定オフ、F4)。読み取りとは別トグル
     pub clipboard_write_enabled: bool,
-    /// 物理キルスイッチのホットキー (F2、既定 ctrl+alt+pause)。
+    /// 物理キルスイッチのホットキー (F2、既定 shift+f1)。
     /// 共有中だけ登録され、押すと即座に共有を止める。ini の
     /// kill_hotkey で変更でき、空にすれば無効。反映は再起動後
     pub kill_hotkey: String,
@@ -150,10 +150,10 @@ clipboard_read_enabled=0
 clipboard_write_enabled=0
 # kill_hotkey is the owner's emergency stop: while sharing,
 # pressing it stops sharing immediately (held buttons are
-# released, in-flight typing aborts). Default ctrl+alt+pause;
-# set e.g. kill_hotkey=ctrl+alt+f9 if your keyboard has no
-# Pause key, or leave it empty to disable. Applied at startup.
-kill_hotkey=ctrl+alt+pause
+# released, in-flight typing aborts). Default shift+f1;
+# set e.g. kill_hotkey=ctrl+alt+pause, or leave it empty
+# to disable. Applied at startup.
+kill_hotkey=shift+f1
 # update_include_rc=1 makes the update check consider RC
 # (prerelease) builds too, via the releases Atom feed.
 # Default 0:

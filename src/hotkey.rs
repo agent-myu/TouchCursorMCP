@@ -1,5 +1,5 @@
 //! 物理キルスイッチ (F2) のホットキー文字列の解釈。
-//! ini の kill_hotkey (例 "ctrl+alt+pause") を
+//! ini の kill_hotkey (例 "shift+f1") を
 //! RegisterHotKey の (修飾キー, 仮想キーコード) へ変換する
 //! 純粋ロジック。登録自体は picker 側が行う。
 
@@ -14,12 +14,13 @@ pub const MOD_WIN: u32 = 0x0008;
 /// MOD_NOREPEAT (押しっぱなしで連発させない)
 pub const MOD_NOREPEAT: u32 = 0x4000;
 
-/// 既定のキルスイッチ。Pause は通常の操作と衝突しにくく、
-/// 誤爆も少ない。キーボードに Pause が無い環境では ini で
-/// 変える (空にすれば無効)
-pub const DEFAULT_KILL_HOTKEY: &str = "ctrl+alt+pause";
+/// 既定のキルスイッチ。Shift+F1 はどのキーボードにもあり、
+/// 通常の操作で押されることがほぼ無い (当初案の
+/// Ctrl+Alt+Pause はノート PC に Pause キーが無くて没)。
+/// ini で変えられる (空にすれば無効)
+pub const DEFAULT_KILL_HOTKEY: &str = "shift+f1";
 
-/// "ctrl+alt+pause" 形式を (modifiers, vk) へ。空文字列は
+/// "shift+f1" 形式を (modifiers, vk) へ。空文字列は
 /// None (無効)。修飾キーなしの単独キーや未知のキー名も
 /// None (誤爆防止のため、最低 1 つの修飾キーを要求する)
 pub fn parse_hotkey(s: &str) -> Option<(u32, u32)> {
@@ -99,7 +100,7 @@ mod tests {
     fn parses_default() {
         assert_eq!(
             parse_hotkey(DEFAULT_KILL_HOTKEY),
-            Some((MOD_NOREPEAT | MOD_CONTROL | MOD_ALT, 0x13))
+            Some((MOD_NOREPEAT | MOD_SHIFT, 0x70))
         );
     }
 
