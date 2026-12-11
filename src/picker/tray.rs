@@ -226,6 +226,10 @@ pub(super) unsafe fn end_kill_capture(hwnd: Hwnd, spec: Option<String>) {
     *KILL_CAPTURING.lock().unwrap() = false;
     SetWindowTextW(GetDlgItem(hwnd, ID_KILL_CHANGE), wide("変更").as_ptr());
     let Some(spec) = spec else {
+        // 入力待ち開始時に外した登録を戻す
+        if shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
+            register_kill_hotkey(hwnd);
+        }
         set_status(hwnd, "キー設定をキャンセルしました");
         return;
     };

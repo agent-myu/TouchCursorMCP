@@ -250,10 +250,21 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             }
             0
         }
+        0x0008 => {
+            // WM_KILLFOCUS: キー入力待ち中に他へフォーカスが
+            // 移ったら自動キャンセル (待ち状態で残らないように)
+            if *KILL_CAPTURING.lock().unwrap() {
+                end_kill_capture(hwnd, None);
+            }
+            DefWindowProcW(hwnd, msg, w, l)
+        }
         WM_NOTIFY => {
             // タブの選択変更: 表示するグループを切り替える
             let hdr = &*(l as *const NmHdr);
             if hdr.id == ID_TAB as usize && hdr.code == TCN_SELCHANGE {
+                if *KILL_CAPTURING.lock().unwrap() {
+                    end_kill_capture(hwnd, None);
+                }
                 apply_tab(hwnd);
             }
             0
@@ -600,13 +611,21 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     ));
                 }
                 ID_KILL_CHANGE => {
-                    *KILL_CAPTURING.lock().unwrap() = true;
-                    SetWindowTextW(
-                        GetDlgItem(hwnd, ID_KILL_CHANGE),
-                        wide("キーを押してください…").as_ptr(),
-                    );
-                    set_status(hwnd, "キルスイッチに使うキーを押してください（Esc でキャンセル、Backspace で無効化）");
-                    SetFocus(hwnd);
+                    if *KILL_CAPTURING.lock().unwrap() {
+                        // 入力待ち中の再クリックはキャンセル
+                        end_kill_capture(hwnd, None);
+                    } else {
+                        *KILL_CAPTURING.lock().unwrap() = true;
+                        // 入力待ち中に現在のホットキーを押して
+                        // 共有が止まらないよう、一時的に登録を外す
+                        unregister_kill_hotkey(hwnd);
+                        SetWindowTextW(
+                            GetDlgItem(hwnd, ID_KILL_CHANGE),
+                            wide("キー入力待ち…").as_ptr(),
+                        );
+                        set_status(hwnd, "キルスイッチに使うキーを押してください（Esc でキャンセル、Backspace で無効化）");
+                        SetFocus(hwnd);
+                    }
                 }
                 ID_CONSOLE => {
                     // コンソール窓 (アクションログの表示先) の

@@ -123,7 +123,7 @@ the note in the Working loop section), `key {"keys":"ctrl+l"}`,
 disappear within the sharing scope — prefer this over sleep +
 repeated screenshots; timeout capped at 15000 ms),
 `clipboard_read` / `clipboard_write {"text": "..."}` (only when the
-owner has enabled them in the Settings tab; write + `key ctrl+v`
+owner has enabled them in the Sharing tab; write + `key ctrl+v`
 is the fast path for long text — see the type_text lag note;
 add `"secure": true` for secrets),
 `ime_status` (read the foreground window's IME state — open/closed

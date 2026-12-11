@@ -356,14 +356,14 @@ pub fn persist_gate_token_hash(hash: &str) {
     persist_ini_updates(&[("gate_token_hash", hash.to_string())]);
 }
 
-/// 有効/無効フラグ 1 行を ini に書き戻す (ピッカーでのチェック
-/// 変更時。uia_enabled / uia_invoke_enabled / show_console が共用)
 /// キルスイッチのホットキーを ini に書き戻す (キー設定 UI)。
 /// 空文字列は無効
 pub fn persist_kill_hotkey(spec: &str) {
     persist_ini_updates(&[("kill_hotkey", spec.to_string())]);
 }
 
+/// 有効/無効フラグ 1 行を ini に書き戻す (ピッカーでのチェック
+/// 変更時。uia_enabled / uia_invoke_enabled / show_console が共用)
 pub fn persist_bool_flag(key: &str, on: bool) {
     persist_ini_updates(&[(key, if on { "1".to_string() } else { "0".to_string() })]);
 }
