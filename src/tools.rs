@@ -954,7 +954,7 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
             if let Err(e) = uia_gate(shared, &scope) {
                 return err_logged(name, e);
             }
-            if !*shared.uia_invoke_enabled.lock().unwrap() {
+            if !shared.uia_invoke_enabled.load(std::sync::atomic::Ordering::SeqCst) {
                 return err_logged(
                     name,
                     "UIA operation is disabled: enable \"読取を有効にする\" and \"操作を有効にする\" in the TouchCursorMCP window first".into(),
@@ -1016,15 +1016,29 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string()),
             };
+            // タイムアウト後の暴走防止 (H-3): ワーカーへ期限と
+            // 「共有＋UIA 操作許可がまだ生きているか」の判定を
+            // 渡し、走査中と実行直前に確認させる
+            let invoke_timeout = std::time::Duration::from_secs(6);
+            let still_allowed = {
+                let sharing = shared.sharing.clone();
+                let invoke_enabled = shared.uia_invoke_enabled.clone();
+                std::sync::Arc::new(move || {
+                    sharing.load(std::sync::atomic::Ordering::SeqCst)
+                        && invoke_enabled.load(std::sync::atomic::Ordering::SeqCst)
+                })
+            };
             match uia_client::invoke_on_element(
                 target.hwnd,
                 &query,
                 action,
                 value,
-                std::time::Duration::from_secs(6),
+                invoke_timeout,
                 scope_region(shared, &scope),
                 move_req,
                 scope_limit_rect(shared, &scope),
+                std::time::Instant::now() + invoke_timeout,
+                still_allowed,
             ) {
                 Ok(out) => {
                     // 入力系ツールと同様、監査ログに 1 行残す

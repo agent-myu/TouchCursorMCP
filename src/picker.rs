@@ -2668,9 +2668,9 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
                     // を入れ直しても自動では戻らない (チェック
                     // し直すのが明示の許可になる)
                     let invoke_h = GetDlgItem(hwnd, ID_UIA_INVOKE);
-                    if !on && *s.uia_invoke_enabled.lock().unwrap() {
+                    if !on && s.uia_invoke_enabled.load(std::sync::atomic::Ordering::SeqCst) {
                         SendMessageW(invoke_h, BM_SETCHECK as u32, 0, 0);
-                        *s.uia_invoke_enabled.lock().unwrap() = false;
+                        s.uia_invoke_enabled.store(false, std::sync::atomic::Ordering::SeqCst);
                         persist_bool_flag("uia_invoke_enabled", false);
                         log_line("UI Automation (operate): disabled");
                     }
@@ -2692,7 +2692,7 @@ unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> 
                     // ときだけ
                     let s = shared();
                     let on = SendMessageW(GetDlgItem(hwnd, ID_UIA_INVOKE), BM_GETCHECK as u32, 0, 0) == 1;
-                    *s.uia_invoke_enabled.lock().unwrap() = on;
+                    s.uia_invoke_enabled.store(on, std::sync::atomic::Ordering::SeqCst);
                     persist_bool_flag("uia_invoke_enabled", on);
                     log_line(&format!(
                         "UI Automation (operate): {}",
@@ -3320,7 +3320,7 @@ pub fn run(shared: Arc<Shared>) {
         if *shared.uia_enabled.lock().unwrap() {
             SendMessageW(GetDlgItem(hwnd, ID_UIA_ENABLE), BM_SETCHECK as u32, 1, 0);
         }
-        if *shared.uia_invoke_enabled.lock().unwrap() {
+        if shared.uia_invoke_enabled.load(std::sync::atomic::Ordering::SeqCst) {
             SendMessageW(GetDlgItem(hwnd, ID_UIA_INVOKE), BM_SETCHECK as u32, 1, 0);
         }
         if *shared.uia_include_minimized.lock().unwrap() {
@@ -3344,7 +3344,7 @@ pub fn run(shared: Arc<Shared>) {
         // ない)
         if !*shared.uia_enabled.lock().unwrap() {
             SendMessageW(GetDlgItem(hwnd, ID_UIA_INVOKE), BM_SETCHECK as u32, 0, 0);
-            *shared.uia_invoke_enabled.lock().unwrap() = false;
+            shared.uia_invoke_enabled.store(false, std::sync::atomic::Ordering::SeqCst);
             EnableWindow(GetDlgItem(hwnd, ID_UIA_INVOKE), 0);
             SendMessageW(GetDlgItem(hwnd, ID_UIA_MINIMIZED), BM_SETCHECK as u32, 0, 0);
             *shared.uia_include_minimized.lock().unwrap() = false;

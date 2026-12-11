@@ -14,9 +14,37 @@
 //!   判断は lib (uia) が担い、ここは COM の実行に徹する
 
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use touchcursor_mcp::uia;
+
+/// UIA ワーカーの同時稼働上限 (H-3)。応答しないアプリに
+/// ぶら下がったワーカーはプロセス終了まで残り得るため、
+/// 無制限に spawn するとスレッドが際限なく増える。上限に
+/// 達したら新規ワーカーは作らず、即 busy として返す
+const MAX_UIA_WORKERS: usize = 4;
+static UIA_WORKERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// ワーカー枠の番人。ワーカースレッドへ move し、Drop で
+/// 枠を 1 つ戻す (パニックしても枠が漏れない)
+struct WorkerGuard;
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        UIA_WORKERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// ワーカー枠を 1 つ確保する。上限に達していたら None
+fn try_acquire_worker() -> Option<WorkerGuard> {
+    if UIA_WORKERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= MAX_UIA_WORKERS {
+        UIA_WORKERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        None
+    } else {
+        Some(WorkerGuard)
+    }
+}
 
 /// ui_list での 1 窓分の応答確認の結果
 #[derive(Clone, Debug)]
@@ -91,7 +119,13 @@ pub fn walk_window(
 /// 要素だけを候補にする (region scope の中心ルール)。
 /// move_req は move アクションの移動先、dest_limit は
 /// region / monitor scope での行き先の制限矩形 (移動後の
-/// 中心がその中になければ拒否する)
+/// 中心がその中になければ拒否する)。
+///
+/// deadline と still_allowed はタイムアウト後の暴走防止
+/// (H-3): 呼び出し側が timeout で諦めた後もワーカーは
+/// 走り続けるため、走査中とパターン実行直前に「期限内か・
+/// 共有と UIA 操作許可がまだ生きているか」を確認し、
+/// どちらかが切れていたら実行せずに中断する
 pub fn invoke_on_element(
     hwnd: i64,
     query: &uia::TargetQuery,
@@ -101,14 +135,38 @@ pub fn invoke_on_element(
     region: Option<uia::UiRect>,
     move_req: Option<uia::MoveRequest>,
     dest_limit: Option<uia::UiRect>,
+    deadline: Instant,
+    still_allowed: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> Result<InvokeOutcome, String> {
     #[cfg(windows)]
     {
-        win::invoke_on_element(hwnd, query, action, value, timeout, region, move_req, dest_limit)
+        win::invoke_on_element(
+            hwnd,
+            query,
+            action,
+            value,
+            timeout,
+            region,
+            move_req,
+            dest_limit,
+            deadline,
+            still_allowed,
+        )
     }
     #[cfg(not(windows))]
     {
-        let _ = (hwnd, query, action, value, timeout, region, move_req, dest_limit);
+        let _ = (
+            hwnd,
+            query,
+            action,
+            value,
+            timeout,
+            region,
+            move_req,
+            dest_limit,
+            deadline,
+            still_allowed,
+        );
         Err("UI Automation is only available on Windows".into())
     }
 }
@@ -230,11 +288,23 @@ mod win {
 
     pub fn probe_windows(hwnds: &[i64]) -> Vec<WindowProbe> {
         let n = hwnds.len();
+        // ワーカー枠が無ければ spawn せず、全窓「応答なし」で
+        // 即返す (H-3)
+        let Some(guard) = try_acquire_worker() else {
+            return hwnds
+                .iter()
+                .map(|_| WindowProbe {
+                    responded: false,
+                    element_count: None,
+                })
+                .collect();
+        };
         // 全体の期限: 窓が増えても際限なく待たない
         let overall = Duration::from_millis((1500 + 800 * n as u64).min(12_000));
         let (tx, rx) = mpsc::channel::<(usize, WindowProbe)>();
         let targets: Vec<i64> = hwnds.to_vec();
         std::thread::spawn(move || {
+            let _guard = guard;
             let (_com, uia) = match unsafe { new_uia() } {
                 Ok(pair) => pair,
                 Err(_) => return,
@@ -309,9 +379,21 @@ mod win {
         caps: uia::WalkCaps,
         region: Option<uia::UiRect>,
     ) -> WalkOutcome {
+        // ワーカー枠が無ければ spawn せず busy として即返す (H-3)
+        let Some(guard) = try_acquire_worker() else {
+            return WalkOutcome {
+                rows: Vec::new(),
+                truncated: true,
+                notes: vec![
+                    "UI Automation is busy (too many concurrent UIA operations); try again shortly"
+                        .into(),
+                ],
+            };
+        };
         let (tx, rx) = mpsc::channel::<WalkMsg>();
         let filter = filter.clone();
         std::thread::spawn(move || {
+            let _guard = guard;
             let (_com, uia) = match unsafe { new_uia() } {
                 Ok(pair) => pair,
                 Err(e) => {
@@ -436,13 +518,33 @@ mod win {
         region: Option<uia::UiRect>,
         move_req: Option<uia::MoveRequest>,
         dest_limit: Option<uia::UiRect>,
+        deadline: Instant,
+        still_allowed: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Result<InvokeOutcome, String> {
+        // ワーカー枠が無ければ spawn せず busy として即返す (H-3)
+        let Some(guard) = try_acquire_worker() else {
+            return Err(
+                "UI Automation is busy (too many concurrent UIA operations); try again shortly"
+                    .into(),
+            );
+        };
         let (tx, rx) = mpsc::channel::<Result<InvokeOutcome, String>>();
         let query = query.clone();
         let value = value.map(|v| v.to_string());
         std::thread::spawn(move || {
+            let _guard = guard;
             let result = unsafe {
-                do_invoke(hwnd, &query, action, value.as_deref(), region, move_req, dest_limit)
+                do_invoke(
+                    hwnd,
+                    &query,
+                    action,
+                    value.as_deref(),
+                    region,
+                    move_req,
+                    dest_limit,
+                    deadline,
+                    &still_allowed,
+                )
             };
             let _ = tx.send(result);
         });
@@ -463,7 +565,19 @@ mod win {
         region: Option<uia::UiRect>,
         move_req: Option<uia::MoveRequest>,
         dest_limit: Option<uia::UiRect>,
+        deadline: Instant,
+        still_allowed: &Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Result<InvokeOutcome, String> {
+        // 期限切れ・許可取り消しの判定 (H-3)。呼び出し側が
+        // タイムアウトで諦めた後や、持ち主が共有/UIA 操作を
+        // 切った後にパターンを実行しないための門番
+        let cancelled = || Instant::now() >= deadline || !still_allowed();
+        if cancelled() {
+            return Err(
+                "ui_invoke was cancelled before execution (timed out or permission revoked)"
+                    .into(),
+            );
+        }
         let (_com, uia) = new_uia()?;
         let root = element_from_hwnd(&uia, hwnd)?;
         let walker = uia
@@ -474,10 +588,17 @@ mod win {
         let mut found: Vec<(IUIAutomationElement, String, String)> = Vec::new();
         let mut visited = 0usize;
         let mut capped = false;
+        let mut aborted = false;
         traverse(&walker, &root, SEARCH_MAX_DEPTH, &mut |el, _depth| {
             visited += 1;
             if visited > SEARCH_MAX_VISITED {
                 capped = true;
+                return false;
+            }
+            // 走査中も定期的に門番を見る (要素ごとの Instant
+            // 取得は安い)。切れていたら即中断する
+            if cancelled() {
+                aborted = true;
                 return false;
             }
             let name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
@@ -511,6 +632,12 @@ mod win {
             }
             true
         });
+        if aborted {
+            return Err(
+                "ui_invoke was cancelled before execution (timed out or permission revoked)"
+                    .into(),
+            );
+        }
         let picked = match uia::pick_unique(found) {
             Ok(p) => p,
             Err(f) => {
@@ -546,6 +673,14 @@ mod win {
                     );
                 }
             }
+        }
+        // 実行直前の最終門番 (H-3): ここを過ぎたらパターンは
+        // 実行しない
+        if cancelled() {
+            return Err(
+                "ui_invoke was cancelled before execution (timed out or permission revoked)"
+                    .into(),
+            );
         }
         run_pattern(&el, action, value, move_req)?;
         Ok(InvokeOutcome {

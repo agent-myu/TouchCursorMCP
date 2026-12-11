@@ -51,8 +51,10 @@ pub struct Shared {
     pub server_error: Mutex<Option<String>>,
     /// 登録済みの公開鍵 (ペアリング承認で増える)
     pub keys: Mutex<Vec<ed25519_dalek::VerifyingKey>>,
-    /// 共有中かどうか (ピッカー窓の開始/停止で切り替える)
-    pub sharing: std::sync::atomic::AtomicBool,
+    /// 共有中かどうか (ピッカー窓の開始/停止で切り替える)。
+    /// Arc なのは、ui_invoke のワーカースレッドが実行直前に
+    /// 「まだ共有中か」を確認できるようにするため (H-3)
+    pub sharing: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// 共有範囲 ("screen" | "window" | "region" | "monitor")。
     /// ピッカー窓で持ち主が選ぶ
     pub scope: Mutex<String>,
@@ -105,8 +107,10 @@ pub struct Shared {
     /// UI Automation の操作 (ui_invoke) が有効か。読み取りとは
     /// 別のチェックボックス (ini の uia_invoke_enabled、既定
     /// オフ) で、uia_enabled もオンのときだけ効く。ui_invoke は
-    /// ピクセル経路を通らず要素を直接叩くため、門番を分けてある
-    pub uia_invoke_enabled: Mutex<bool>,
+    /// ピクセル経路を通らず要素を直接叩くため、門番を分けてある。
+    /// Arc<AtomicBool> なのは sharing と同じ理由 (H-3: ワーカー
+    /// がパターン実行直前に許可がまだ生きているか確認する)
+    pub uia_invoke_enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// 最小化中の窓を前面に移動可能にするか。読み取りとは
     /// 別のチェックボックス (ini の uia_include_minimized、
     /// 既定オフ) で、uia_enabled もオンのときだけ効く。
