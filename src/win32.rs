@@ -42,10 +42,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, DeleteMenu, EnumWindows, FindWindowW, GetForegroundWindow, GetSystemMenu,
-    GetSystemMetrics, GetWindowLongW, GetWindowPlacement, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, MessageBoxW,
-    SendMessageTimeoutW, SendMessageW, SetForegroundWindow, SetWindowTextW, ShowWindow,
-    GWL_EXSTYLE, IDOK, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_OKCANCEL,
+    GetSystemMetrics, GetWindow, GetWindowLongW, GetWindowPlacement, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    MessageBoxW, SendMessageTimeoutW, SendMessageW, SetForegroundWindow, SetWindowTextW,
+    ShowWindow, GW_OWNER, GWL_EXSTYLE, IDOK, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION,
+    MB_OK, MB_OKCANCEL,
     MF_BYCOMMAND, MONITORINFOF_PRIMARY, SC_CLOSE, SMTO_ABORTIFHUNG, SM_CXVIRTUALSCREEN,
     SM_CXSCREEN, SM_CYVIRTUALSCREEN, SM_CYSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
     SW_RESTORE, SW_SHOW, WHEEL_DELTA, WINDOWPLACEMENT, WM_GETTEXTLENGTH, WM_IME_CONTROL,
@@ -735,6 +736,24 @@ pub fn window_normal_rect(hwnd: i64) -> Option<Rect> {
             return None;
         }
         Some(r)
+    }
+}
+
+/// 現在のフォアグラウンド窓の hwnd (無ければ 0)。
+/// type_text / key の scope 強制 (C-1) で、入力先が共有範囲
+/// 内の窓であることの確定チェックに使う
+pub fn foreground_window() -> i64 {
+    unsafe { hwnd_value(GetForegroundWindow()) as i64 }
+}
+
+/// 窓の所有者 (GW_OWNER) の hwnd (無ければ 0)。モーダル
+/// ダイアログは所有者の一部として扱う判定に使う
+pub fn window_owner(hwnd: i64) -> i64 {
+    unsafe {
+        match GetWindow(hwnd_of(hwnd as Hwnd), GW_OWNER) {
+            Ok(owner) => hwnd_value(owner) as i64,
+            Err(_) => 0,
+        }
     }
 }
 

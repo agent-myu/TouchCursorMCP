@@ -205,6 +205,117 @@ pub fn pointer_origin_unchecked(args: &serde_json::Value) -> Option<(i32, i32)> 
     win32::window_rect(target.hwnd).map(|r| (r.left, r.top))
 }
 
+/// type_text / key の入力先を確定する (C-1)。キー入力は
+/// フォアグラウンド窓へ届くため、クリック系の点チェックに
+/// 相当する強制がここに要る。2 段階で確認する:
+///
+/// - 窓指定 (hwnd / title_contains) がある場合: activate_window
+///   と同じ scope 規則で前チェックし (最小化窓は復元後矩形で
+///   判定)、範囲外なら前面化せずエラー。範囲内なら必要に応じ
+///   前面化し、GetForegroundWindow が対象窓になったことを
+///   確定チェックしてから戻る。前面化に失敗したらエラーで、
+///   入力は送らない。scope=window では所有ダイアログ
+///   (GW_OWNER == 共有窓) が前面にある場合も対象とみなす
+///   (モーダルダイアログは共有窓の一部)
+/// - 窓指定が無い場合: scope が画面全体でなければ、現在の
+///   フォアグラウンド窓が scope 内であることを確認する。
+///   範囲外なら勝手に前面化せずエラー (持ち主が今使っている
+///   窓へ入力を送らないため)
+pub fn prepare_key_target(
+    shared: &Shared,
+    scope: &str,
+    args: &serde_json::Value,
+) -> Result<(), String> {
+    let hwnd_arg = args.get("hwnd").and_then(|v| v.as_i64());
+    let title_arg = args.get("title_contains").and_then(|v| v.as_str());
+    if hwnd_arg.is_none() && title_arg.is_none() {
+        // 窓指定なし: 現在のフォアグラウンド窓が scope 内かだけ見る
+        return match scope {
+            "window" => {
+                let shared_hwnd = *shared.shared_hwnd.lock().unwrap();
+                let fg = win32::foreground_window();
+                if fg != 0
+                    && (Some(fg) == shared_hwnd
+                        || Some(win32::window_owner(fg)) == shared_hwnd)
+                {
+                    Ok(())
+                } else {
+                    Err("scope=window: the foreground window is not the shared window; pass hwnd/title_contains to target it explicitly".into())
+                }
+            }
+            "region" | "monitor" => {
+                let Some(region) = shared.fixed_scope_rect() else {
+                    return Err(format!("scope={}: no {} selected", scope, scope));
+                };
+                let fg = win32::foreground_window();
+                match win32::window_rect(fg) {
+                    Some(r) if fg != 0 && r.intersect(&region).is_some() => Ok(()),
+                    _ => Err(format!(
+                        "scope={}: the foreground window is outside the shared {}; pass hwnd/title_contains to target a window inside it",
+                        scope, scope
+                    )),
+                }
+            }
+            _ => Ok(()),
+        };
+    }
+    // 窓指定あり: 前チェック (activate_window と同じ scope 規則)
+    let wins = win32::list_windows();
+    let target = if let Some(hwnd) = hwnd_arg {
+        wins.iter().find(|w| w.hwnd == hwnd)
+    } else {
+        wins.iter().find(|w| w.title.contains(title_arg.unwrap()))
+    };
+    let Some(target) = target else {
+        return Err("window not found".into());
+    };
+    if scope == "window" && Some(target.hwnd) != *shared.shared_hwnd.lock().unwrap() {
+        return Err("scope=window: only the shared window can be targeted".into());
+    }
+    if scope == "region" || scope == "monitor" {
+        let Some(region) = shared.fixed_scope_rect() else {
+            return Err(format!("scope={}: no {} selected", scope, scope));
+        };
+        let check_rect = if target.minimized {
+            win32::window_normal_rect(target.hwnd).unwrap_or(target.rect)
+        } else {
+            target.rect
+        };
+        if check_rect.intersect(&region).is_none() {
+            return Err(format!(
+                "scope={}: window is outside the shared {}",
+                scope, scope
+            ));
+        }
+    }
+    // 前面化＋確定チェック。フォーカスの移行は非同期に効く
+    // ことがあるため、短く粘って確認する
+    let is_target_fg = |fg: i64| {
+        fg == target.hwnd
+            || (scope == "window" && win32::window_owner(fg) == target.hwnd)
+    };
+    if !is_target_fg(win32::foreground_window()) {
+        if !win32::activate_window(target.hwnd) {
+            return Err("window is gone".into());
+        }
+        let mut ok = false;
+        for _ in 0..30 {
+            if is_target_fg(win32::foreground_window()) {
+                ok = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if !ok {
+            return Err(
+                "could not bring the target window to the foreground; no input was sent"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// 原点があれば窓内座標として絶対座標へ直し、無ければ
 /// (絶対座標指定なら) そのまま返す
 pub fn resolve_point(origin: Option<(i32, i32)>, x: i32, y: i32) -> (i32, i32) {
@@ -626,6 +737,12 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
             let Some(text) = args.get("text").and_then(|v| v.as_str()) else {
                 return err_logged(name, "text is required".into());
             };
+            // 入力先の確定 (C-1): 窓指定があれば scope 内か
+            // 確認して前面化し、無ければ現在のフォアグラウンド
+            // 窓が scope 内であることを確認する
+            if let Err(e) = prepare_key_target(shared, &scope, args) {
+                return err_logged(name, e);
+            }
             // secure: true なら内容をログに一切出さない (パスワード
             // や認証コード用)。省略時は false
             let secure = args
@@ -697,6 +814,21 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
             let Some(keys) = args.get("keys").and_then(|v| v.as_str()) else {
                 return err_logged(name, "keys is required".into());
             };
+            // OS 脱出ショートカットは、共有範囲が画面全体で
+            // ないとき禁止する (C-1: フォーカスが範囲外へ出て
+            // 以後の入力が範囲外の窓へ届くのを防ぐ)
+            if scope != "screen" && touchcursor_mcp::keyspec::is_escape_combo(keys) {
+                return err_logged(
+                    name,
+                    format!(
+                        "scope={}: OS escape shortcuts (win+..., alt+tab, alt+esc, ctrl+esc) are not allowed",
+                        scope
+                    ),
+                );
+            }
+            if let Err(e) = prepare_key_target(shared, &scope, args) {
+                return err_logged(name, e);
+            }
             match win32::key_combo(keys) {
                 Ok(()) => {
                     log_line(&format!("key: {}", keys));
@@ -1028,10 +1160,10 @@ pub fn tools_list() -> serde_json::Value {
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!([]))},
             {"name": "scroll", "description": "Scroll the wheel at screen coordinates (notches, negative = down). Optional hwnd or title_contains targets a window: x/y are then relative to that window's top-left, resolved at execution time.",
              "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "notches": {"type": "integer"}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["x", "y"]))},
-            {"name": "type_text", "description": "Type a Unicode string. While typing, the target window's IME is closed (and restored afterwards), so the text lands exactly as given instead of being caught by IME conversion. The action log normally records the typed text (first 100 characters plus the total length); pass \"secure\": true for secrets such as passwords or one-time codes - the log then records only \"(secure, N chars)\" and never the content.",
-             "inputSchema": s(serde_json::json!({"text": {"type": "string"}, "secure": {"type": "boolean"}}), serde_json::json!(["text"]))},
-            {"name": "key", "description": "Press a key or combo like \"ctrl+l\", \"enter\", \"alt+tab\".",
-             "inputSchema": s(serde_json::json!({"keys": {"type": "string"}}), serde_json::json!(["keys"]))},
+            {"name": "type_text", "description": "Type a Unicode string into the foreground window. Optional hwnd or title_contains targets a window instead: it must lie inside the sharing scope (same rules as activate_window), is brought to the front first, and typing only proceeds once it actually is the foreground window. Without a window target, the current foreground window must already be inside the sharing scope (except in screen scope); otherwise the call fails without typing. While typing, the target window's IME is closed (and restored afterwards), so the text lands exactly as given instead of being caught by IME conversion. The action log normally records the typed text (first 100 characters plus the total length); pass \"secure\": true for secrets such as passwords or one-time codes - the log then records only \"(secure, N chars)\" and never the content.",
+             "inputSchema": s(serde_json::json!({"text": {"type": "string"}, "secure": {"type": "boolean"}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["text"]))},
+            {"name": "key", "description": "Press a key or combo like \"ctrl+l\" or \"enter\" in the foreground window. Optional hwnd or title_contains targets a window instead, with the same scope and bring-to-front rules as type_text. Without a window target, the current foreground window must already be inside the sharing scope (except in screen scope). OS escape shortcuts (win+..., alt+tab, alt+esc, ctrl+esc) are refused unless the whole screen is shared.",
+             "inputSchema": s(serde_json::json!({"keys": {"type": "string"}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["keys"]))},
             {"name": "ime_status", "description": "Read the foreground window's IME state: open/closed and the conversion mode (hiragana / katakana / alphanumeric), decoded from the raw IME_CMODE flags. Read-only; never changes the IME state. Returns mode \"unavailable\" with a note when the state cannot be read (e.g. the foreground window has no IME window).",
              "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},
             {"name": "ui_list", "description": "List the windows UI Automation can see within the sharing scope (hwnd, title, process id, bounding rect, whether UIA answered, rough element count). Read-only. In region scope only windows overlapping the shared region are listed - except minimized windows, which are always listed in region / monitor scope too (their rectangle is the off-screen dummy; a window's existence is not gated, though reading or operating it while minimized still is). Requires the owner to have enabled UI Automation in the bridge window.",
