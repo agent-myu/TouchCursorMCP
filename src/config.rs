@@ -267,9 +267,9 @@ static INI_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// std::fs::rename は Windows では MoveFileEx の
 /// REPLACE_EXISTING に当たる。失敗したら一時ファイルを消す
 /// (呼び出し側は従来どおり結果を見ない)
-fn write_ini(path: &std::path::Path, content: &str) {
+fn write_atomic(path: &std::path::Path, content: &str, tmp_ext: &str) -> std::io::Result<()> {
     use std::io::Write;
-    let tmp = path.with_extension("ini.tmp");
+    let tmp = path.with_extension(tmp_ext);
     let result = (|| -> std::io::Result<()> {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(content.as_bytes())?;
@@ -279,6 +279,13 @@ fn write_ini(path: &std::path::Path, content: &str) {
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn write_ini(path: &std::path::Path, content: &str) {
+    if let Err(e) = write_atomic(path, content, "ini.tmp") {
+        crate::state::log_line(&format!("ini write failed: {}", e));
     }
 }
 
@@ -303,37 +310,43 @@ fn load_ledger() -> Ledger {
         crate::state::log_line(&format!("wrote default ledger: {}", path.display()));
         return Ledger::default();
     }
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let fail = |e: String| -> ! {
+        crate::win32::message_box(
+            &format!(
+                "TouchCursorMCP.json を読み込めませんでした。\n{}\n\n{}",
+                path.display(),
+                e
+            ),
+            "TouchCursorMCP",
+        );
+        std::process::exit(1);
+    };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) => fail(e.to_string()),
+    };
     match authledger::parse(&text) {
         Ok(l) => l,
-        Err(e) => {
-            eprintln!("TouchCursorMCP.json is broken ({}): {}", path.display(), e);
-            std::process::exit(1);
-        }
+        Err(e) => fail(e),
     }
 }
 
 /// 認証台帳へ書き戻す (ペアリング承認・鍵削除・手動登録・
 /// ゲートトークン発行/無効化時)。INI_LOCK を共用して直列化し、
 /// 一時ファイル経由で原子的に置き換える
-pub fn persist_auth(keys: &[KeyEntry], gate_token_hash: &str) {
+pub fn persist_auth(keys: &[KeyEntry], gate_token_hash: &str) -> bool {
     let _guard = INI_LOCK.lock().unwrap();
     let path = exe_dir().join("TouchCursorMCP.json");
     let ledger = Ledger {
         keys: keys.to_vec(),
         gate_token_hash: gate_token_hash.to_string(),
     };
-    let tmp = path.with_extension("json.tmp");
-    use std::io::Write;
-    let result = (|| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(authledger::serialize(&ledger).as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, &path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    match write_atomic(&path, &authledger::serialize(&ledger), "json.tmp") {
+        Ok(()) => true,
+        Err(e) => {
+            crate::state::log_line(&format!("ledger write failed: {}", e));
+            false
+        }
     }
 }
 
@@ -385,8 +398,6 @@ pub fn persist_public_settings(enabled: bool, port: u16) {
         ("public_port", port.to_string()),
     ]);
 }
-
-/// ゲートトークンのハッシュを ini に書き戻す (発行/無効化時)
 
 /// キルスイッチのホットキーを ini に書き戻す (キー設定 UI)。
 /// 空文字列は無効

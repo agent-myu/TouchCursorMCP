@@ -101,11 +101,11 @@ pub(super) unsafe fn public_settings_from_ui(hwnd: Hwnd) -> (bool, u16) {
 }
 
 /// 現在の鍵一覧とゲートトークンハッシュを台帳へ書き戻す
-pub(super) fn persist_current_auth() {
+pub(super) fn persist_current_auth() -> bool {
     let s = shared();
     let keys = s.keys.lock().unwrap().clone();
     let hash = s.gate_token_hash.lock().unwrap().clone();
-    persist_auth(&keys, &hash);
+    persist_auth(&keys, &hash)
 }
 
 pub(super) unsafe fn refresh_key_list(hwnd: Hwnd) {
@@ -183,6 +183,7 @@ pub(super) unsafe fn add_manual_key(hwnd: Hwnd) {
             name = parts[2..].join(" ");
         }
     }
+    let name = netprofile::sanitize_display_name(&name, 64);
     let added = {
         let s = shared();
         let mut keys = s.keys.lock().unwrap();
@@ -199,7 +200,11 @@ pub(super) unsafe fn add_manual_key(hwnd: Hwnd) {
         }
     };
     if added {
-        persist_current_auth();
+        if !persist_current_auth() {
+            set_status(hwnd, "台帳への保存に失敗しました（ログ参照）");
+            refresh_key_list(hwnd);
+            return;
+        }
         SetWindowTextW(GetDlgItem(hwnd, ID_KEY_MANUAL_EDIT), wide("").as_ptr());
         SetWindowTextW(GetDlgItem(hwnd, ID_KEY_MANUAL_NAME), wide("").as_ptr());
         log_line(&format!("key registered manually: {}", auth::fingerprint(&key)));

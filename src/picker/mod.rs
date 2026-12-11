@@ -893,7 +893,9 @@ pub fn run(shared: Arc<Shared>) {
         // でも生 base64 でも可、名前は任意 (コメントが初期値)
         child(hwnd, "STATIC", "公開鍵を手動で登録（ssh-ed25519 … または base64）", 0, 16, 212, 368, 20, ID_KEY_MANUAL_LABEL);
         child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 232, 368, 22, ID_KEY_MANUAL_EDIT); // ES_AUTOHSCROLL | WS_BORDER
-        child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 258, 240, 22, ID_KEY_MANUAL_NAME);
+        let name_edit = child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 258, 240, 22, ID_KEY_MANUAL_NAME);
+        // EM_SETCUEBANNER: 名前欄だと分かる薄文字
+        SendMessageW(name_edit, 0x1501, 1, wide("名前（省略可）").as_ptr() as isize);
         child(hwnd, "BUTTON", "名前を付けて登録", 0, 264, 257, 120, 24, ID_KEY_MANUAL_ADD);
         // 公開ポート (Tailscale Funnel の転送先) の節。有効化と
         // ポートとゲートトークンの管理だけを置き、Funnel 自体の

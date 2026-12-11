@@ -44,7 +44,7 @@ pub fn default_text() -> String {
 pub fn parse(text: &str) -> Result<Ledger, String> {
     let v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let version = v.get("version").and_then(Value::as_u64).unwrap_or(0);
-    if version > 1 {
+    if version != 1 {
         return Err(format!("unsupported ledger version {}", version));
     }
     let mut ledger = Ledger {
@@ -100,6 +100,7 @@ pub fn serialize(ledger: &Ledger) -> String {
         "version": 1,
         "keys": keys,
         "gate_token_hash": ledger.gate_token_hash,
+        // 将来 bearer トークンを載せるときはここを実データにする
         "tokens": [],
     });
     serde_json::to_string_pretty(&v).unwrap() + "\n"
