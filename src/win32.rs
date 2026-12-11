@@ -481,8 +481,13 @@ pub fn ime_status() -> ImeStatus {
 /// 未確定文字列として取り込まれ、ひらがなに変換されてしまう
 /// (実機確認、v0.4.2)。IME の状態取得・変更に失敗しても注入は
 /// 続行し、失敗の旨は note コールバックで呼び出し側 (ログ) へ
-/// 伝える。自分が閉じた IME の復帰は、注入が失敗しても必ず試みる
-pub fn type_text(text: &str, note: &dyn Fn(&str)) -> Result<(), String> {
+/// 伝える。自分が閉じた IME の復帰は、注入が失敗しても必ず試みる。
+/// still_allowed が false になったら (共有停止) 即中断する
+pub fn type_text(
+    text: &str,
+    note: &dyn Fn(&str),
+    still_allowed: &dyn Fn() -> bool,
+) -> Result<(), String> {
     // --- IME を一時的に閉じる ---
     let ime_wnd = foreground_ime_wnd();
     let mut closed_by_us = false;
@@ -516,7 +521,18 @@ pub fn type_text(text: &str, note: &dyn Fn(&str)) -> Result<(), String> {
     // なった)。文字間に 3ms 空ける: 75 文字でも 1 秒に収まる
     let mut result = Ok(());
     let mut first = true;
+    let total = text.chars().count();
+    let mut typed = 0usize;
     for ch in text.chars() {
+        // 共有が止まったら即中断する (M-2)。IME の復帰は
+        // 下の共通経路で必ず行われる
+        if !still_allowed() {
+            result = Err(format!(
+                "type_text aborted: sharing stopped ({} of {} chars typed)",
+                typed, total
+            ));
+            break;
+        }
         if !first {
             std::thread::sleep(std::time::Duration::from_millis(3));
         }
@@ -531,6 +547,7 @@ pub fn type_text(text: &str, note: &dyn Fn(&str)) -> Result<(), String> {
             result = Err(e);
             break;
         }
+        typed += 1;
     }
 
     // --- 自分が閉じた IME を元に戻す (注入の成否によらず必ず) ---

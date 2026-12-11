@@ -773,6 +773,10 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
             let Some(text) = args.get("text").and_then(|v| v.as_str()) else {
                 return err_logged(name, "text is required".into());
             };
+            // 1 回の文字数上限 (M-2)
+            if let Err(e) = touchcursor_mcp::limits::check_type_text_len(text) {
+                return err_logged(name, e);
+            }
             // 入力先の確定 (C-1): 窓指定があれば scope 内か
             // 確認して前面化し、無ければ現在のフォアグラウンド
             // 窓が scope 内であることを確認する
@@ -790,7 +794,10 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
             let st = win32::ime_status();
             let ime_label = ime::describe(st.open, st.conversion_mode);
             // IME の一時クローズにまつわる注意はアクションログへ出す
-            match win32::type_text(text, &|msg| log_line(msg)) {
+            let sharing = shared.sharing.clone();
+            match win32::type_text(text, &|msg| log_line(msg), &move || {
+                sharing.load(std::sync::atomic::Ordering::SeqCst)
+            }) {
                 Ok(()) => {
                     if secure {
                         // 秘密は文字数だけを記録する (v0.11.5)
@@ -1107,6 +1114,10 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
             let Some(ops) = args.get("ops").and_then(|v| v.as_array()) else {
                 return err_logged(name, "ops is required (an array of {tool, args})".into());
             };
+            // 1 回の op 数上限 (M-2)
+            if let Err(e) = touchcursor_mcp::limits::check_batch_len(ops.len()) {
+                return err_logged(name, e);
+            }
             let mut results: Vec<serde_json::Value> = Vec::new();
             let mut stopped_at: Option<usize> = None;
             for (i, op) in ops.iter().enumerate() {
@@ -1210,7 +1221,7 @@ pub fn tools_list() -> serde_json::Value {
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!([]))},
             {"name": "scroll", "description": "Scroll the wheel at screen coordinates (notches, negative = down). Optional hwnd or title_contains targets a window: x/y are then relative to that window's top-left, resolved at execution time.",
              "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "notches": {"type": "integer"}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["x", "y"]))},
-            {"name": "type_text", "description": "Type a Unicode string into the foreground window. Optional hwnd or title_contains targets a window instead: it must lie inside the sharing scope (same rules as activate_window), is brought to the front first, and typing only proceeds once it actually is the foreground window. Without a window target, the current foreground window must already be inside the sharing scope (except in screen scope); otherwise the call fails without typing. While typing, the target window's IME is closed (and restored afterwards), so the text lands exactly as given instead of being caught by IME conversion. The action log normally records the typed text (first 100 characters plus the total length); pass \"secure\": true for secrets such as passwords or one-time codes - the log then records only \"(secure, N chars)\" and never the content.",
+            {"name": "type_text", "description": "Type a Unicode string into the foreground window. Optional hwnd or title_contains targets a window instead: it must lie inside the sharing scope (same rules as activate_window), is brought to the front first, and typing only proceeds once it actually is the foreground window. Without a window target, the current foreground window must already be inside the sharing scope (except in screen scope); otherwise the call fails without typing. While typing, the target window's IME is closed (and restored afterwards), so the text lands exactly as given instead of being caught by IME conversion. At most 4000 characters per call; if the owner stops sharing mid-typing, typing aborts immediately. The action log normally records the typed text (first 100 characters plus the total length); pass \"secure\": true for secrets such as passwords or one-time codes - the log then records only \"(secure, N chars)\" and never the content.",
              "inputSchema": s(serde_json::json!({"text": {"type": "string"}, "secure": {"type": "boolean"}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["text"]))},
             {"name": "key", "description": "Press a key or combo like \"ctrl+l\" or \"enter\" in the foreground window. Optional hwnd or title_contains targets a window instead, with the same scope and bring-to-front rules as type_text. Without a window target, the current foreground window must already be inside the sharing scope (except in screen scope). OS escape shortcuts (win+..., alt+tab, alt+esc, ctrl+esc) are refused unless the whole screen is shared.",
              "inputSchema": s(serde_json::json!({"keys": {"type": "string"}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}}), serde_json::json!(["keys"]))},
@@ -1222,7 +1233,7 @@ pub fn tools_list() -> serde_json::Value {
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name_contains": {"type": "string"}, "control_type": {"type": "string"}, "max_depth": {"type": "integer"}, "max_items": {"type": "integer"}}), serde_json::json!([]))},
             {"name": "ui_invoke", "description": "Act on ONE UI Automation element via its pattern - NOT via pixel input. The element is re-resolved at execution time within one window (hwnd or title_contains; in window scope the shared window is the default and the only target), matched by name (exact match unless name_contains is true) plus optional control_type; the call fails if zero or several elements match. Actions: invoke (Invoke pattern), toggle (Toggle), expand / collapse (ExpandCollapse), select (SelectionItem), set_value (Value; requires \"value\"), move (Transform; requires \"x\" and \"y\" as absolute screen coordinates, optional \"width\" / \"height\" keep the current size when omitted - use it on the window element itself to move a window), restore (Window pattern; un-minimizes the window element itself). This bypasses the pixel path entirely: it can act on covered or off-screen elements. In region scope the target window must overlap the shared region, and only elements whose bounding-rect center lies inside the region can match; in region / monitor scope a move destination is refused unless the moved element's center stays inside the shared scope. In region / monitor scope a minimized window is not a target for reading or operation - except that restore may be used on it when the owner has enabled bringing minimized windows to the front; after a restore the normal scope rules apply to its real rectangle. Requires BOTH UI Automation and UIA operation to be enabled by the owner in the bridge window.",
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name": {"type": "string"}, "name_contains": {"type": "boolean"}, "control_type": {"type": "string"}, "action": {"type": "string", "enum": ["invoke", "toggle", "expand", "collapse", "select", "set_value", "move", "restore"]}, "value": {"type": "string"}, "x": {"type": "integer"}, "y": {"type": "integer"}, "width": {"type": "integer"}, "height": {"type": "integer"}}), serde_json::json!(["name", "action"]))},
-            {"name": "batch", "description": "Run several input tools in order as one call: {\"ops\": [{\"tool\": \"click\", \"args\": {...}}, ...]}. Only input tools are allowed (click, mouse_move, scroll, drag, mouse_down, mouse_up, key, type_text, activate_window). Each op goes through the normal dispatch (sharing gate, scope checks, action log). Stops at the first error; the result lists every op as ok / error / skipped.",
+            {"name": "batch", "description": "Run several input tools in order as one call: {\"ops\": [{\"tool\": \"click\", \"args\": {...}}, ...]}. Only input tools are allowed (click, mouse_move, scroll, drag, mouse_down, mouse_up, key, type_text, activate_window). Each op goes through the normal dispatch (sharing gate, scope checks, action log). At most 64 ops per call. Stops at the first error; the result lists every op as ok / error / skipped.",
              "inputSchema": s(serde_json::json!({"ops": {"type": "array", "items": {"type": "object", "properties": {"tool": {"type": "string"}, "args": {"type": "object"}}, "required": ["tool"]}}}), serde_json::json!(["ops"]))}
         ]
     })
