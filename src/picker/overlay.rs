@@ -43,7 +43,8 @@ const FLASH_FADE_MS: u64 = 300;
 /// 枠色そのまま
 pub(super) fn effective_frame_color() -> u32 {
     let base = *shared().frame_color.lock().unwrap();
-    if let Some(start) = *FLASH_FADE_START.lock().unwrap() {
+    let fade_start = *FLASH_FADE_START.lock().unwrap();
+    if let Some(start) = fade_start {
         let t = (start.elapsed().as_millis() as f32 / FLASH_FADE_MS as f32).min(1.0);
         return blend_color(flash_color(base), base, t);
     }
@@ -106,8 +107,11 @@ pub(super) unsafe fn flash_reset(hwnd: Hwnd) {
 /// 点灯/消灯を切り替え、残りが無くなったら通常色へ戻して
 /// タイマを止める
 pub(super) unsafe fn flash_tick(hwnd: Hwnd) {
-    // カシャッのフェード中は補間を進め、終わったら止める
-    if let Some(start) = *FLASH_FADE_START.lock().unwrap() {
+    // カシャッのフェード中は補間を進め、終わったら止める。
+    // ガードを if let のスクルーティニに置くとブロック末尾まで
+    // 生きて、中の再 lock で自己デッドロックするので先に写す
+    let fade_start = *FLASH_FADE_START.lock().unwrap();
+    if let Some(start) = fade_start {
         if start.elapsed() >= std::time::Duration::from_millis(FLASH_FADE_MS) {
             *FLASH_FADE_START.lock().unwrap() = None;
             KillTimer(hwnd, 3);
