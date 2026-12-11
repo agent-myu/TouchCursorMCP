@@ -53,6 +53,11 @@ fn run_curl(args: &[&str]) -> Result<std::process::Output, String> {
     std::process::Command::new(system32_exe("curl.exe"))
         .args(["--proto", "=https", "--proto-redir", "=https"])
         .args(args)
+        // 標準入出力は継承しない: Windows サブシステム＋
+        // コンソール無しの状態では親の std ハンドルが無効で、
+        // 継承させると CreateProcess が ERROR_INVALID_HANDLE
+        // (os error 6) で失敗する (実機で tar 起動時に発生)
+        .stdin(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("curl.exe を起動できませんでした: {}", e))
@@ -154,6 +159,11 @@ fn download_and_replace_in(tag: &str, dir: &std::path::Path) -> Result<Vec<Strin
     }
     let ex = std::process::Command::new(system32_exe("tar.exe"))
         .args(["-xf", zip.to_str().unwrap_or(""), "-C", dir.to_str().unwrap_or("")])
+        // std ハンドル継承で os error 6 になるため null にする
+        // (curl 側のコメント参照)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .status()
         .map_err(|e| format!("tar.exe を起動できませんでした: {}", e))?;
