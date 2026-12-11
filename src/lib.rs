@@ -14,3 +14,4 @@ pub mod scope;
 pub mod trayimg;
 pub mod uia;
 pub mod update;
+pub mod waitfor;

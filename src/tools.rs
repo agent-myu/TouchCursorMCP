@@ -7,6 +7,7 @@ use touchcursor_mcp::ime;
 use touchcursor_mcp::logtext;
 use touchcursor_mcp::pointer;
 use touchcursor_mcp::uia;
+use touchcursor_mcp::waitfor;
 
 use crate::state::{log_line, one_line, Shared, UiaSnapshot};
 use crate::uia_bridge::{publish_uia_snapshot, scope_limit_rect, scope_region, uia_acquire_detail, uia_acquire_list, uia_gate, uia_target_window, uia_target_window_for_restore};
@@ -69,6 +70,26 @@ pub fn tool_image(bytes: Vec<u8>, mime: &str, meta: serde_json::Value) -> serde_
         ],
         "isError": false
     })
+}
+
+/// list_windows / wait_for 共通の scope フィルタ。
+/// 矩形/モニタモードは「面積の委譲」: 共有矩形と交差する
+/// 窓だけを返す。矩形と無関係な窓の題名は渡さない
+/// (窓モードのプライバシー方針は維持)。窓モードでは共有窓
+/// だけを返す。他の窓の題名は持ち主のプライバシーなので、
+/// 共有していない窓は操作側に渡さない
+pub fn scope_filtered_windows(shared: &Shared, scope: &str) -> Vec<win32::WindowInfo> {
+    let mut wins = win32::list_windows();
+    if scope == "region" || scope == "monitor" {
+        match shared.fixed_scope_rect() {
+            Some(region) => wins.retain(|w| w.rect.intersect(&region).is_some()),
+            None => wins.clear(),
+        }
+    } else if scope == "window" {
+        let hwnd = *shared.shared_hwnd.lock().unwrap();
+        wins.retain(|w| Some(w.hwnd) == hwnd);
+    }
+    wins
 }
 
 pub fn check_point_scope(shared: &Shared, x: i32, y: i32) -> Result<(), String> {
@@ -472,21 +493,7 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
             }
         }
         "list_windows" => {
-            let mut wins = win32::list_windows();
-            if scope == "region" || scope == "monitor" {
-                // 矩形/モニタモードは「面積の委譲」: 共有矩形と交差する
-                // 窓だけを返す。矩形と無関係な窓の題名は渡さない
-                // (窓モードのプライバシー方針は維持)
-                match shared.fixed_scope_rect() {
-                    Some(region) => wins.retain(|w| w.rect.intersect(&region).is_some()),
-                    None => wins.clear(),
-                }
-            } else if scope == "window" {
-                // 窓モードでは共有窓だけを返す。他の窓の題名は持ち主の
-                // プライバシーなので、共有していない窓は操作側に渡さない
-                let hwnd = *shared.shared_hwnd.lock().unwrap();
-                wins.retain(|w| Some(w.hwnd) == hwnd);
-            }
+            let wins = scope_filtered_windows(shared, &scope);
             log_line(&format!("list_windows: {} window(s)", wins.len()));
             let wins_json: Vec<serde_json::Value> = wins
                 .iter()
@@ -500,6 +507,82 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
                 })
                 .collect();
             tool_text(serde_json::json!({"windows": wins_json}).to_string())
+        }
+        "wait_for" => {
+            // F3: 窓の出現 / 消滅をサーバー側で待つ。条件は
+            // title_contains の部分一致で、対象は list_windows
+            // と同じ scope フィルタを通った窓だけ (範囲外の窓の
+            // 出現を待つ存在オラクルにしない)
+            let Some(title) = args.get("title_contains").and_then(|v| v.as_str()) else {
+                return err_logged(name, "wait_for: title_contains is required".into());
+            };
+            if title.is_empty() {
+                return err_logged(name, "wait_for: title_contains must not be empty".into());
+            }
+            let Some(state) = waitfor::parse_state(args.get("state").and_then(|v| v.as_str())) else {
+                return err_logged(name, "wait_for: state must be \"present\" or \"gone\"".into());
+            };
+            let timeout_ms = waitfor::clamp_timeout_ms(args.get("timeout_ms").and_then(|v| v.as_i64()));
+            let started = std::time::Instant::now();
+            loop {
+                if !shared.sharing.load(std::sync::atomic::Ordering::SeqCst) {
+                    return err_logged(name, "wait_for: sharing stopped while waiting".into());
+                }
+                let found = scope_filtered_windows(shared, &scope)
+                    .into_iter()
+                    .find(|w| w.title.contains(title));
+                let satisfied = match state {
+                    waitfor::WaitState::Present => found.is_some(),
+                    waitfor::WaitState::Gone => found.is_none(),
+                };
+                if satisfied {
+                    let waited = started.elapsed().as_millis() as u64;
+                    log_line(&format!(
+                        "wait_for: \"{}\" {} after {} ms",
+                        one_line(title),
+                        match state {
+                            waitfor::WaitState::Present => "present",
+                            waitfor::WaitState::Gone => "gone",
+                        },
+                        waited
+                    ));
+                    let win_json = found.map(|w| {
+                        serde_json::json!({
+                            "hwnd": w.hwnd, "title": w.title,
+                            "left": w.rect.left, "top": w.rect.top,
+                            "right": w.rect.right, "bottom": w.rect.bottom,
+                            "minimized": w.minimized
+                        })
+                    });
+                    return tool_text(
+                        serde_json::json!({
+                            "satisfied": true,
+                            "state": match state {
+                                waitfor::WaitState::Present => "present",
+                                waitfor::WaitState::Gone => "gone",
+                            },
+                            "waited_ms": waited,
+                            "window": win_json
+                        })
+                        .to_string(),
+                    );
+                }
+                if started.elapsed().as_millis() as u64 >= timeout_ms {
+                    return err_logged(
+                        name,
+                        format!(
+                            "wait_for: timed out after {} ms waiting for \"{}\" to be {}",
+                            timeout_ms,
+                            one_line(title),
+                            match state {
+                                waitfor::WaitState::Present => "present",
+                                waitfor::WaitState::Gone => "gone",
+                            }
+                        ),
+                    );
+                }
+                std::thread::sleep(std::time::Duration::from_millis(waitfor::POLL_INTERVAL_MS));
+            }
         }
         "screenshot_window" => {
             let wins = win32::list_windows();
@@ -1220,6 +1303,8 @@ pub fn tools_list() -> serde_json::Value {
              "inputSchema": s(serde_json::json!({"max_width": {"type": "integer"}, "format": {"type": "string", "enum": ["jpeg", "png"]}, "x": {"type": "integer"}, "y": {"type": "integer"}, "w": {"type": "integer"}, "h": {"type": "integer"}}), serde_json::json!([]))},
             {"name": "list_windows", "description": "List visible top-level windows with titles and rectangles.",
              "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},
+            {"name": "wait_for", "description": "Wait until a window whose title contains title_contains appears (state \"present\", the default) or disappears (state \"gone\") within the sharing scope, polling server-side every 200 ms instead of repeated screenshot/list round trips. timeout_ms defaults to 5000 and is capped at 15000; 0 checks once. Aborts immediately if the owner stops sharing. On success returns {satisfied, state, waited_ms, window} (window is null for \"gone\"); on timeout it is an error. Only windows visible to list_windows in the current scope count.",
+             "inputSchema": s(serde_json::json!({"title_contains": {"type": "string"}, "state": {"type": "string", "enum": ["present", "gone"]}, "timeout_ms": {"type": "integer"}}), serde_json::json!(["title_contains"]))},
             {"name": "screenshot_window", "description": "Capture one window by hwnd or title_contains. Returns an image. Optional {x, y, w, h} captures only that sub-rectangle, relative to the window's top-left, clipped to the capturable area; the metadata reports the absolute left/top and size actually captured.",
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "max_width": {"type": "integer"}, "format": {"type": "string", "enum": ["jpeg", "png"]}, "x": {"type": "integer"}, "y": {"type": "integer"}, "w": {"type": "integer"}, "h": {"type": "integer"}}), serde_json::json!([]))},
             {"name": "click", "description": "Click at screen coordinates. Optional hwnd or title_contains targets a window instead: x/y are then relative to that window's top-left, resolved from the window's current position at execution time, so a moved window does not make coordinates stale. Scope rules for the target window match screenshot_window.",
