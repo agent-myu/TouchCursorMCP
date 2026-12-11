@@ -155,7 +155,8 @@ clipboard_write_enabled=0
 # Pause key, or leave it empty to disable. Applied at startup.
 kill_hotkey=ctrl+alt+pause
 # update_include_rc=1 makes the update check consider RC
-# (prerelease) builds too, via the GitHub API. Default 0:
+# (prerelease) builds too, via the releases Atom feed.
+# Default 0:
 # only stable releases (releases/latest) are offered.
 update_include_rc=0
 ";

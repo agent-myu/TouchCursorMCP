@@ -95,7 +95,7 @@ pub fn fetch_latest_tag(include_rc: bool) -> Result<String, String> {
     update::extract_tag(&final_url).ok_or_else(|| "最新版のタグを読み取れませんでした".to_string())
 }
 
-/// RC 込みの最新タグを GitHub API から取得する。
+/// RC 込みの最新タグを Atom フィードから取得する。
 /// releases/latest は prerelease (RC) を除外するため、
 /// 持ち主が「RC 版も対象にする」を有効にしたときだけ使う
 fn fetch_latest_tag_including_rc() -> Result<String, String> {
@@ -105,15 +105,13 @@ fn fetch_latest_tag_including_rc() -> Result<String, String> {
         "10",
         "--max-time",
         "60",
-        "-H",
-        "Accept: application/vnd.github+json",
-        update::RELEASES_API_URL,
+        update::RELEASES_ATOM_URL,
     ])?;
     if !out.status.success() {
         return Err(curl_err("アップデート情報を取得できませんでした", &out));
     }
-    let json = String::from_utf8_lossy(&out.stdout);
-    update::extract_tag_from_api_json(&json)
+    let atom = String::from_utf8_lossy(&out.stdout);
+    update::extract_tag_from_atom(&atom)
         .ok_or_else(|| "最新版のタグを読み取れませんでした".to_string())
 }
 

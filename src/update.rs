@@ -75,30 +75,20 @@ pub fn download_url(tag: &str) -> String {
 /// 最新リリースの確認先 URL (リダイレクトで最新タグへ飛ぶ)
 pub const LATEST_URL: &str = "https://github.com/agent-myu/TouchCursorMCP/releases/latest";
 
-/// RC 込みの最新リリース確認先 (GitHub API)。releases/latest は
-/// prerelease を除外するため、RC も対象にするときだけこちらを
-/// 使う。未認証のレート制限 (60 回/時) は手動の更新確認では
-/// 問題にならない
-pub const RELEASES_API_URL: &str =
-    "https://api.github.com/repos/agent-myu/TouchCursorMCP/releases?per_page=1";
+/// RC 込みの最新リリース確認先 (Atom フィード)。
+/// releases/latest は prerelease を除外するため、RC も対象に
+/// するときだけこちらを使う。GitHub API と違ってレート制限が
+/// なく、フィードの先頭エントリが prerelease 込みの最新になる
+pub const RELEASES_ATOM_URL: &str =
+    "https://github.com/agent-myu/TouchCursorMCP/releases.atom";
 
-/// タグ文字列として受け付けられる形か (extract_tag と同じ規則)。
-/// ダウンロード URL の組み立てにそのまま使われるため厳格に見る
-fn valid_tag(t: &str) -> bool {
-    t.starts_with('v')
-        && t.len() > 1
-        && t.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-}
-
-/// GitHub API の releases 一覧 JSON から先頭 (最新) の
-/// tag_name を取り出す。JSON パーサは持ち込まず、最初の
-/// "tag_name" の値だけを文字列として拾い、valid_tag で
-/// 検証する (想定外の形なら None)
-pub fn extract_tag_from_api_json(json: &str) -> Option<String> {
-    let rest = json.split_once("\"tag_name\"")?.1;
-    let rest = rest.trim_start().strip_prefix(':')?.trim_start();
-    let rest = rest.strip_prefix('"')?;
+/// Atom フィードから先頭 (最新) エントリのタグを取り出す。
+/// エントリの link href は自リポジトリのタグ URL なので、
+/// extract_tag の厳格な検証をそのまま通す
+pub fn extract_tag_from_atom(atom: &str) -> Option<String> {
+    const PREFIX: &str =
+        "href=\"https://github.com/agent-myu/TouchCursorMCP/releases/tag/";
+    let rest = atom.split_once(PREFIX)?.1;
     let end = rest.find('"')?;
     let tag = &rest[..end];
     if valid_tag(tag) {
@@ -106,6 +96,15 @@ pub fn extract_tag_from_api_json(json: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// タグ文字列として受け付けられる形か。ダウンロード URL の
+/// 組み立てにそのまま使われるため厳格に見る
+fn valid_tag(t: &str) -> bool {
+    t.starts_with('v')
+        && t.len() > 1
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 #[cfg(test)]
@@ -206,15 +205,33 @@ mod tests {
     }
 
     #[test]
-    fn extract_tag_from_api_json_reads_first_tag() {
-        let json = r#"[{"tag_name": "v0.16.0-rc.1", "prerelease": true}, {"tag_name": "v0.15.2"}]"#;
+    fn extract_tag_from_atom_reads_first_entry() {
+        let atom = concat!(
+            "<feed><entry>",
+            "<link rel=\"alternate\" type=\"text/html\" ",
+            "href=\"https://github.com/agent-myu/TouchCursorMCP/releases/tag/v0.16.0-rc.1\"/>",
+            "</entry><entry>",
+            "<link href=\"https://github.com/agent-myu/TouchCursorMCP/releases/tag/v0.15.2\"/>",
+            "</entry></feed>"
+        );
         assert_eq!(
-            extract_tag_from_api_json(json),
+            extract_tag_from_atom(atom),
             Some("v0.16.0-rc.1".to_string())
         );
-        assert_eq!(extract_tag_from_api_json("[]"), None);
-        assert_eq!(extract_tag_from_api_json(r#"[{"tag_name": "evil/../x"}]"#), None);
-        assert_eq!(extract_tag_from_api_json("not json"), None);
+        assert_eq!(extract_tag_from_atom("<feed></feed>"), None);
+        assert_eq!(
+            extract_tag_from_atom(
+                "href=\"https://github.com/agent-myu/TouchCursorMCP/releases/tag/evil/../x\""
+            ),
+            None
+        );
+        // 別リポジトリのフィードは拾わない
+        assert_eq!(
+            extract_tag_from_atom(
+                "href=\"https://github.com/agent-myu/TouchCursor/releases/tag/v0.1.0\""
+            ),
+            None
+        );
     }
 
     #[test]
