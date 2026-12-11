@@ -143,7 +143,13 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 // を通すため)
                 win32::release_single_instance();
                 if let Ok(exe) = std::env::current_exe() {
-                    let _ = std::process::Command::new(exe).spawn();
+                    // std ハンドル継承はコンソール無し状態で
+                    // os error 6 になり得る (updater 参照)
+                    let _ = std::process::Command::new(exe)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn();
                 }
                 DestroyWindow(hwnd);
             }
