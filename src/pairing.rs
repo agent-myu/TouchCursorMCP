@@ -70,13 +70,12 @@ pub fn pair_request_rpc(shared: &Shared, req: &serde_json::Value, peer: &str) ->
     if !pairing_available(shared) {
         return rpc_error(id, -32000, "pairing is not available: register a key first, or arm pairing from the TouchCursorMCP window");
     }
-    let name: String = params
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .chars()
-        .take(64)
-        .collect();
+    // 表示名は承認ダイアログとログに出るため、制御文字・
+    // 改行・BiDi 制御文字を取り除く (M-5)
+    let name: String = touchcursor_mcp::netprofile::sanitize_display_name(
+        params.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+        64,
+    );
     let pub_text = params.get("public_key").and_then(|v| v.as_str()).unwrap_or("");
     let Some(key) = auth::parse_one_key(pub_text) else {
         return rpc_error(id, -32602, "invalid public_key");

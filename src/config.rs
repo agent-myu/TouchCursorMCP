@@ -315,7 +315,8 @@ pub fn persist_scope_settings(saved: Option<&scope::SavedScope>, auto_start: boo
     let (kind, title, rect, monitor) = match saved {
         Some(s) => (
             s.kind.clone(),
-            s.window_title.clone(),
+            // 窓タイトルの改行で ini の行構造を壊させない (M-6)
+            scope::strip_line_breaks(&s.window_title),
             s.rect.map(scope::format_rect).unwrap_or_default(),
             if s.monitor_index > 0 {
                 s.monitor_index.to_string()

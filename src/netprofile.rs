@@ -109,6 +109,25 @@ pub fn generate_gate_token() -> Option<String> {
     Some(out)
 }
 
+/// ペアリング要求の表示名 (クライアント申告) のサニタイズ
+/// (M-5)。承認ダイアログとログに出るため、制御文字・改行と
+/// Unicode BiDi 制御文字 (表示順を偽装して承認を誤らせる
+/// 手口) を取り除く。日本語などの通常の文字は残す
+pub fn sanitize_display_name(s: &str, max_chars: usize) -> String {
+    s.chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{200E}' | '\u{200F}' // LRM / RLM
+                    | '\u{202A}'..='\u{202E}' // 埋め込み・上書き
+                    | '\u{2066}'..='\u{2069}' // 分離
+                )
+        })
+        .take(max_chars)
+        .collect()
+}
+
 /// 未検証の文字列をログへ出す前のサニタイズ。印字可能 ASCII
 /// (0x20..=0x7E) 以外は '?' に置き換え、`max_chars` 文字で
 /// 切る。制御文字によるログ汚染と、巨大な入力による
@@ -234,6 +253,18 @@ mod tests {
         assert!(parse_public_enabled("1"));
         assert!(!parse_public_enabled("0"));
         assert!(!parse_public_enabled(""));
+    }
+
+    #[test]
+    fn sanitize_display_name_strips_controls_and_bidi() {
+        assert_eq!(sanitize_display_name("myu の PC", 64), "myu の PC");
+        assert_eq!(sanitize_display_name("a\r\nb\tc", 64), "abc");
+        assert_eq!(
+            sanitize_display_name("evil\u{202E}gpj.exe\u{2066}x\u{200F}", 64),
+            "evilgpj.exex"
+        );
+        assert_eq!(sanitize_display_name("abcdef", 3), "abc");
+        assert_eq!(sanitize_display_name("", 64), "");
     }
 
     #[test]

@@ -62,6 +62,13 @@ pub fn parse_rect(s: &str) -> Option<(i32, i32, i32, i32)> {
     }
 }
 
+/// ini の値として書く前に改行を取り除く (M-6)。窓タイトルは
+/// 改行を含み得るため、そのまま書くと ini の行構造が壊れて
+/// 別の設定行を注入できてしまう
+pub fn strip_line_breaks(s: &str) -> String {
+    s.chars().filter(|c| *c != '\r' && *c != '\n').collect()
+}
+
 /// ini の `auto_start_scope` 値をパースする。"1" のときだけ
 /// true で、それ以外 (未設定含む) は false (自動開始しない側に倒す)
 pub fn parse_auto_start(s: &str) -> bool {
@@ -116,6 +123,17 @@ pub fn build_saved_scope(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strip_line_breaks_removes_cr_and_lf() {
+        assert_eq!(strip_line_breaks("通常のタイトル"), "通常のタイトル");
+        assert_eq!(strip_line_breaks("a\r\nb\nc\rd"), "abcd");
+        assert_eq!(
+            strip_line_breaks("title\nbind=0.0.0.0"),
+            "titlebind=0.0.0.0"
+        );
+        assert_eq!(strip_line_breaks(""), "");
+    }
 
     #[test]
     fn scope_kind_accepts_four_kinds_only() {

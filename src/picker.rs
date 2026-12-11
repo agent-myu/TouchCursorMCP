@@ -322,6 +322,7 @@ extern "system" {
     fn CloseClipboard() -> i32;
     fn EmptyClipboard() -> i32;
     fn SetClipboardData(format: u32, mem: isize) -> isize;
+    fn RegisterClipboardFormatW(name: *const u16) -> u32;
     fn GlobalAlloc(flags: u32, bytes: usize) -> isize;
     fn GlobalLock(mem: isize) -> *mut c_void;
     fn GlobalUnlock(mem: isize) -> i32;
@@ -1782,27 +1783,55 @@ unsafe fn clear_pub_token_edit(hwnd: Hwnd) {
 }
 
 /// テキストをクリップボードへ入れる (CF_UNICODETEXT)。
-/// 失敗したら false
+/// 失敗したら false。ゲートトークンのコピー専用なので、
+/// Windows のクリップボード履歴・クラウド同期・監視対象から
+/// 除外する形式も併記する (M-7)
 unsafe fn set_clipboard_text(hwnd: Hwnd, text: &str) -> bool {
     const CF_UNICODETEXT: u32 = 13;
     const GMEM_MOVEABLE: u32 = 0x0002;
     if OpenClipboard(hwnd) == 0 {
         return false;
     }
+    EmptyClipboard();
     let mut ok = false;
-    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-    let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
+    let wide_text: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let mem = GlobalAlloc(GMEM_MOVEABLE, wide_text.len() * 2);
     if mem != 0 {
         let ptr = GlobalLock(mem) as *mut u16;
         if !ptr.is_null() {
-            std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+            std::ptr::copy_nonoverlapping(wide_text.as_ptr(), ptr, wide_text.len());
             GlobalUnlock(mem);
-            EmptyClipboard();
             // SetClipboardData が成功したら所有権は OS へ移る
             ok = SetClipboardData(CF_UNICODETEXT, mem) != 0;
         }
         if !ok {
             GlobalFree(mem);
+        }
+    }
+    if ok {
+        // 値 0 の DWORD を置くと履歴・同期・監視から除外される
+        for name in [
+            "ExcludeClipboardContentFromMonitorProcessing",
+            "CanIncludeInClipboardHistory",
+        ] {
+            let format = RegisterClipboardFormatW(wide(name).as_ptr());
+            if format == 0 {
+                continue;
+            }
+            let mem = GlobalAlloc(GMEM_MOVEABLE, 4);
+            if mem == 0 {
+                continue;
+            }
+            let ptr = GlobalLock(mem) as *mut u32;
+            if ptr.is_null() {
+                GlobalFree(mem);
+                continue;
+            }
+            *ptr = 0;
+            GlobalUnlock(mem);
+            if SetClipboardData(format, mem) == 0 {
+                GlobalFree(mem);
+            }
         }
     }
     CloseClipboard();
@@ -2135,9 +2164,12 @@ unsafe fn show_pair_dialog(owner: Hwnd) {
     } else {
         format!("{} がペアリングを求めています", name)
     };
-    child(dlg, "STATIC", &who, 0, 16, 12, 328, 20, 0);
-    child(dlg, "STATIC", &meta, 0, 16, 36, 328, 20, 0);
-    let code_h = child(dlg, "STATIC", &code, 0x00000001, 16, 62, 328, 56, 0); // SS_CENTER
+    // SS_NOPREFIX (0x0080): クライアント申告の名前や接続元に
+    // 含まれる '&' をニーモニックとして解釈させない (M-5)
+    const SS_NOPREFIX: u32 = 0x0000_0080;
+    child(dlg, "STATIC", &who, SS_NOPREFIX, 16, 12, 328, 20, 0);
+    child(dlg, "STATIC", &meta, SS_NOPREFIX, 16, 36, 328, 20, 0);
+    let code_h = child(dlg, "STATIC", &code, 0x00000001 | SS_NOPREFIX, 16, 62, 328, 56, 0); // SS_CENTER
     SendMessageW(code_h, WM_SETFONT, *BIG_FONT.lock().unwrap() as usize, 1);
     child(dlg, "STATIC", "接続側に表示されたコードと同じか確認してください", 0, 16, 128, 328, 30, 0);
     child(dlg, "BUTTON", "許可", 0, 16, 168, 150, 36, ID_PAIR_OK);

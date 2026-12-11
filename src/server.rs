@@ -62,6 +62,11 @@ pub fn respond(stream: &mut TcpStream, status: &str, body: &[u8], content_type: 
 /// 未認証 DoS への対策)。通常の JSON-RPC は数 KB しかない
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 
+/// 署名ヘッダの無いリクエストの本文上限 (M-4)。署名なしで
+/// 届くのはペアリング要求だけで、本文は数百バイトしかない。
+/// 未認証のまま 1MB の JSON を展開させる経路を塞ぐ
+pub const MAX_UNSIGNED_BODY_BYTES: usize = 4 * 1024;
+
 /// ヘッダ 1 行の長さ上限と、ヘッダ行数の上限。本文と同じく
 /// 未認証で届く入力なので、改行を送り続けてメモリとスレッドを
 /// 食わせる接続への対策として上限を設ける (通常のリクエストは
@@ -121,6 +126,34 @@ static CONN_REFUSAL_LOG_MAIN: std::sync::Mutex<touchcursor_mcp::netprofile::Gate
     std::sync::Mutex::new(touchcursor_mcp::netprofile::GateRefusalLog::new());
 static CONN_REFUSAL_LOG_PUBLIC: std::sync::Mutex<touchcursor_mcp::netprofile::GateRefusalLog> =
     std::sync::Mutex::new(touchcursor_mcp::netprofile::GateRefusalLog::new());
+
+/// 認証失敗ログのレート制限の状態 (M-5)。署名なし・不正署名の
+/// 連打で監査ログが流れないよう、ゲート拒否と同じ窓方式で
+/// まとめる
+static AUTH_FAILURE_LOG: std::sync::Mutex<touchcursor_mcp::netprofile::GateRefusalLog> =
+    std::sync::Mutex::new(touchcursor_mcp::netprofile::GateRefusalLog::new());
+
+/// 認証失敗をレート制限付きでログに出す。detail は呼び出し側で
+/// サニタイズ済みの文字列を渡すこと
+fn log_auth_failure(detail: &str) {
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let event = AUTH_FAILURE_LOG.lock().unwrap().on_refusal(now_secs);
+    match event {
+        touchcursor_mcp::netprofile::GateLogEvent::First => {
+            log_line(&format!("auth failed: {}", detail))
+        }
+        touchcursor_mcp::netprofile::GateLogEvent::Summary(n) => log_line(&format!(
+            "auth failed: {} failures in the last {}s (latest: {})",
+            n + 1,
+            touchcursor_mcp::netprofile::GATE_LOG_WINDOW_SECS,
+            detail
+        )),
+        touchcursor_mcp::netprofile::GateLogEvent::Suppressed => {}
+    }
+}
 
 pub fn handle_conn(
     shared: Arc<Shared>,
@@ -265,11 +298,21 @@ pub fn handle_conn(
         return;
     }
     // 本文の上限チェックは認証より前 (そもそも読まない)。上限を
-    // 超えたら本文を読まずに切断する
-    if content_length > MAX_BODY_BYTES {
+    // 超えたら本文を読まずに切断する。署名ヘッダが無い
+    // リクエスト (ペアリング専用になり得るもの) は上限を
+    // 4KB に締める (M-4)
+    let has_signature = headers
+        .iter()
+        .any(|(k, v)| k == "x-signature" && !v.trim().is_empty());
+    let body_limit = if has_signature {
+        MAX_BODY_BYTES
+    } else {
+        MAX_UNSIGNED_BODY_BYTES
+    };
+    if content_length > body_limit {
         log_line(&format!(
             "request refused: body too large ({} bytes, limit {}) from {}",
-            content_length, MAX_BODY_BYTES, peer
+            content_length, body_limit, peer
         ));
         respond(&mut stream, "413 Payload Too Large", b"body too large", "text/plain");
         return;
@@ -365,14 +408,14 @@ pub fn handle_conn(
         } else {
             "unknown key"
         };
-        let kid_prefix: String = header("x-key-id").chars().take(8).collect();
-        log_line(&format!("auth failed: {} (key-id {}...)", why, kid_prefix));
+        let kid_prefix = touchcursor_mcp::netprofile::sanitize_for_log(&header("x-key-id"), 8);
+        log_auth_failure(&format!("{} (key-id {}...)", why, kid_prefix));
         respond(&mut stream, "401 Unauthorized", b"unauthorized", "text/plain");
         return;
     }
     // 署名リプレイ対策: 検証に通っても、同一署名の再送は拒否する
     if !check_and_record_signature(&shared, &header("x-key-id"), &header("x-signature")) {
-        log_line(&format!("auth failed: replayed signature rejected (from {})", peer));
+        log_auth_failure(&format!("replayed signature rejected (from {})", peer));
         respond(&mut stream, "401 Unauthorized", b"replayed signature", "text/plain");
         return;
     }
