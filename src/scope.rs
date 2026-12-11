@@ -55,7 +55,8 @@ pub fn parse_rect(s: &str) -> Option<(i32, i32, i32, i32)> {
         .map(|p| p.trim().parse::<i32>())
         .collect::<Result<_, _>>()
         .ok()?;
-    if v[2] - v[0] > 0 && v[3] - v[1] > 0 {
+    // 引き算だと極端な値で溢れるため比較で判定する
+    if v[2] > v[0] && v[3] > v[1] {
         Some((v[0], v[1], v[2], v[3]))
     } else {
         None
@@ -158,6 +159,16 @@ mod tests {
         );
         // 要素の前後の空白は許す
         assert_eq!(parse_rect(" 1, 2, 30, 40 "), Some((1, 2, 30, 40)));
+        // 幅・高さが 0 以下は受け付けない (境界)
+        assert_eq!(parse_rect("10,20,10,400"), None);
+        assert_eq!(parse_rect("10,20,300,20"), None);
+        assert_eq!(parse_rect("300,400,10,20"), None);
+        // 極端な値でも引き算の溢れで誤判定しない
+        assert_eq!(
+            parse_rect("-2147483648,-2147483648,2147483647,2147483647"),
+            Some((i32::MIN, i32::MIN, i32::MAX, i32::MAX))
+        );
+        assert_eq!(parse_rect("2147483647,0,-2147483648,10"), None);
     }
 
     #[test]

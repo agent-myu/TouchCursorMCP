@@ -56,6 +56,14 @@ pub fn check_and_record_signature(shared: &Shared, key_id: &str, signature: &str
     if seen.iter().any(|(e, _)| *e == entry) {
         return false;
     }
+    // 上限キャップ: 300 秒窓でも無制限に溜めない。溢れたら
+    // 古いものから落とす (拒否にすると正規クライアントまで
+    // 締め出されるため)
+    const MAX_SEEN_SIGNATURES: usize = 4096;
+    if seen.len() >= MAX_SEEN_SIGNATURES {
+        let drop = seen.len() + 1 - MAX_SEEN_SIGNATURES;
+        seen.drain(..drop);
+    }
     seen.push((entry, now));
     true
 }

@@ -369,12 +369,13 @@ pub fn mouse_up_in_place(button: &str) -> Result<(), String> {
 pub fn drag(x1: i32, y1: i32, x2: i32, y2: i32, button: &str) -> Result<(), String> {
     let (down, up) = button_flags(button);
     send(&[mouse(MOUSEEVENTF_MOVE, x1, y1, 0), mouse(down, x1, y1, 0)])?;
-    let dist = ((x2 - x1).abs()).max((y2 - y1).abs());
+    // 補間は i64 で計算する (座標差 × steps が i32 で溢れない)
+    let dist = ((x2 as i64 - x1 as i64).abs()).max((y2 as i64 - y1 as i64).abs());
     let steps = (dist / 24).clamp(4, 32);
     let mut result = Ok(());
     for i in 1..=steps {
-        let x = x1 + (x2 - x1) * i / steps;
-        let y = y1 + (y2 - y1) * i / steps;
+        let x = (x1 as i64 + (x2 as i64 - x1 as i64) * i / steps) as i32;
+        let y = (y1 as i64 + (y2 as i64 - y1 as i64) * i / steps) as i32;
         std::thread::sleep(std::time::Duration::from_millis(12));
         if let Err(e) = send(&[mouse(MOUSEEVENTF_MOVE, x, y, 0)]) {
             result = Err(e);
@@ -388,7 +389,12 @@ pub fn drag(x1: i32, y1: i32, x2: i32, y2: i32, button: &str) -> Result<(), Stri
 pub fn scroll(x: i32, y: i32, notches: i32) -> Result<(), String> {
     send(&[
         mouse(MOUSEEVENTF_MOVE, x, y, 0),
-        mouse(MOUSEEVENTF_WHEEL, x, y, (notches * WHEEL_DELTA as i32) as u32),
+        mouse(
+            MOUSEEVENTF_WHEEL,
+            x,
+            y,
+            notches.saturating_mul(WHEEL_DELTA as i32) as u32,
+        ),
     ])
 }
 
@@ -724,7 +730,7 @@ extern "system" fn enum_cb(hwnd: HWND, _param: LPARAM) -> BOOL {
         if rect.width() < 8 || rect.height() < 8 {
             return BOOL(1);
         }
-        WINDOWS.push(WindowInfo {
+        (*std::ptr::addr_of_mut!(WINDOWS)).push(WindowInfo {
             hwnd: hwnd_value(hwnd) as i64,
             title: String::from_utf16_lossy(&buf[..got as usize]),
             rect,
@@ -1105,7 +1111,18 @@ pub fn capture_rect(rect: Rect) -> Result<(Vec<u8>, i32, i32), String> {
             biClrUsed: 0,
             biClrImportant: 0,
         };
-        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        // 巨大矩形で確保サイズが溢れないよう checked で計算する
+        let Some(bgra_len) = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|n| n.checked_mul(4))
+        else {
+            let _ = SelectObject(mem, old);
+            let _ = DeleteObject(HGDIOBJ(bmp.0));
+            let _ = DeleteDC(mem);
+            let _ = ReleaseDC(None, screen);
+            return Err("rect too large".into());
+        };
+        let mut bgra = vec![0u8; bgra_len];
         let lines = GetDIBits(
             mem,
             bmp,
@@ -1122,8 +1139,9 @@ pub fn capture_rect(rect: Rect) -> Result<(Vec<u8>, i32, i32), String> {
         if lines == 0 {
             return Err("GetDIBits failed".into());
         }
-        let mut rgb = vec![0u8; (w * h * 3) as usize];
-        for i in 0..(w * h) as usize {
+        let pixels = (w as usize) * (h as usize);
+        let mut rgb = vec![0u8; pixels * 3];
+        for i in 0..pixels {
             rgb[i * 3] = bgra[i * 4 + 2];
             rgb[i * 3 + 1] = bgra[i * 4 + 1];
             rgb[i * 3 + 2] = bgra[i * 4];

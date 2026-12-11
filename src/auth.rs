@@ -3,7 +3,7 @@
 //! 署名対象は "UNIX時刻 \n メソッド \n パス \n 本文のSHA-256(hex)"。
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};
 
 pub fn sha256_hex(data: &[u8]) -> String {
@@ -198,7 +198,8 @@ pub fn verify(
         return false;
     };
     let payload = format!("{}\n{}\n{}\n{}", timestamp, method, path, sha256_hex(body));
-    key.verify(payload.as_bytes(), &Signature::from_bytes(&sig_bytes))
+    // verify_strict: 小さい位数点や非正規な S を弾く厳格検証
+    key.verify_strict(payload.as_bytes(), &Signature::from_bytes(&sig_bytes))
         .is_ok()
 }
 

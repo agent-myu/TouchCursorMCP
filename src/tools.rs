@@ -21,7 +21,7 @@ pub fn encode_capture(rgb: Vec<u8>, w: i32, h: i32, max_width: Option<i32>, form
         .ok_or("image buffer size mismatch")?;
     let img = match max_width {
         Some(mw) if mw > 0 && w > mw => {
-            let nh = (h as f64 * mw as f64 / w as f64).round() as u32;
+            let nh = ((h as f64 * mw as f64 / w as f64).round() as u32).max(1);
             image::imageops::resize(&img, mw as u32, nh, image::imageops::FilterType::Triangle)
         }
         _ => img,

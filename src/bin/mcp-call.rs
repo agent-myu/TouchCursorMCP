@@ -1,6 +1,7 @@
 //! TouchCursorMCP を呼ぶための小さなクライアント。
 //! 使い方 (TouchCursorMCP と同じフォルダに置く):
-//!   mcp-call gen-key                 … 鍵を新しく作る (mcp-call.key)。公開鍵を表示する
+//!   mcp-call gen-key [--force]       … 鍵を新しく作る (mcp-call.key)。公開鍵を表示する。
+//!                                      既存の鍵ファイルがある場合は --force が無いと上書きしない
 //!   mcp-call pair                    … 初回の鍵登録 (ペアリング)。鍵が無ければ作り、
 //!                                      ブリッジに要求を送って、PC 側で「許可」を押してもらう
 //!   mcp-call health                  … 生存確認 (認証なし)
@@ -67,9 +68,19 @@ fn parse_url(url: &str) -> (String, u16, String) {
 }
 
 fn http_raw(url: &str, method: &str, headers: &[(&str, String)], body: &[u8]) -> Result<(u16, Vec<u8>), String> {
+    // https は未対応。黙って http として解釈せず明示エラーにする
+    // (公開口へは mcp_call.py を使う)
+    if url.starts_with("https://") {
+        return Err("https:// URLs are not supported by mcp-call (plain HTTP only); use mcp_call.py for the public port".into());
+    }
     let (host, port, path) = parse_url(url);
     let mut stream = std::net::TcpStream::connect((host.as_str(), port))
         .map_err(|e| format!("connect failed: {}", e))?;
+    // 応答が返らない相手に無期限にぶら下がらない。type_text
+    // 上限 (4000 文字 ≈ 12 秒) より十分長く取る
+    let timeout = Some(std::time::Duration::from_secs(120));
+    let _ = stream.set_read_timeout(timeout);
+    let _ = stream.set_write_timeout(timeout);
     let mut req = format!("{} {} HTTP/1.1\r\nHost: {}:{}\r\nContent-Length: {}\r\nConnection: close\r\n", method, path, host, port, body.len());
     for (k, v) in headers {
         req.push_str(&format!("{}: {}\r\n", k, v));
@@ -131,6 +142,7 @@ fn main() {
     let mut key_file = exe_dir().join("mcp-call.key");
     let mut name = "myu".to_string();
     let mut positional: Vec<String> = Vec::new();
+    let mut force = false;
     let mut i = 0;
     while i < argv.len() {
         match argv[i].as_str() {
@@ -146,6 +158,7 @@ fn main() {
                 i += 1;
                 name = argv.get(i).cloned().unwrap_or_else(|| usage());
             }
+            "--force" => force = true,
             other => positional.push(other.to_string()),
         }
         i += 1;
@@ -156,6 +169,14 @@ fn main() {
 
     // --- gen-key: 鍵を作って公開鍵を表示 ---
     if positional[0] == "gen-key" {
+        // 既存の鍵を黙って潰さない (登録済みの鍵を失う事故防止)
+        if key_file.exists() && !force {
+            eprintln!(
+                "key file {} already exists; pass --force to overwrite it",
+                key_file.display()
+            );
+            std::process::exit(1);
+        }
         let mut seed = [0u8; 32];
         getrandom::fill(&mut seed).expect("random failed");
         if std::fs::write(&key_file, seed).is_err() {
