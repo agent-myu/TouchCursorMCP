@@ -780,7 +780,18 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 }
                 ID_PUB_TOKEN_REVOKE => {
                     // ゲートトークンの無効化。以後の公開口への
-                    // 接続は (再発行まで) 全部落ちる。即反映
+                    // 接続は (再発行まで) 全部落ちる。即反映。
+                    // 発行済みのときだけ確認を挟む
+                    let issued = !shared().gate_token_hash.lock().unwrap().is_empty();
+                    if issued
+                        && !win32::confirm_box(
+                            hwnd,
+                            "トークンを無効化しますか？\n配布済みのクライアントは接続できなくなります。",
+                            "TouchCursorMCP",
+                        )
+                    {
+                        return 0;
+                    }
                     *shared().gate_token_hash.lock().unwrap() = String::new();
                     persist_current_auth();
                     clear_pub_token_edit(hwnd);
