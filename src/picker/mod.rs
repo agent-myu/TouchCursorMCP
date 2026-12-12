@@ -903,7 +903,7 @@ pub fn run(shared: Arc<Shared>) {
         // 選んだ鍵をその場で削除できる
         child(hwnd, "STATIC", "登録済み鍵", 0, 16, 84, 200, 20, ID_KEY_LABEL);
         child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 108, 260, 86, ID_KEY_LIST);
-        child(hwnd, "BUTTON", "選択した鍵を\n削除", 0x00002000, 284, 108, 100, 86, ID_KEY_DELETE); // BS_MULTILINE
+        child(hwnd, "BUTTON", "選択した鍵を\n削除", 0x00002000, 284, 108, 100, 41, ID_KEY_DELETE); // BS_MULTILINE
         // 手動登録 (C6): tailnet 外クライアント向け。OpenSSH 行
         // でも生 base64 でも可、名前は任意 (コメントが初期値)
         child(hwnd, "STATIC", "公開鍵を手動で登録（ssh-ed25519 … または base64）", 0, 16, 212, 368, 20, ID_KEY_MANUAL_LABEL);
