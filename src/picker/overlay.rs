@@ -565,20 +565,21 @@ pub(super) unsafe fn show_callout(req: CalloutRequest) {
     *CALLOUT_TEXT.lock().unwrap() = req.text.clone();
     // 吹き出しは対象の右下、画面端では左/上へ寄せる簡易配置
     let (cw, ch) = (callout_w(), callout_h());
-    let mut bx = req.x + 16;
-    // 強調枠があるときは吹き出しを枠の下へ逃がす
-    let mut by = if req.w > 0 && req.h > 0 { req.y + req.h + px(8) } else { req.y + 16 };
-    // 仮想画面の範囲で折り返す (マルチモニタ・負座標対応)
+    // 仮想画面 (マルチモニタ・負座標対応)
     let vx = GetSystemMetrics(76); // SM_XVIRTUALSCREEN
     let vy = GetSystemMetrics(77);
     let vw = GetSystemMetrics(78);
     let vh = GetSystemMetrics(79);
-    if bx + cw > vx + vw {
-        bx = (req.x - cw - 16).max(vx);
-    }
-    if by + ch > vy + vh {
-        by = (req.y - ch - 16).max(vy);
-    }
+    // 吹き出しは枠の四隅のうち画面中央に近い側へ、隅に
+    // 接する形で出す (指したいところに近い位置)
+    let fw = if req.w > 0 { req.w } else { 0 };
+    let fh = if req.h > 0 { req.h } else { 0 };
+    let cx = req.x + fw / 2;
+    let cy = req.y + fh / 2;
+    let mut bx = if cx < vx + vw / 2 { req.x + fw } else { req.x - cw };
+    let mut by = if cy < vy + vh / 2 { req.y + fh } else { req.y - ch };
+    bx = bx.clamp(vx, (vx + vw - cw).max(vx));
+    by = by.clamp(vy, (vy + vh - ch).max(vy));
     let hwnd = CreateWindowExW(
         // TOPMOST | LAYERED | TRANSPARENT | NOACTIVATE | TOOLWINDOW
         0x00000008 | 0x00080000 | 0x00000020 | 0x08000000 | 0x00000080,
