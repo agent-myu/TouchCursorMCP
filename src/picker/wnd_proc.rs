@@ -724,7 +724,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         let hash = netprofile::hash_gate_token(&token);
                         shared().tokens.lock().unwrap().push(touchcursor_mcp::authledger::TokenEntry { name, token_hash: hash, added_at: touchcursor_mcp::authledger::format_added_at(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)) });
                         persist_current_auth();
-                        SetWindowTextW(GetDlgItem(hwnd, ID_PUB_TOKEN_EDIT), wide(&token).as_ptr());
+                        SetWindowTextW(GetDlgItem(hwnd, ID_PUB_TOKEN_EDIT), wide(&token).as_ptr()); EnableWindow(GetDlgItem(hwnd, ID_PUB_TOKEN_COPY), 1);
                         *PUB_TOKEN_SHOWN_AT.lock().unwrap() = Some(std::time::Instant::now());
                         refresh_named_list(hwnd);
                     }
