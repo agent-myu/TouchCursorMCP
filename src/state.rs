@@ -364,6 +364,14 @@ pub fn log_history_snapshot() -> Vec<String> {
     LOG_HISTORY.lock().unwrap().iter().cloned().collect()
 }
 
+thread_local! {
+    pub static LOG_PREFIX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub static CALLER_LABEL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+pub fn set_caller_label(s: &str) { CALLER_LABEL.with(|c| *c.borrow_mut() = s.to_string()); }
+pub fn caller_label() -> String { CALLER_LABEL.with(|c| c.borrow().clone()) }
+pub fn set_log_prefix_mcp(on: bool) { LOG_PREFIX.with(|c| c.set(on)); }
+
 /// 時刻 (ローカル) つきで 1 行出す。持ち主が自分の PC で
 /// 「何をされたか」を後から追えるようにするための監査ログ
 /// (v0.2.1)。行き先は 3 つ: コンソール (割り当てられている
@@ -375,14 +383,6 @@ pub fn log_history_snapshot() -> Vec<String> {
 /// listening 行はタブにも出すため、表示をコントロール登録
 /// 後に寄せてある (picker の作成部と run_server を参照)。
 /// それ以外の作成前の行はコンソールと履歴だけに出る
-thread_local! {
-    pub static LOG_PREFIX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    pub static CALLER_LABEL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
-}
-pub fn set_caller_label(s: &str) { CALLER_LABEL.with(|c| *c.borrow_mut() = s.to_string()); }
-pub fn caller_label() -> String { CALLER_LABEL.with(|c| c.borrow().clone()) }
-pub fn set_log_prefix_mcp(on: bool) { LOG_PREFIX.with(|c| c.set(on)); }
-
 pub fn log_line(msg: &str) {
     let msg = if LOG_PREFIX.with(|c| c.get()) { format!("[Bearer] {}", msg) } else { msg.to_string() };
     let msg = &msg;

@@ -370,8 +370,6 @@ fn load_ledger() -> Ledger {
 pub fn persist_auth(keys: &[KeyEntry], gate_token_hash: &str, tokens: &[touchcursor_mcp::authledger::TokenEntry]) -> bool {
     let _guard = INI_LOCK.lock().unwrap();
     let path = exe_dir().join("TouchCursorMCP.json");
-    let existing = std::fs::read_to_string(&path).ok()
-        .and_then(|t| authledger::parse(&t).ok()).unwrap_or_default();
     let ledger = Ledger {
         keys: keys.to_vec(),
         gate_token_hash: gate_token_hash.to_string(),
