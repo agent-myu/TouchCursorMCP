@@ -18,10 +18,18 @@ pub struct KeyEntry {
     pub source: String,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct TokenEntry {
+    pub name: String,
+    pub token_hash: String,
+    pub added_at: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ledger {
     pub keys: Vec<KeyEntry>,
     pub gate_token_hash: String,
+    pub tokens: Vec<TokenEntry>,
 }
 
 /// 台帳が無いときに書く初期内容。書式の見本として値が空の
@@ -80,6 +88,17 @@ pub fn parse(text: &str) -> Result<Ledger, String> {
             });
         }
     }
+    if let Some(tokens) = v.get("tokens").and_then(Value::as_array) {
+        for t in tokens {
+            let hash = t.get("token_hash").and_then(Value::as_str).unwrap_or("");
+            if hash.is_empty() { continue; }
+            ledger.tokens.push(TokenEntry {
+                name: t.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+                token_hash: hash.to_string(),
+                added_at: t.get("added_at").and_then(Value::as_str).unwrap_or("").to_string(),
+            });
+        }
+    }
     Ok(ledger)
 }
 
@@ -100,8 +119,9 @@ pub fn serialize(ledger: &Ledger) -> String {
         "version": 1,
         "keys": keys,
         "gate_token_hash": ledger.gate_token_hash,
-        // 将来 bearer トークンを載せるときはここを実データにする
-        "tokens": [],
+        "tokens": ledger.tokens.iter().map(|t| json!({
+            "name": t.name, "token_hash": t.token_hash, "added_at": t.added_at,
+        })).collect::<Vec<_>>(),
     });
     serde_json::to_string_pretty(&v).unwrap() + "\n"
 }
@@ -158,6 +178,7 @@ mod tests {
                 source: "manual".into(),
             }],
             gate_token_hash: "abc".into(),
+            tokens: vec![TokenEntry { name: "agy".into(), token_hash: "def".into(), added_at: "".into() }],
         };
         assert_eq!(parse(&serialize(&l)).unwrap(), l);
     }

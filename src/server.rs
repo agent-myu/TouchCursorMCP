@@ -273,11 +273,17 @@ pub fn handle_conn(
             .filter(|v| !v.is_empty());
         let stored = shared.gate_token_hash.lock().unwrap().clone();
         let gate_ok = gate_presented.as_deref().is_some_and(|t| gate_token_matches(t, &stored));
-        let bearer_ok = bearer_presented.as_deref().is_some_and(|t| gate_token_matches(t, &stored));
+        let token_name = bearer_presented.as_deref().and_then(|t| {
+            shared.tokens.lock().unwrap().iter()
+                .find(|e| gate_token_matches(t, &e.token_hash))
+                .map(|e| e.name.clone())
+        });
+        let bearer_ok = token_name.is_some()
+            || bearer_presented.as_deref().is_some_and(|t| gate_token_matches(t, &stored));
         bearer_authed = bearer_ok;
         if bearer_ok {
             set_log_prefix_mcp(true);
-            set_caller_label("Bearer");
+            set_caller_label(token_name.as_deref().unwrap_or("Bearer"));
         }
         if !gate_ok && !bearer_ok {
             // 拒否のたびにログを出すと、インターネット側の

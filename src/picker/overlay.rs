@@ -529,10 +529,10 @@ pub(super) unsafe fn begin_region_select() {
 
 // ---------- callout (F9): 指差し吹き出し ----------
 
-static CALLOUT_HWND: Mutex<Hwnd> = Mutex::new(0);
-static CALLOUT_FRAME_HWND: Mutex<Hwnd> = Mutex::new(0);
-static CALLOUT_TEXT: Mutex<String> = Mutex::new(String::new());
-static CALLOUT_LABEL: Mutex<String> = Mutex::new(String::new());
+static CALLOUTS: std::sync::LazyLock<Mutex<std::collections::HashMap<String, (Hwnd, Hwnd)>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+static CALLOUT_DATA: std::sync::LazyLock<Mutex<std::collections::HashMap<Hwnd, (String, String)>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
 /// 吹き出し窓の大きさ (テキストは折り返し)
 /// 吹き出しサイズは文字数から自動決定 (短文は小さく)
@@ -545,32 +545,20 @@ fn callout_size(text: &str) -> (i32, i32) {
 }
 
 pub(super) unsafe fn close_callout() {
-    let old = *CALLOUT_HWND.lock().unwrap();
-    if old != 0 {
-        DestroyWindow(old);
-        *CALLOUT_HWND.lock().unwrap() = 0;
-    }
-    let old_f = *CALLOUT_FRAME_HWND.lock().unwrap();
-    if old_f != 0 {
-        DestroyWindow(old_f);
-        *CALLOUT_FRAME_HWND.lock().unwrap() = 0;
+    let all: Vec<(Hwnd, Hwnd)> = CALLOUTS.lock().unwrap().drain().map(|(_, v)| v).collect();
+    for (h, f) in all {
+        if h != 0 { DestroyWindow(h); }
+        if f != 0 { DestroyWindow(f); }
     }
 }
 
 pub(super) unsafe fn show_callout(req: CalloutRequest) {
-    // 既存があれば閉じてから (常に最大1個)
-    let old = *CALLOUT_HWND.lock().unwrap();
-    if old != 0 {
-        DestroyWindow(old);
-        *CALLOUT_HWND.lock().unwrap() = 0;
+    // 同じ人の既存があれば閉じてから (1人1個)
+    let key = if req.label.is_empty() { "myu".to_string() } else { req.label.clone() };
+    if let Some((old, old_f)) = CALLOUTS.lock().unwrap().remove(&key) {
+        if old != 0 { DestroyWindow(old); }
+        if old_f != 0 { DestroyWindow(old_f); }
     }
-    let old_f = *CALLOUT_FRAME_HWND.lock().unwrap();
-    if old_f != 0 {
-        DestroyWindow(old_f);
-        *CALLOUT_FRAME_HWND.lock().unwrap() = 0;
-    }
-    *CALLOUT_TEXT.lock().unwrap() = req.text.clone();
-    *CALLOUT_LABEL.lock().unwrap() = req.label.clone();
     // 吹き出しは対象の右下、画面端では左/上へ寄せる簡易配置
     let (cw, ch) = callout_size(&req.text);
     // 仮想画面 (マルチモニタ・負座標対応)
@@ -640,7 +628,8 @@ pub(super) unsafe fn show_callout(req: CalloutRequest) {
     if hwnd == 0 {
         return;
     }
-    *CALLOUT_HWND.lock().unwrap() = hwnd;
+    CALLOUT_DATA.lock().unwrap().insert(hwnd, (key.clone(), req.text.clone()));
+    CALLOUTS.lock().unwrap().insert(key.clone(), (hwnd, 0));
     // キャプチャ除外: 人間には見えて screenshot には映らない
     if !*shared().callout_in_capture.lock().unwrap() {
         SetWindowDisplayAffinity(hwnd, 0x00000011); // WDA_EXCLUDEFROMCAPTURE
@@ -668,7 +657,7 @@ pub(super) unsafe fn show_callout(req: CalloutRequest) {
             std::ptr::null_mut(),
         );
         if f != 0 {
-            *CALLOUT_FRAME_HWND.lock().unwrap() = f;
+            if let Some(e) = CALLOUTS.lock().unwrap().get_mut(&key) { e.1 = f; }
             if !*shared().callout_in_capture.lock().unwrap() {
                 SetWindowDisplayAffinity(f, 0x00000011);
             }
@@ -706,8 +695,8 @@ pub(super) unsafe extern "system" fn callout_frame_proc(hwnd: Hwnd, msg: u32, w:
             0
         }
         WM_DESTROY => {
-            if *CALLOUT_FRAME_HWND.lock().unwrap() == hwnd {
-                *CALLOUT_FRAME_HWND.lock().unwrap() = 0;
+            for e in CALLOUTS.lock().unwrap().values_mut() {
+                if e.1 == hwnd { e.1 = 0; }
             }
             0
         }
@@ -737,11 +726,11 @@ pub(super) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u32, w: usize
             // 固定ラベル (なりすまし防止)
             SetTextColor(hdc, *shared().callout_color.lock().unwrap());
             let mut lr = win32::Rect { left: px(10), top: px(6), right: rc.right - px(10), bottom: px(24) };
-            let lbl = CALLOUT_LABEL.lock().unwrap().clone();
+            let (lbl, _) = CALLOUT_DATA.lock().unwrap().get(&hwnd).cloned().unwrap_or_default();
             let label = wide(if lbl.is_empty() { "myu" } else { &lbl });
             DrawTextW(hdc, label.as_ptr(), -1, &mut lr, 0);
             SetTextColor(hdc, *shared().callout_text.lock().unwrap());
-            let text = CALLOUT_TEXT.lock().unwrap().clone();
+            let text = CALLOUT_DATA.lock().unwrap().get(&hwnd).map(|d| d.1.clone()).unwrap_or_default();
             let mut tr = win32::Rect { left: px(10), top: px(26), right: rc.right - px(10), bottom: rc.bottom - px(8) };
             let wtext = wide(&text);
             DrawTextW(hdc, wtext.as_ptr(), -1, &mut tr, 0x0010); // DT_WORDBREAK
@@ -756,9 +745,8 @@ pub(super) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u32, w: usize
             0
         }
         WM_DESTROY => {
-            if *CALLOUT_HWND.lock().unwrap() == hwnd {
-                *CALLOUT_HWND.lock().unwrap() = 0;
-            }
+            CALLOUT_DATA.lock().unwrap().remove(&hwnd);
+            CALLOUTS.lock().unwrap().retain(|_, e| e.0 != hwnd);
             0
         }
         _ => DefWindowProcW(hwnd, msg, w, l),

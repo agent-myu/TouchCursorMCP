@@ -55,6 +55,7 @@ pub struct Config {
     /// 公開口ではこのトークンの提示 (X-Gate-Token ヘッダ) が
     /// 無い接続を、署名認証より手前で全部落とす
     pub gate_token_hash: String,
+    pub tokens: Vec<touchcursor_mcp::authledger::TokenEntry>,
     /// クリップボード読み取り (clipboard_read) を有効にするか
     /// (既定オフ、F4)。クリップボードには秘密情報が入り得る
     /// ため、UIA と同じくピッカーのチェックでオプトインする
@@ -194,6 +195,7 @@ pub fn load_config() -> Config {
         public_enabled: false,
         public_port: netprofile::DEFAULT_PUBLIC_PORT,
         gate_token_hash: String::new(),
+        tokens: Vec::new(),
         clipboard_read_enabled: false,
         clipboard_write_enabled: false,
         kill_hotkey: hotkey::DEFAULT_KILL_HOTKEY.to_string(),
@@ -273,6 +275,7 @@ pub fn load_config() -> Config {
     let ledger = load_ledger();
     cfg.keys = ledger.keys;
     cfg.gate_token_hash = ledger.gate_token_hash;
+    cfg.tokens = ledger.tokens;
     cfg.last_scope = scope::build_saved_scope(
         last_kind.as_deref(),
         last_title.as_deref(),
@@ -367,9 +370,12 @@ fn load_ledger() -> Ledger {
 pub fn persist_auth(keys: &[KeyEntry], gate_token_hash: &str) -> bool {
     let _guard = INI_LOCK.lock().unwrap();
     let path = exe_dir().join("TouchCursorMCP.json");
+    let existing = std::fs::read_to_string(&path).ok()
+        .and_then(|t| authledger::parse(&t).ok()).unwrap_or_default();
     let ledger = Ledger {
         keys: keys.to_vec(),
         gate_token_hash: gate_token_hash.to_string(),
+        tokens: existing.tokens,
     };
     match write_atomic(&path, &authledger::serialize(&ledger), "json.tmp") {
         Ok(()) => true,

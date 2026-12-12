@@ -135,6 +135,7 @@ pub struct Shared {
     /// 発行/無効化はその場で差し替える (ピッカーが ini へも
     /// 書き戻す)。公開口のゲート判定が参照する
     pub gate_token_hash: Mutex<String>,
+    pub tokens: Mutex<Vec<touchcursor_mcp::authledger::TokenEntry>>,
     /// ピッカー「UIA」タブの表示状態: 最後に成功した UIA 取得の
     /// スナップショットと、手動取得の失敗理由。RPC (ui_list /
     /// ui_detail) とピッカーの手動取得の両方がここへ公開し、
