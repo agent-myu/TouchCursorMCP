@@ -759,8 +759,7 @@ pub(super) unsafe extern "system" fn callout_frame_proc(hwnd: Hwnd, msg: u32, w:
             let black = CreateSolidBrush(0);
             FillRect(hdc, &rc, black);
             DeleteObject(black);
-            // ピンは共有枠色 (callout の色とは分ける)
-            let accent = CreateSolidBrush(*shared().frame_color.lock().unwrap());
+            let accent = CreateSolidBrush(*shared().callout_color.lock().unwrap());
             for i in 0..3 {
                 let r = win32::Rect { left: rc.left + i, top: rc.top + i, right: rc.right - i, bottom: rc.bottom - i };
                 FrameRect(hdc, &r, accent);
@@ -795,32 +794,10 @@ pub(super) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u32, w: usize
             let bg = CreateSolidBrush(*shared().callout_bg.lock().unwrap());
             FillRect(hdc, &rc, bg);
             DeleteObject(bg);
-            // 枠は共有枠色。ピン座標に接する角へ同じ色の三角を
-            // 描いて「ここを指してる」を示す (通常は左上)
-            let frame_color = *shared().frame_color.lock().unwrap();
-            let accent = CreateSolidBrush(frame_color);
+            let accent = CreateSolidBrush(*shared().callout_color.lock().unwrap());
             FrameRect(hdc, &rc, accent);
             let rc2 = win32::Rect { left: rc.left + 1, top: rc.top + 1, right: rc.right - 1, bottom: rc.bottom - 1 };
             FrameRect(hdc, &rc2, accent);
-            let (flip_x, flip_y) = PIN_WINDOWS.lock().unwrap().values()
-                .find(|e| e.0 == hwnd).map(|e| e.2).unwrap_or((false, false));
-            let t = px(13);
-            let cx = if flip_x { rc.right - 1 } else { rc.left };
-            let cy = if flip_y { rc.bottom - 1 } else { rc.top };
-            let sx = if flip_x { -1 } else { 1 };
-            let sy = if flip_y { -1 } else { 1 };
-            let pts = [
-                POINT { x: cx, y: cy },
-                POINT { x: cx + sx * t, y: cy },
-                POINT { x: cx, y: cy + sy * t },
-            ];
-            let pen = CreatePen(0, 1, frame_color); // PS_SOLID
-            let old_pen = SelectObject(hdc, pen);
-            let old_brush = SelectObject(hdc, accent);
-            Polygon(hdc, pts.as_ptr(), 3);
-            SelectObject(hdc, old_brush);
-            SelectObject(hdc, old_pen);
-            DeleteObject(pen);
             DeleteObject(accent);
             let font = *FONT.lock().unwrap();
             let old_font = if font != 0 { SelectObject(hdc, font) } else { 0 };
