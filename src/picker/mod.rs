@@ -162,6 +162,7 @@ const ID_CALLOUT_CAPTURE: i32 = 276;
 const ID_CALLOUT_COLOR: i32 = 277;
 const ID_CALLOUT_BG: i32 = 278;
 const ID_CALLOUT_TEXT: i32 = 279;
+const ID_AUTH_ADDR: i32 = 280;
 /// キルスイッチ表示ラベルと変更ボタン (設定タブ)
 const ID_KILL_LABEL: i32 = 257;
 const ID_KILL_CHANGE: i32 = 258;
@@ -926,20 +927,21 @@ pub fn run(shared: Arc<Shared>) {
         SendMessageW(spin, UDM_SETPOS32, 0, cur_width as isize);
         SetWindowTextW(width_edit, wide(&cur_width.to_string()).as_ptr());
         // --- 「認証」タブ ---
-        child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 85, 44, 230, 28, ID_PAIR);
+        child(hwnd, "STATIC", &format!("待ち受け: {}:{}", shared.bind, shared.port), 0, 16, 44, 368, 20, ID_AUTH_ADDR);
+        child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 85, 68, 230, 28, ID_PAIR);
         // 登録鍵の管理 (失効): 一覧はフィンガープリント表示で、
         // 選んだ鍵をその場で削除できる
-        child(hwnd, "STATIC", "登録済み鍵", 0, 16, 84, 200, 20, ID_KEY_LABEL);
-        child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 108, 260, 86, ID_KEY_LIST);
-        child(hwnd, "BUTTON", "選択した鍵を\n削除", 0x00002000, 284, 108, 100, 41, ID_KEY_DELETE); // BS_MULTILINE
+        child(hwnd, "STATIC", "登録済み鍵", 0, 16, 108, 200, 20, ID_KEY_LABEL);
+        child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 132, 260, 86, ID_KEY_LIST);
+        child(hwnd, "BUTTON", "選択した鍵を\n削除", 0x00002000, 284, 132, 100, 41, ID_KEY_DELETE); // BS_MULTILINE
         // 手動登録 (C6): tailnet 外クライアント向け。OpenSSH 行
         // でも生 base64 でも可、名前は任意 (コメントが初期値)
-        child(hwnd, "STATIC", "公開鍵を手動で登録（ssh-ed25519 … または base64）", 0, 16, 212, 368, 20, ID_KEY_MANUAL_LABEL);
-        child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 232, 368, 22, ID_KEY_MANUAL_EDIT); // ES_AUTOHSCROLL | WS_BORDER
-        let name_edit = child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 258, 240, 22, ID_KEY_MANUAL_NAME);
+        child(hwnd, "STATIC", "公開鍵を手動で登録（ssh-ed25519 … または base64）", 0, 16, 236, 368, 20, ID_KEY_MANUAL_LABEL);
+        child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 256, 368, 22, ID_KEY_MANUAL_EDIT); // ES_AUTOHSCROLL | WS_BORDER
+        let name_edit = child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 282, 240, 22, ID_KEY_MANUAL_NAME);
         // EM_SETCUEBANNER: 名前欄だと分かる薄文字
         SendMessageW(name_edit, 0x1501, 1, wide("名前（省略可）").as_ptr() as isize);
-        child(hwnd, "BUTTON", "名前を付けて登録", 0, 264, 257, 120, 24, ID_KEY_MANUAL_ADD);
+        child(hwnd, "BUTTON", "名前を付けて登録", 0, 264, 281, 120, 24, ID_KEY_MANUAL_ADD);
         // 公開ポート (Tailscale Funnel の転送先) の節。有効化と
         // ポートとゲートトークンの管理だけを置き、Funnel 自体の
         // 設定は Tailscale 側の仕事として切り分ける。変更は ini
