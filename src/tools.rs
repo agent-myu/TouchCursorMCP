@@ -1280,8 +1280,18 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
             // F9: 画面上に指差し吹き出しを出す。入力注入は
             // しないので閲覧のみでも使える。常に最大1個、
             // 自動消滅、キャプチャには映らない
-            let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
-                return err_logged(name, "x and y are required".into());
+            let (mut x, mut y, mut ew, mut eh) = (get_i("x"), get_i("y"), None, None);
+            if let Some(elem) = args.get("element_name").and_then(|v| v.as_str()) {
+                if let Err(e) = uia_gate(shared, &scope) { return err_logged(name, e); }
+                let target = match uia_target_window(shared, &scope, args) { Ok(w)=>w, Err(e)=>return err_logged(name,e) };
+                let filter = uia::DetailFilter { name_contains: Some(elem.to_string()), control_type: args.get("control_type").and_then(|v|v.as_str()).map(|s|s.to_string()) };
+                let out = uia_client::walk_window(target.hwnd, &filter, uia::WalkCaps::from_args(None,None), scope_region(shared,&scope));
+                let exact: Vec<_> = out.rows.into_iter().filter(|r| r.name==elem).collect();
+                if exact.len()!=1 { return err_logged(name, format!("element \"{}\" matched {} (need exactly 1)", elem, exact.len())); }
+                let r=exact[0].rect; x=Some(r.left); y=Some(r.top); ew=Some(r.width()); eh=Some(r.height());
+            }
+            let (Some(x), Some(y)) = (x, y) else {
+                return err_logged(name, "x and y (or element_name) are required".into());
             };
             let Some(text) = args.get("text").and_then(|v| v.as_str()) else {
                 return err_logged(name, "text is required".into());
@@ -1295,8 +1305,8 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
             if let Err(e) = check_point_scope(shared, x, y) {
                 return err_logged(name, e);
             }
-            let w = get_i("w").unwrap_or(0).clamp(0, 4000);
-            let h = get_i("h").unwrap_or(0).clamp(0, 4000);
+            let w = get_i("w").or(ew).unwrap_or(0).clamp(0, 4000);
+            let h = get_i("h").or(eh).unwrap_or(0).clamp(0, 4000);
             let duration_ms = match get_i("duration_ms") {
                 Some(0) => 0, // 0 = 消えない (次の callout / 共有停止まで)
                 Some(v) => v.clamp(500, 30000) as u32,
