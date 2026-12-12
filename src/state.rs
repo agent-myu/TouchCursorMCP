@@ -231,9 +231,14 @@ impl Shared {
     /// クロップのクランプ用)。screen は screenshot と同じ
     /// プライマリ画面全体。共有対象が消えていれば None
     pub fn scope_rect(&self) -> Option<Rect> {
-        match self.scope.lock().unwrap().as_str() {
+        // match の条件式で MutexGuard を握ったまま
+        // fixed_scope_rect() を呼ぶと scope を再ロックして
+        // 自己デッドロックする。先に clone して解放する
+        let scope = self.scope.lock().unwrap().clone();
+        match scope.as_str() {
             "window" => self.shared_rect(),
-            "region" | "monitor" => self.fixed_scope_rect(),
+            "region" => *self.shared_region.lock().unwrap(),
+            "monitor" => *self.shared_monitor.lock().unwrap(),
             _ => {
                 let (sw, sh) = win32::screen_size();
                 Some(Rect { left: 0, top: 0, right: sw, bottom: sh })
