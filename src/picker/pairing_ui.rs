@@ -143,7 +143,7 @@ pub(super) unsafe fn refresh_key_list(hwnd: Hwnd) {
         let label = if k.name.is_empty() {
             auth::fingerprint(&k.key)
         } else {
-            format!("{} ({})", k.name, auth::fingerprint(&k.key))
+            format!("({}) {}", auth::fingerprint(&k.key), k.name)
         };
         SendMessageW(list, LB_ADDSTRING as u32, 0, wide(&label).as_ptr() as isize);
     }
