@@ -433,6 +433,10 @@ pub fn persist_scope_settings(saved: Option<&scope::SavedScope>, auto_start: boo
 
 /// 公開口の設定 (有効/無効とポート) を ini に書き戻す
 /// (ピッカーでの変更時)
+pub fn persist_bind_port(bind: &str, port: u16) {
+    persist_ini_updates(&[("bind", bind.to_string()), ("port", port.to_string())]);
+}
+
 pub fn persist_public_settings(enabled: bool, port: u16) {
     persist_ini_updates(&[
         (

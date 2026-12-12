@@ -751,6 +751,21 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         DestroyWindow(hwnd);
                     }
                 }
+                ID_AUTH_BIND_EDIT | ID_AUTH_PORT_EDIT if code == EN_KILLFOCUS => {
+                    let mut buf = [0u16; 64];
+                    let n = GetWindowTextW(GetDlgItem(hwnd, ID_AUTH_BIND_EDIT), buf.as_mut_ptr(), 64);
+                    let bind = String::from_utf16_lossy(&buf[..n.max(0) as usize]).trim().to_string();
+                    let mut buf2 = [0u16; 16];
+                    let n2 = GetWindowTextW(GetDlgItem(hwnd, ID_AUTH_PORT_EDIT), buf2.as_mut_ptr(), 16);
+                    let port_text = String::from_utf16_lossy(&buf2[..n2.max(0) as usize]);
+                    if !bind.is_empty() {
+                        if let Ok(v) = port_text.trim().parse::<u32>() {
+                            if (1..=65535).contains(&v) {
+                                persist_bind_port(&bind, v as u16);
+                            }
+                        }
+                    }
+                }
                 ID_PUB_PORT_EDIT if code == EN_KILLFOCUS => {
                     // ポート欄は確定時 (フォーカスを失ったとき)
                     // だけ ini へ保存する。打鍵ごとの保存だと

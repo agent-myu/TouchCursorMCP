@@ -260,6 +260,8 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
     let settings_tab = tab == 5;
     for id in [
         ID_AUTH_ADDR,
+        ID_AUTH_BIND_EDIT,
+        ID_AUTH_PORT_EDIT,
         ID_PAIR,
         ID_KEY_LABEL,
         ID_KEY_LIST,

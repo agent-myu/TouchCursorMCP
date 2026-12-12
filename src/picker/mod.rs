@@ -11,7 +11,7 @@ use touchcursor_mcp::uia;
 
 use touchcursor_mcp::update;
 
-use crate::config::{persist_auth, persist_bool_flag, persist_callout_colors, persist_frame_settings, persist_kill_hotkey, persist_public_settings, persist_scope_settings};
+use crate::config::{persist_auth, persist_bool_flag, persist_bind_port, persist_callout_colors, persist_frame_settings, persist_kill_hotkey, persist_public_settings, persist_scope_settings};
 use crate::pairing::begin_pairing_cooldown;
 use crate::state::{
     drain_log_queue, log_line, register_log_edit, register_log_wake, trim_log_edit,
@@ -163,6 +163,8 @@ const ID_CALLOUT_COLOR: i32 = 277;
 const ID_CALLOUT_BG: i32 = 278;
 const ID_CALLOUT_TEXT: i32 = 279;
 const ID_AUTH_ADDR: i32 = 280;
+const ID_AUTH_BIND_EDIT: i32 = 281;
+const ID_AUTH_PORT_EDIT: i32 = 282;
 /// キルスイッチ表示ラベルと変更ボタン (設定タブ)
 const ID_KILL_LABEL: i32 = 257;
 const ID_KILL_CHANGE: i32 = 258;
@@ -927,7 +929,9 @@ pub fn run(shared: Arc<Shared>) {
         SendMessageW(spin, UDM_SETPOS32, 0, cur_width as isize);
         SetWindowTextW(width_edit, wide(&cur_width.to_string()).as_ptr());
         // --- 「認証」タブ ---
-        child(hwnd, "STATIC", &format!("待ち受け: {}:{}", shared.bind, shared.port), 0, 16, 44, 368, 20, ID_AUTH_ADDR);
+        child(hwnd, "STATIC", "待ち受け（変更は再起動で反映）:", 0, 16, 44, 200, 20, ID_AUTH_ADDR);
+        child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 216, 42, 110, 22, ID_AUTH_BIND_EDIT);
+        child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 332, 42, 52, 22, ID_AUTH_PORT_EDIT);
         child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 85, 68, 230, 28, ID_PAIR);
         // 登録鍵の管理 (失効): 一覧はフィンガープリント表示で、
         // 選んだ鍵をその場で削除できる
@@ -1143,6 +1147,11 @@ pub fn run(shared: Arc<Shared>) {
         SetWindowTextW(
             GetDlgItem(hwnd, ID_PUB_PORT_EDIT),
             wide(&shared.public_port.to_string()).as_ptr(),
+        );
+        SetWindowTextW(GetDlgItem(hwnd, ID_AUTH_BIND_EDIT), wide(&shared.bind).as_ptr());
+        SetWindowTextW(
+            GetDlgItem(hwnd, ID_AUTH_PORT_EDIT),
+            wide(&shared.port.to_string()).as_ptr(),
         );
         refresh_gate_ui(hwnd);
         // 操作と最小化は読み取りの下位: 読み取りがオフで始まる
