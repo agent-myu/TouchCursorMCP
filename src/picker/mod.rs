@@ -892,7 +892,7 @@ pub fn run(shared: Arc<Shared>) {
         SendMessageW(spin, UDM_SETPOS32, 0, cur_width as isize);
         SetWindowTextW(width_edit, wide(&cur_width.to_string()).as_ptr());
         // --- 「認証」タブ ---
-        child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 16, 44, 230, 28, ID_PAIR);
+        child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 85, 44, 230, 28, ID_PAIR);
         // 登録鍵の管理 (失効): 一覧はフィンガープリント表示で、
         // 選んだ鍵をその場で削除できる
         child(hwnd, "STATIC", "登録済み鍵", 0, 16, 84, 200, 20, ID_KEY_LABEL);
