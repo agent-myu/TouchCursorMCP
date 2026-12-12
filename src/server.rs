@@ -253,6 +253,7 @@ pub fn handle_conn(
     // 公開口のゲート: トークンの提示が無い接続は、/health を
     // 含めて何も見せずに落とす (存在自体を隠すのが役目)。
     // 署名認証より手前で、ヘッダだけで判定する
+    let mut bearer_authed = false;
     if profile.gate_required {
         // 門番 (X-Gate-Token) と MCP クライアント認証
         // (Authorization: Bearer) は役割を分けて解釈する。
@@ -268,6 +269,7 @@ pub fn handle_conn(
             .find(|(k, _)| k == "authorization")
             .and_then(|(_, v)| v.trim().strip_prefix("Bearer ").map(|t| t.trim().to_string()))
             .filter(|v| !v.is_empty());
+        bearer_authed = bearer_presented.is_some();
         let presented = gate_presented.or(bearer_presented).unwrap_or_default();
         let stored = shared.gate_token_hash.lock().unwrap().clone();
         if !gate_token_matches(&presented, &stored) {
@@ -335,7 +337,7 @@ pub fn handle_conn(
     let has_signature = headers
         .iter()
         .any(|(k, v)| k == "x-signature" && !v.trim().is_empty());
-    let body_limit = if has_signature {
+    let body_limit = if has_signature || bearer_authed {
         MAX_BODY_BYTES
     } else {
         MAX_UNSIGNED_BODY_BYTES
@@ -458,7 +460,7 @@ pub fn handle_conn(
         respond(&mut stream, "200 OK", &bytes, "application/json");
         return;
     }
-    if !has_signature {
+    if !has_signature && !bearer_authed {
         // 署名なしでペアリング以外は受けない。鍵が未登録の間は
         // 従来どおり 503 で「まず鍵を登録せよ」と分かる形にする
         if shared.keys.lock().unwrap().is_empty() {
@@ -545,6 +547,7 @@ fn serve(shared: Arc<Shared>, profile: ListenerProfile, is_main: bool) {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    let mut bearer_authed = false;
     if profile.gate_required {
         log_line(&format!(
             "[TouchCursorMCP] listening on {} (public, gated)",
