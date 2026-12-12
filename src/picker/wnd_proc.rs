@@ -247,17 +247,12 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 // トレイの状態表示 (待機/共有中/エラー) を追随
                 // させる (単独モードで登録されているときだけ)
                 tray_sync(hwnd);
-                // 発行トークンの平文表示は 60 秒で自動的に消す。
-                // ゲートと名前付きは別々に期限が来る。
-                // コピーボタン左の残り秒数もここで追随させる
-                for (shown_at, clear) in [
-                    (&PUB_TOKEN_SHOWN_AT, clear_gate_token_edit as unsafe fn(Hwnd)),
-                    (&NAMED_TOKEN_SHOWN_AT, clear_named_token_edit as unsafe fn(Hwnd)),
-                ] {
-                    if let Some(t) = *shown_at.lock().unwrap() {
-                        if t.elapsed() >= std::time::Duration::from_secs(60) {
-                            clear(hwnd);
-                        }
+                // ゲートトークンの平文表示は 60 秒で自動的に消す。
+                // コピーボタン左の残り秒数もここで追随させる。
+                // 名前付きは時間制限なし
+                if let Some(t) = *PUB_TOKEN_SHOWN_AT.lock().unwrap() {
+                    if t.elapsed() >= std::time::Duration::from_secs(60) {
+                        clear_gate_token_edit(hwnd);
                     }
                 }
                 refresh_copy_countdown(hwnd);
@@ -736,8 +731,6 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         shared().tokens.lock().unwrap().push(touchcursor_mcp::authledger::TokenEntry { name, token_hash: hash, added_at: touchcursor_mcp::authledger::format_added_at(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)) });
                         persist_current_auth();
                         SetWindowTextW(GetDlgItem(hwnd, ID_NAMED_TOKEN_EDIT), wide(&token).as_ptr()); EnableWindow(GetDlgItem(hwnd, 291), 1);
-                        *NAMED_TOKEN_SHOWN_AT.lock().unwrap() = Some(std::time::Instant::now());
-                        refresh_copy_countdown(hwnd);
                         refresh_named_list(hwnd); set_status(hwnd, "名前付きトークンを発行しました");
                     }
                 }

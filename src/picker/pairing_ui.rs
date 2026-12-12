@@ -84,12 +84,10 @@ pub(super) unsafe fn refresh_gate_ui(hwnd: Hwnd) {
 
 /// 発行したトークンを表示欄へ出した時刻。平文のトークンが
 /// 画面に残り続けないよう、表示から 60 秒で自動的に消す
-/// ための記録 (消したら None に戻す)。ゲートと名前付きは
-/// 別々に持つ (片方を発行しても、もう片方のコピー猶予は
-/// そのまま残る)
+/// ための記録 (消したら None に戻す)。60 秒制限はゲートだけ。
+/// 名前付きは個別に消して出し直せるので時間制限なしで、
+/// タブ切替・最小化・非表示のときだけ消す
 pub(super) static PUB_TOKEN_SHOWN_AT: std::sync::Mutex<Option<std::time::Instant>> =
-    std::sync::Mutex::new(None);
-pub(super) static NAMED_TOKEN_SHOWN_AT: std::sync::Mutex<Option<std::time::Instant>> =
     std::sync::Mutex::new(None);
 
 fn countdown_text(shown_at: &std::sync::Mutex<Option<std::time::Instant>>) -> String {
@@ -109,14 +107,9 @@ fn countdown_text(shown_at: &std::sync::Mutex<Option<std::time::Instant>>) -> St
 /// コピーボタン左の残り秒数表示を現在値に合わせる。
 /// 1 秒タイマーと発行直後に呼ぶ
 pub(super) unsafe fn refresh_copy_countdown(hwnd: Hwnd) {
-    for (id, shown_at) in [
-        (ID_PUB_COUNTDOWN, &PUB_TOKEN_SHOWN_AT),
-        (ID_NAMED_COUNTDOWN, &NAMED_TOKEN_SHOWN_AT),
-    ] {
-        let h = GetDlgItem(hwnd, id);
-        if h != 0 {
-            SetWindowTextW(h, wide(&countdown_text(shown_at)).as_ptr());
-        }
+    let h = GetDlgItem(hwnd, ID_PUB_COUNTDOWN);
+    if h != 0 {
+        SetWindowTextW(h, wide(&countdown_text(&PUB_TOKEN_SHOWN_AT)).as_ptr());
     }
 }
 
@@ -131,15 +124,14 @@ pub(super) unsafe fn clear_gate_token_edit(hwnd: Hwnd) {
     refresh_copy_countdown(hwnd);
 }
 
-/// 名前付きトークンの表示欄だけを消す (60 秒経過)
+/// 名前付きトークンの表示欄だけを消す
+/// (タブ切替・最小化・非表示。時間制限はない)
 pub(super) unsafe fn clear_named_token_edit(hwnd: Hwnd) {
-    *NAMED_TOKEN_SHOWN_AT.lock().unwrap() = None;
     let edit = GetDlgItem(hwnd, ID_NAMED_TOKEN_EDIT);
     if edit != 0 {
         SetWindowTextW(edit, wide("").as_ptr());
         EnableWindow(GetDlgItem(hwnd, 291), 0);
     }
-    refresh_copy_countdown(hwnd);
 }
 
 /// 両方の表示欄を消す。タブ切替・最小化・非表示で呼ぶ

@@ -195,7 +195,6 @@ const ID_PUB_NOTE: i32 = 268;
 const ID_PUB_TOKEN_COPY: i32 = 269;
 /// コピーボタン左の残り秒数表示 (ゲート / 名前付き)
 const ID_PUB_COUNTDOWN: i32 = 292;
-const ID_NAMED_COUNTDOWN: i32 = 293;
 /// 名前付きトークンの表示欄 (ゲートとは別に持つ)
 const ID_NAMED_TOKEN_EDIT: i32 = 294;
 /// 手動鍵登録 (C6): 公開鍵貼り付け欄・名前欄・登録ボタン
@@ -990,16 +989,15 @@ pub fn run(shared: Arc<Shared>) {
         let copy_btn = child(hwnd, "BUTTON", "\u{e8c8}", 0, 340, 160, 44, 24, ID_PUB_TOKEN_COPY);
         let icon_font = CreateFontW(-px(16), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, wide("Segoe Fluent Icons").as_ptr());
         SendMessageW(copy_btn, WM_SETFONT, icon_font as usize, 1); EnableWindow(copy_btn, 0);
-        child(hwnd, "STATIC", "※ コピーは 60 秒間使用できます。\n※ 再発行すると配布済みのクライアントは接続できなくなります。", 0, 16, 250, 368, 56, ID_PUB_NOTE);
+        child(hwnd, "STATIC", "※ ゲートトークンのコピーは 60 秒間使用できます。\n※ 再発行すると配布済みのクライアントは接続できなくなります。", 0, 16, 250, 368, 56, ID_PUB_NOTE);
         child(hwnd, "STATIC", "", 0x00000010, 16, 306, 368, 2, 290);
         child(hwnd, "STATIC", "名前付きトークン", 0, 16, 312, 200, 20, ID_NAMED_LABEL);
         child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 334, 260, 64, ID_NAMED_LIST);
         child(hwnd, "BUTTON", "選択を削除", 0, 284, 334, 100, 28, ID_NAMED_DELETE);
-        let named_name_edit = child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 404, 232, 22, ID_NAMED_NAME);
+        let named_name_edit = child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 404, 240, 22, ID_NAMED_NAME);
         // EM_SETCUEBANNER: 認証タブの名前欄と同じ薄文字 (こちらは必須)
         SendMessageW(named_name_edit, 0x1501, 1, wide("名前（必須）").as_ptr() as isize);
-        child(hwnd, "BUTTON", "発行", 0, 256, 403, 48, 24, ID_NAMED_ADD);
-        child(hwnd, "STATIC", "", 0x0002, 306, 407, 30, 20, ID_NAMED_COUNTDOWN); // SS_RIGHT
+        child(hwnd, "BUTTON", "発行", 0, 264, 403, 68, 24, ID_NAMED_ADD);
         // 名前付きトークンの平文も幅 0 の欄に一度だけ出す
         child(hwnd, "EDIT", "", 0x00000800 | 0x00800000, 16, 430, 0, 22, ID_NAMED_TOKEN_EDIT);
         let named_copy = child(hwnd, "BUTTON", "\u{e8c8}", 0, 340, 403, 44, 24, 291);
