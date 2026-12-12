@@ -623,7 +623,8 @@ unsafe fn picker_apply_theme(hwnd: Hwnd) {
         // ラジオボタンは DarkMode_Explorer で文字が黒くなるため除外
         let id = GetDlgCtrlID(h);
         if [ID_RADIO_SCREEN, ID_RADIO_WINDOW, ID_RADIO_REGION, ID_RADIO_MONITOR].contains(&id) {
-            let _ = SetWindowTheme(hwnd_of(h), PCWSTR(wide("").as_ptr()), PCWSTR::null());
+            let empty = wide("");
+            let _ = SetWindowTheme(hwnd_of(h), PCWSTR(empty.as_ptr()), PCWSTR(empty.as_ptr()));
         } else {
             let _ = SetWindowTheme(hwnd_of(h), PCWSTR(theme_name.as_ptr()), PCWSTR::null());
         }
