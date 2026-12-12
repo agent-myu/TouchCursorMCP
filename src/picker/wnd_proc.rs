@@ -158,6 +158,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 .unwrap_or_default();
             if w == 0 {
                 SetWindowTextW(GetDlgItem(hwnd, ID_SET_UPDATE_STATUS), wide(&text).as_ptr());
+                InvalidateRect(GetDlgItem(hwnd, ID_SET_UPDATE_STATUS), std::ptr::null(), 1);
             } else {
                 SetWindowTextW(GetDlgItem(hwnd, ID_SET_UPDATE_STATUS), wide("").as_ptr());
                 *UPDATE_BUSY.lock().unwrap() = false;
@@ -496,6 +497,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         drop(busy);
                         EnableWindow(GetDlgItem(hwnd, ID_SET_UPDATE), 0);
                         SetWindowTextW(GetDlgItem(hwnd, ID_SET_UPDATE_STATUS), wide("確認中…").as_ptr());
+                        InvalidateRect(GetDlgItem(hwnd, ID_SET_UPDATE_STATUS), std::ptr::null(), 1);
                         std::thread::spawn(move || run_update_check(hwnd));
                     }
                 }
