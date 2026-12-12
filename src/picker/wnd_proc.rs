@@ -707,7 +707,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     let msg = if shared().standalone {
                         "TouchCursorMCP を再起動しますか？\n共有は切断されます。"
                     } else {
-                        "TouchCursorMCP を再起動しますか？\n共有は切断され、再起動後は単独モードになります（TouchCursor 側は停止として扱います）。"
+                        "TouchCursorMCP を再起動しますか？\n共有は切断され、再起動後は Standalone モードになります（TouchCursor 側は停止として扱います）。"
                     };
                     if win32::confirm_box(hwnd, msg, "TouchCursorMCP") {
                         win32::release_single_instance();
