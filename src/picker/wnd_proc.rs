@@ -22,6 +22,18 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 let mut rc = win32::Rect::default();
                 GetClientRect(hwnd, &mut rc);
                 FillRect(w as isize, &rc, brush);
+                // タブページの枠線 (タブ帯の下から状態行の上
+                // まで)。テーマに合わせた灰色の 1px 線
+                let dark = system_dark_mode();
+                let line = CreateSolidBrush(if dark { 0x0040_4040 } else { 0x00C8_C8C8 });
+                let page = win32::Rect {
+                    left: px(8),
+                    top: px(41),
+                    right: px(392),
+                    bottom: px(478),
+                };
+                FrameRect(w as isize, &page, line);
+                DeleteObject(line);
                 1
             } else {
                 DefWindowProcW(hwnd, msg, w, l)
@@ -38,16 +50,6 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             // タブページ上のラベル/チェックは背景を透明にして
             // ページ色に馴染ませる (窓の地色で塗ると白く浮く)。
             // 状態行 (タブ外) と入力欄/一覧は従来どおり
-            if (msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLORBTN)
-                && GetDlgCtrlID(l) != ID_STATUS
-            {
-                // タブページはダークモードでも明るいまま
-                // (共通コントロールはダーク化しない) ので、
-                // ラベルはページ色 (COLOR_3DFACE) + 黒文字で塗る
-                SetTextColor(w as isize, 0);
-                SetBkColor(w as isize, GetSysColor(15));
-                return page_brush();
-            }
             SetBkColor(w as isize, bg);
             *THEME_BRUSH.lock().unwrap()
         }

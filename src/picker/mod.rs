@@ -350,7 +350,6 @@ extern "system" {
     fn GetWindowTextW(hwnd: Hwnd, text: *mut u16, max: i32) -> i32;
     fn SetClassLongPtrW(hwnd: Hwnd, index: i32, new_long: isize) -> isize;
     fn GetDlgItem(hwnd: Hwnd, id: i32) -> Hwnd;
-    fn GetDlgCtrlID(hwnd: Hwnd) -> i32;
     fn EnableWindow(hwnd: Hwnd, enable: i32) -> i32;
     fn PostQuitMessage(code: i32);
     fn DestroyWindow(hwnd: Hwnd) -> i32;
@@ -372,6 +371,7 @@ extern "system" {
     fn BeginPaint(hwnd: Hwnd, ps: *mut PaintStruct) -> isize;
     fn EndPaint(hwnd: Hwnd, ps: *const PaintStruct) -> i32;
     fn FillRect(hdc: isize, rect: *const win32::Rect, brush: isize) -> i32;
+    fn FrameRect(hdc: isize, rect: *const win32::Rect, brush: isize) -> i32;
     fn SelectObject(hdc: isize, obj: isize) -> isize;
     fn SetBkMode(hdc: isize, mode: i32) -> i32;
     fn SetTextColor(hdc: isize, color: u32) -> u32;
@@ -452,15 +452,6 @@ static CUST_COLORS: Mutex<[u32; 16]> = Mutex::new([0; 16]);
 /// WM_CTLCOLOR* がここを参照する (TC の SettingsUi の
 /// bg_brush / bg_color / text_color に相当)
 static THEME_BRUSH: Mutex<isize> = Mutex::new(0);
-/// タブページ色のブラシ (遅延生成、解放しない)
-static PAGE_BRUSH: Mutex<isize> = Mutex::new(0);
-unsafe fn page_brush() -> isize {
-    let mut b = PAGE_BRUSH.lock().unwrap();
-    if *b == 0 {
-        *b = CreateSolidBrush(GetSysColor(15)); // COLOR_3DFACE
-    }
-    *b
-}
 static THEME_COLORS: Mutex<(u32, u32)> = Mutex::new((0, 0));
 static DIALOG_HWND: Mutex<Hwnd> = Mutex::new(0);
 /// ダイアログが表示しているペアリングの id (別の要求に化けたら閉じる)
@@ -802,14 +793,14 @@ pub fn run(shared: Arc<Shared>) {
         // 収まらなくなったため)。
         // コントロールは全部この窓の子で、タブ切替時は apply_tab が
         // グループごとに表示/非表示する。
-        // タブはページ全面ぶんの高さにして枠線を出す。中身の
-        // コントロールは全部この窓の子で、作成後にタブを
-        // 最背面へ送る (枠線がコントロールを横切らないように)
+        // タブはツマミの帯だけ (ページ全面にするとダーク時も
+        // 明るい灰色の面が残るため)。ページの枠線は親の
+        // WM_ERASEBKGND でテーマ色の 1px 線として描く
         let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX {
             dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
             dwICC: ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES | ICC_UPDOWN_CLASS,
         });
-        let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 462, ID_TAB);
+        let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 34, ID_TAB);
         for (i, label) in ["共有", "認証", "公開", "UIA", "ログ", "設定"].iter().enumerate() {
             let mut text = wide(label);
             let item = TcItemW {
@@ -1071,8 +1062,6 @@ pub fn run(shared: Arc<Shared>) {
         // どちらのタブを見ていても常に読めるよう、apply_tab の
         // 表示/非表示の対象にはしない
         child(hwnd, "STATIC", "待機中", 0, 16, 486, 368, 20, ID_STATUS);
-        // タブを最背面へ (HWND_BOTTOM = 1, SWP_NOMOVE|SWP_NOSIZE)
-        SetWindowPos(GetDlgItem(hwnd, ID_TAB), 1, 0, 0, 0, 0, 0x0002 | 0x0001);
         // 初期選択は画面全体。ただし前回範囲の記憶があれば、
         // preselect_last_scope がそちらへ合わせ直す。
         // 両リストとも、対応するモードを選ぶまで隠しておく
