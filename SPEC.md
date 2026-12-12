@@ -272,7 +272,7 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
 - 状態確認は `pair_status`（pairing_id を渡す）：
   pending / approved / denied / expired
 
-## ツール (21 個)
+## ツール (22 個)
 - screenshot … 全画面。max_width で縮小、形式は jpeg/png。
   部分キャプチャ {x, y, w, h} (任意) を付けると、キャプチャ可能
   範囲 (scope) の左上を原点とする相対矩形だけを撮る。指定は
@@ -433,6 +433,11 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   打ち切りは truncated で申告。内容はログに残さず文字数のみ。
   門番は UIA 読取のみ (操作チェック不要)。対象の窓・要素の
   照合規則は ui_invoke と同じ
+- callout … {x, y, w?, h?, text, duration_ms?} で画面上に指差し
+  吹き出しを出す (F9)。入力注入なし・フォーカス非奪取・
+  クリック透過・自動消滅 (既定5秒・上限30秒)・常に最大1個・
+  キャプチャ除外 (screenshot に映らない)。text 最大120字。
+  固定ラベル myu 付き。点は共有スコープ内必須。batch 不可
 - ui_invoke … {name, action} で、1 窓の中の要素 1 つを UIA
   パターンで直接操作する。**ピクセル経路を通らない**: 他の
   窓に隠れた要素や画面外 (is_offscreen) の要素にもそのまま
