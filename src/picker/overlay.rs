@@ -914,6 +914,27 @@ struct PinDrag {
 }
 static PIN_DRAG: Mutex<Option<PinDrag>> = Mutex::new(None);
 
+/// callout_in_capture の切り替えを表示中の吹き出し/枠と
+/// ピンバッジ/枠へ即反映する (WDA_NONE=0 で含める、
+/// WDA_EXCLUDEFROMCAPTURE=0x11 で除外)
+pub(super) unsafe fn apply_capture_affinity(on: bool) {
+    let affinity = if on { 0 } else { 0x00000011 };
+    let mut hwnds: Vec<Hwnd> = Vec::new();
+    for e in CALLOUTS.lock().unwrap().values() {
+        hwnds.push(e.0);
+        hwnds.push(e.1);
+    }
+    for e in PIN_WINDOWS.lock().unwrap().values() {
+        hwnds.push(e.0);
+        hwnds.push(e.1);
+    }
+    for h in hwnds {
+        if h != 0 {
+            SetWindowDisplayAffinity(h, affinity);
+        }
+    }
+}
+
 /// ピン配置モードを開始する (共有中のみ)。既存の矩形選択
 /// オーバーレイを兼用し、クリック=点 / ドラッグ=矩形
 pub(super) unsafe fn begin_pin_select(hwnd: Hwnd) {

@@ -672,6 +672,8 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     let on = SendMessageW(GetDlgItem(hwnd, ID_CALLOUT_CAPTURE), BM_GETCHECK as u32, 0, 0) == 1;
                     *s.callout_in_capture.lock().unwrap() = on;
                     persist_bool_flag("callout_in_capture", on);
+                    // 表示中の吹き出し/ピンバッジにも即反映する
+                    apply_capture_affinity(on);
                     log_line(&format!("callout in capture: {}", if on { "yes" } else { "no" }));
                 }
                 ID_CALLOUT_COLOR => pick_callout_color(hwnd, 0),
