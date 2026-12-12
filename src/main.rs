@@ -8,6 +8,7 @@
 #![windows_subsystem = "windows"]
 
 mod config;
+mod oauth;
 mod pairing;
 mod picker;
 mod rpc;

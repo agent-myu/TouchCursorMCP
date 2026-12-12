@@ -255,6 +255,18 @@ pub fn handle_conn(
     // 公開口のゲート: トークンの提示が無い接続は、/health を
     // 含めて何も見せずに落とす (存在自体を隠すのが役目)。
     // 署名認証より手前で、ヘッダだけで判定する
+    let (path_only, query) = match path.split_once('?') { Some((p,q))=>(p.to_string(),q.to_string()), None=>(path.clone(),String::new()) };
+    if profile.gate_required && method == "GET" && (path_only == "/.well-known/oauth-protected-resource" || path_only == "/.well-known/oauth-authorization-server") {
+        let host = headers.iter().find(|(k,_)| k=="host").map(|(_,v)| v.trim().to_string()).unwrap_or_default();
+        let base = format!("https://{}", host);
+        let body = if path_only.contains("protected") {
+            serde_json::json!({"resource": format!("{}/mcp", base), "authorization_servers": [base]})
+        } else {
+            serde_json::json!({"issuer": base, "authorization_endpoint": format!("{}/oauth/authorize", base), "token_endpoint": format!("{}/oauth/token", base), "registration_endpoint": format!("{}/oauth/register", base), "response_types_supported": ["code"], "grant_types_supported": ["authorization_code"], "code_challenge_methods_supported": ["S256"]})
+        };
+        respond(&mut stream, "200 OK", body.to_string().as_bytes(), "application/json");
+        return;
+    }
     let mut bearer_authed = false;
     if profile.gate_required {
         // 門番 (X-Gate-Token) と MCP クライアント認証
@@ -285,7 +297,7 @@ pub fn handle_conn(
             set_log_prefix_mcp(true);
             set_caller_label(token_name.as_deref().filter(|s| !s.is_empty()).unwrap_or("Bearer"));
         }
-        if !gate_ok && !bearer_ok {
+        if !gate_ok && !bearer_ok && !path_only.starts_with("/oauth/") {
             // 拒否のたびにログを出すと、インターネット側の
             // スキャンでログ欄とコンソールが埋まってしまう。
             // 最初の 1 件だけ詳細を出し、以降は窓 (60 秒) 内の
@@ -339,7 +351,9 @@ pub fn handle_conn(
         respond(&mut stream, "405 Method Not Allowed", b"method not allowed", "text/plain");
         return;
     }
-    if !(method == "POST" && path == "/mcp") {
+    if path_only.starts_with("/oauth/") {
+        // body read below handles
+    } else if !(method == "POST" && path == "/mcp") {
         respond(&mut stream, "404 Not Found", b"not found", "text/plain");
         return;
     }
@@ -382,6 +396,73 @@ pub fn handle_conn(
             Ok(n) => body.extend_from_slice(&chunk[..n]),
             Err(_) => return,
         }
+    }
+
+    if path_only.starts_with("/oauth/") {
+        use crate::oauth::*;
+        if method == "POST" && path_only == "/oauth/register" {
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or(serde_json::json!({}));
+            let name = v.get("client_name").and_then(|x| x.as_str()).unwrap_or("client").to_string();
+            let redirects: Vec<String> = v.get("redirect_uris").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+            if redirects.is_empty() || !redirects.iter().all(|u| valid_redirect(u)) {
+                respond(&mut stream, "400 Bad Request", b"{\"error\":\"invalid_redirect_uri\"}", "application/json"); return;
+            }
+            let id = touchcursor_mcp::netprofile::generate_gate_token().unwrap_or_default();
+            let mut map = CLIENTS.lock().unwrap();
+            let m = map.get_or_insert_with(Default::default);
+            if m.len() >= 32 { respond(&mut stream, "400 Bad Request", b"{\"error\":\"too_many_clients\"}", "application/json"); return; }
+            m.insert(id.clone(), Client { name: name.clone(), redirects: redirects.clone() });
+            let body = serde_json::json!({"client_id": id, "client_name": name, "redirect_uris": redirects});
+            respond(&mut stream, "201 Created", body.to_string().as_bytes(), "application/json"); return;
+        }
+        if method == "GET" && path_only == "/oauth/authorize" {
+            let cid = query_param(&query, "client_id").unwrap_or_default();
+            let redirect = query_param(&query, "redirect_uri").unwrap_or_default();
+            let challenge = query_param(&query, "code_challenge").unwrap_or_default();
+            let method_q = query_param(&query, "code_challenge_method").unwrap_or_default();
+            let state = query_param(&query, "state").unwrap_or_default();
+            let client_name = {
+                let map = CLIENTS.lock().unwrap();
+                match map.as_ref().and_then(|m| m.get(&cid)) {
+                    Some(c) if c.redirects.contains(&redirect) => c.name.clone(),
+                    _ => { respond(&mut stream, "400 Bad Request", b"invalid client/redirect", "text/plain"); return; }
+                }
+            };
+            if challenge.is_empty() || method_q != "S256" {
+                respond(&mut stream, "400 Bad Request", b"PKCE S256 required", "text/plain"); return;
+            }
+            if !crate::win32::confirm_box(0, &format!("{} が接続を要求しています。許可しますか？", client_name), "TouchCursorMCP") {
+                respond(&mut stream, "403 Forbidden", b"denied", "text/plain"); return;
+            }
+            let code = touchcursor_mcp::netprofile::generate_gate_token().unwrap_or_default();
+            CODES.lock().unwrap().get_or_insert_with(Default::default).insert(code.clone(), Code { client_id: cid, challenge, redirect: redirect.clone(), expires: now() + 60 });
+            let loc = format!("{}?code={}&state={}", redirect, code, state);
+            let head = format!("HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", loc);
+            let _ = stream.write_all(head.as_bytes()); return;
+        }
+        if method == "POST" && path_only == "/oauth/token" {
+            let text = String::from_utf8_lossy(&body).to_string();
+            let code = form_param(&text, "code").unwrap_or_default();
+            let verifier = form_param(&text, "code_verifier").unwrap_or_default();
+            let entry = CODES.lock().unwrap().as_mut().and_then(|m| m.remove(&code));
+            let Some(entry) = entry else { respond(&mut stream, "400 Bad Request", b"{\"error\":\"invalid_grant\"}", "application/json"); return; };
+            if entry.expires < now() { respond(&mut stream, "400 Bad Request", b"{\"error\":\"expired\"}", "application/json"); return; }
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(verifier.as_bytes());
+            let calc = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest);
+            if calc != entry.challenge { respond(&mut stream, "400 Bad Request", b"{\"error\":\"invalid_verifier\"}", "application/json"); return; }
+            let client_name = CLIENTS.lock().unwrap().as_ref().and_then(|m| m.get(&entry.client_id)).map(|c| c.name.clone()).unwrap_or_else(|| "oauth".into());
+            let token = touchcursor_mcp::netprofile::generate_gate_token().unwrap_or_default();
+            let hash = touchcursor_mcp::netprofile::hash_gate_token(&token);
+            shared.tokens.lock().unwrap().push(touchcursor_mcp::authledger::TokenEntry { name: client_name, token_hash: hash, added_at: touchcursor_mcp::authledger::format_added_at(now() as i64) });
+            let keys = shared.keys.lock().unwrap().clone();
+            let gate = shared.gate_token_hash.lock().unwrap().clone();
+            let toks = shared.tokens.lock().unwrap().clone();
+            crate::config::persist_auth(&keys, &gate, &toks);
+            let body = serde_json::json!({"access_token": token, "token_type": "Bearer", "expires_in": 86400});
+            respond(&mut stream, "200 OK", body.to_string().as_bytes(), "application/json"); return;
+        }
+        respond(&mut stream, "404 Not Found", b"not found", "text/plain"); return;
     }
     let header = |name: &str| {
         headers
