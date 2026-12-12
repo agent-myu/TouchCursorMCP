@@ -287,18 +287,18 @@ pub struct CalloutRequest {
     pub label: String,
 }
 
-static CALLOUT_PENDING: Mutex<Option<CalloutRequest>> = Mutex::new(None);
+static CALLOUT_PENDING: Mutex<Vec<CalloutRequest>> = Mutex::new(Vec::new());
 
 pub fn request_callout(req: CalloutRequest) {
-    *CALLOUT_PENDING.lock().unwrap() = Some(req);
+    CALLOUT_PENDING.lock().unwrap().push(req);
     let wake = *LOG_WAKE_HWND.lock().unwrap();
     if wake != 0 {
         let _ = win32::post_message(wake, WM_APP_CALLOUT, 0, 0);
     }
 }
 
-pub fn take_callout() -> Option<CalloutRequest> {
-    CALLOUT_PENDING.lock().unwrap().take()
+pub fn take_callouts() -> Vec<CalloutRequest> {
+    std::mem::take(&mut *CALLOUT_PENDING.lock().unwrap())
 }
 
 pub fn request_frame_flash(kind: usize) {

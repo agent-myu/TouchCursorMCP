@@ -555,7 +555,8 @@ pub(super) unsafe fn close_callout() {
 pub(super) unsafe fn show_callout(req: CalloutRequest) {
     // 同じ人の既存があれば閉じてから (1人1個)
     let key = if req.label.is_empty() { "myu".to_string() } else { req.label.clone() };
-    if let Some((old, old_f)) = CALLOUTS.lock().unwrap().remove(&key) {
+    let prev = CALLOUTS.lock().unwrap().remove(&key);
+    if let Some((old, old_f)) = prev {
         if old != 0 { DestroyWindow(old); }
         if old_f != 0 { DestroyWindow(old_f); }
     }

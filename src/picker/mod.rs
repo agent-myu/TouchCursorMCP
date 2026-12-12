@@ -16,7 +16,7 @@ use crate::pairing::begin_pairing_cooldown;
 use crate::state::{
     drain_log_queue, log_line, register_log_edit, register_log_wake, trim_log_edit,
     unregister_log_targets, PairStatus, Shared, UiaSnapshot, FLASH_REFUSAL,
-    take_callout, CalloutRequest, LOG_EDIT_HWND, WM_APP_CALLOUT, WM_APP_FLASH, WM_APP_LOG,
+    take_callouts, CalloutRequest, LOG_EDIT_HWND, WM_APP_CALLOUT, WM_APP_FLASH, WM_APP_LOG,
 };
 use crate::trayicon;
 use crate::updater;

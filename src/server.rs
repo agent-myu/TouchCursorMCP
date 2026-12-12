@@ -283,7 +283,7 @@ pub fn handle_conn(
         bearer_authed = bearer_ok;
         if bearer_ok {
             set_log_prefix_mcp(true);
-            set_caller_label(token_name.as_deref().unwrap_or("Bearer"));
+            set_caller_label(token_name.as_deref().filter(|s| !s.is_empty()).unwrap_or("Bearer"));
         }
         if !gate_ok && !bearer_ok {
             // 拒否のたびにログを出すと、インターネット側の

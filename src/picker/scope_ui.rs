@@ -259,6 +259,7 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
     let log_tab = tab == 4;
     let settings_tab = tab == 5;
     for id in [
+        ID_AUTH_ADDR,
         ID_PAIR,
         ID_KEY_LABEL,
         ID_KEY_LIST,
