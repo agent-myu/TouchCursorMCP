@@ -225,6 +225,49 @@ impl Default for GateRefusalLog {
     }
 }
 
+
+/// 待ち受け IP プルダウンの候補。0.0.0.0 (全インターフェース) と
+/// 127.0.0.1 (ローカルのみ) を先頭に置き、この PC の実 IPv4
+/// (LAN / Tailscale の 100.x 等) を続ける。現在値が候補に無ければ
+/// 末尾へ足して、選択表示が空にならないようにする。
+pub fn bind_candidates(current: &str) -> Vec<String> {
+    let mut found: Vec<std::net::Ipv4Addr> = Vec::new();
+    if let Ok(host) = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")) {
+        use std::net::ToSocketAddrs;
+        if let Ok(addrs) = (host.as_str(), 0).to_socket_addrs() {
+            for a in addrs {
+                if let std::net::IpAddr::V4(v4) = a.ip() {
+                    found.push(v4);
+                }
+            }
+        }
+    }
+    filter_bind_candidates(found.into_iter(), current)
+}
+
+/// 候補の整形 (純粋関数): ループバックとリンクローカルを除き、
+/// 重複を消して既定2件の後ろへ並べる。
+pub fn filter_bind_candidates(
+    found: impl Iterator<Item = std::net::Ipv4Addr>,
+    current: &str,
+) -> Vec<String> {
+    let mut out: Vec<String> = vec!["0.0.0.0".to_string(), "127.0.0.1".to_string()];
+    for ip in found {
+        if ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() {
+            continue;
+        }
+        let s = ip.to_string();
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    let cur = current.trim();
+    if !cur.is_empty() && !out.iter().any(|s| s == cur) {
+        out.push(cur.to_string());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,5 +390,26 @@ mod tests {
         assert!(!gate_token_matches(&token, &format!("{}0", hash)));
         assert!(!gate_token_matches(&token, &"z".repeat(64)));
         assert!(!gate_token_matches(&token, "not-a-hash"));
+    }
+
+    #[test]
+    fn bind_candidates_filter() {
+        use std::net::Ipv4Addr;
+        let found = [
+            Ipv4Addr::new(192, 168, 1, 10),
+            Ipv4Addr::new(127, 0, 0, 1),
+            Ipv4Addr::new(169, 254, 1, 2),
+            Ipv4Addr::new(100, 84, 222, 58),
+            Ipv4Addr::new(192, 168, 1, 10),
+        ];
+        assert_eq!(
+            filter_bind_candidates(found.into_iter(), "192.168.1.10"),
+            vec!["0.0.0.0", "127.0.0.1", "192.168.1.10", "100.84.222.58"]
+        );
+        // 現在値が候補に無ければ末尾へ
+        assert_eq!(
+            filter_bind_candidates(std::iter::empty(), "10.0.0.5"),
+            vec!["0.0.0.0", "127.0.0.1", "10.0.0.5"]
+        );
     }
 }

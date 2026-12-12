@@ -812,7 +812,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     ));
                     refresh_pub_state(hwnd);
                 }
-                ID_PUB_RESTART => {
+                ID_PUB_RESTART | ID_AUTH_RESTART => {
                     // 公開ポート設定の反映などに使う自己再起動。
                     // 共有は切断されるので確認を挟む
                     let msg = if shared().standalone {
@@ -832,20 +832,38 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         DestroyWindow(hwnd);
                     }
                 }
-                ID_AUTH_BIND_EDIT | ID_AUTH_PORT_EDIT if code == EN_KILLFOCUS => {
-                    let mut buf = [0u16; 64];
-                    let n = GetWindowTextW(GetDlgItem(hwnd, ID_AUTH_BIND_EDIT), buf.as_mut_ptr(), 64);
-                    let bind = String::from_utf16_lossy(&buf[..n.max(0) as usize]).trim().to_string();
-                    let mut buf2 = [0u16; 16];
-                    let n2 = GetWindowTextW(GetDlgItem(hwnd, ID_AUTH_PORT_EDIT), buf2.as_mut_ptr(), 16);
-                    let port_text = String::from_utf16_lossy(&buf2[..n2.max(0) as usize]);
+                // IP プルダウンは選択 (CBN_SELCHANGE=1) と
+                // フォーカス喪失 (CBN_KILLFOCUS=4)、ポート欄は
+                // EN_KILLFOCUS で ini へ保存する。反映は再起動後
+                ID_AUTH_BIND_EDIT if code == 1 || code == 4 => {
+                    let (bind, port_text) = auth_settings_from_ui(hwnd);
                     if bind.parse::<std::net::IpAddr>().is_ok() {
-                        if let Ok(v) = port_text.trim().parse::<u32>() {
+                        if let Ok(v) = port_text.parse::<u32>() {
                             if (1..=65535).contains(&v) {
                                 persist_bind_port(&bind, v as u16);
                             }
                         }
                     }
+                    refresh_auth_state(hwnd);
+                }
+                ID_AUTH_PORT_EDIT if code == EN_KILLFOCUS => {
+                    let (bind, port_text) = auth_settings_from_ui(hwnd);
+                    if bind.parse::<std::net::IpAddr>().is_ok() {
+                        if let Ok(v) = port_text.parse::<u32>() {
+                            if (1..=65535).contains(&v) {
+                                persist_bind_port(&bind, v as u16);
+                            }
+                        }
+                    }
+                    refresh_auth_state(hwnd);
+                }
+                // 打鍵のたびに現在状態表示だけ追随させる
+                // (CBN_EDITCHANGE=5 / EN_CHANGE)
+                ID_AUTH_BIND_EDIT if code == 5 => {
+                    refresh_auth_state(hwnd);
+                }
+                ID_AUTH_PORT_EDIT if code == EN_CHANGE => {
+                    refresh_auth_state(hwnd);
                 }
                 ID_PUB_PORT_EDIT if code == EN_KILLFOCUS => {
                     // ポート欄は確定時 (フォーカスを失ったとき)

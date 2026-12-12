@@ -267,6 +267,8 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         ID_AUTH_ADDR,
         ID_AUTH_BIND_EDIT,
         ID_AUTH_PORT_EDIT,
+        ID_AUTH_STATE,
+        ID_AUTH_RESTART,
         ID_PAIR,
         ID_KEY_LABEL,
         ID_KEY_LIST,

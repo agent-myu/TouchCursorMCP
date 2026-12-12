@@ -1,4 +1,4 @@
-# TouchCursorMCP 仕様 (v0.21.1)
+# TouchCursorMCP 仕様 (v0.22.0-rc.1)
 
 TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を画面を見ながら
 操作するための橋。設計の経緯は TouchCursor ゴール側の
@@ -186,7 +186,10 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   ヘッダ総量の上限は公開口では 32KB に締めてある
 - 待ち受けは ini の bind / port（既定 0.0.0.0:8377）。
   Tailscale 経由で使うときは bind を tailnet のアドレスにすると
-  待ち受けを tailnet だけに絞れる
+  待ち受けを tailnet だけに絞れる。認証タブでは IP を編集可能な
+  プルダウン（0.0.0.0 / 127.0.0.1 / この PC の実 IP）で選べ、
+  「現在: bind:port で待ち受け中」表示と「再起動して反映」
+  ボタンを持つ（公開タブと同形）。変更の反映は再起動後
 
 ### 公開口（Tailscale Funnel 用）
 - 待ち受けは口ごとに「bind 先／ゲート要否／ペアリング可否」を

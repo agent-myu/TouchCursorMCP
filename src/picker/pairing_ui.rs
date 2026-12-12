@@ -43,6 +43,48 @@ pub(super) unsafe fn refresh_pair_button(hwnd: Hwnd) {
 /// 起動時に決まった実際の待ち受けが食い違うときは、再起動で
 /// 反映される旨を明示する (チェックを外したのに開いたまま、
 /// という誤解の防止)
+/// 認証タブの待ち受け欄 (IP プルダウン＋ポート) の現在入力。
+/// 選択直後 (CBN_SELCHANGE) は欄の文字列がまだ古いことがあるので、
+/// 選択行があればそちらを優先する
+pub(super) unsafe fn auth_settings_from_ui(hwnd: Hwnd) -> (String, String) {
+    let combo = GetDlgItem(hwnd, ID_AUTH_BIND_EDIT);
+    // CB_GETCURSEL / CB_GETLBTEXTLEN / CB_GETLBTEXT
+    let sel = SendMessageW(combo, 0x0147, 0, 0);
+    let bind = if sel >= 0 {
+        let len = SendMessageW(combo, 0x0149, sel as usize, 0);
+        if len > 0 {
+            let mut buf = vec![0u16; len as usize + 1];
+            SendMessageW(combo, 0x0148, sel as usize, buf.as_mut_ptr() as isize);
+            String::from_utf16_lossy(&buf[..len as usize]).trim().to_string()
+        } else {
+            String::new()
+        }
+    } else {
+        let mut buf = [0u16; 64];
+        let n = GetWindowTextW(combo, buf.as_mut_ptr(), 64);
+        String::from_utf16_lossy(&buf[..n.max(0) as usize]).trim().to_string()
+    };
+    let mut buf2 = [0u16; 16];
+    let n2 = GetWindowTextW(GetDlgItem(hwnd, ID_AUTH_PORT_EDIT), buf2.as_mut_ptr(), 16);
+    let port = String::from_utf16_lossy(&buf2[..n2.max(0) as usize]).trim().to_string();
+    (bind, port)
+}
+
+/// 認証タブの待ち受け現在状態表示 (公開タブの refresh_pub_state と
+/// 同形)。欄の設定値と起動時に決まった実際の待ち受けが食い違う
+/// ときは、再起動で反映される旨を明示する
+pub(super) unsafe fn refresh_auth_state(hwnd: Hwnd) {
+    let (bind, port_text) = auth_settings_from_ui(hwnd);
+    let s = shared();
+    let same = bind == s.bind && port_text.parse::<u16>().ok() == Some(s.port);
+    let text = if same {
+        format!("現在: {}:{} で待ち受け中", s.bind, s.port)
+    } else {
+        format!("現在: {}:{} → 設定変更は再起動で反映", s.bind, s.port)
+    };
+    SetWindowTextW(GetDlgItem(hwnd, ID_AUTH_STATE), wide(&text).as_ptr());
+}
+
 pub(super) unsafe fn refresh_pub_state(hwnd: Hwnd) {
     let (on, port) = public_settings_from_ui(hwnd);
     let s = shared();

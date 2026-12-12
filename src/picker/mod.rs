@@ -173,6 +173,9 @@ const ID_NAMED_ADD: i32 = 287;
 const ID_NAMED_DELETE: i32 = 288;
 const ID_NAMED_LABEL: i32 = 289;
 const ID_AUTH_PORT_EDIT: i32 = 282;
+/// 認証タブ: 待ち受けの現在状態表示と再起動ボタン (公開タブと同形)
+const ID_AUTH_STATE: i32 = 298;
+const ID_AUTH_RESTART: i32 = 299;
 /// キルスイッチ表示ラベルと変更ボタン (設定タブ)
 const ID_KILL_LABEL: i32 = 257;
 const ID_KILL_CHANGE: i32 = 258;
@@ -999,23 +1002,28 @@ pub fn run(shared: Arc<Shared>) {
         SendMessageW(spin, UDM_SETPOS32, 0, cur_width as isize);
         SetWindowTextW(width_edit, wide(&cur_width.to_string()).as_ptr());
         // --- 「認証」タブ ---
-        child(hwnd, "STATIC", "待ち受け（変更は再起動で反映）:", 0, 16, 44, 200, 20, ID_AUTH_ADDR);
-        child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 216, 42, 110, 22, ID_AUTH_BIND_EDIT);
+        child(hwnd, "STATIC", "待ち受け:", 0, 16, 44, 200, 20, ID_AUTH_ADDR);
+        // IP は編集可能なプルダウン (CBS_DROPDOWN)。候補は
+        // 0.0.0.0 / 127.0.0.1 / この PC の実 IP。高さは
+        // ドロップダウンを開いたときの分
+        child(hwnd, "COMBOBOX", "", 0x00000002 | 0x00000040 | 0x00200000, 216, 42, 110, 132, ID_AUTH_BIND_EDIT);
         child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 332, 42, 52, 22, ID_AUTH_PORT_EDIT);
-        child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 85, 68, 230, 28, ID_PAIR);
+        child(hwnd, "STATIC", "", 0, 16, 72, 230, 20, ID_AUTH_STATE);
+        child(hwnd, "BUTTON", "再起動して反映", 0, 254, 66, 130, 28, ID_AUTH_RESTART);
+        child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 85, 102, 230, 28, ID_PAIR);
         // 登録鍵の管理 (失効): 一覧はフィンガープリント表示で、
         // 選んだ鍵をその場で削除できる
-        child(hwnd, "STATIC", "登録済み鍵", 0, 16, 108, 200, 20, ID_KEY_LABEL);
-        child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 132, 260, 86, ID_KEY_LIST);
-        child(hwnd, "BUTTON", "選択した鍵を\n削除", 0x00002000, 284, 132, 100, 41, ID_KEY_DELETE); // BS_MULTILINE
+        child(hwnd, "STATIC", "登録済み鍵", 0, 16, 142, 200, 20, ID_KEY_LABEL);
+        child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 166, 260, 86, ID_KEY_LIST);
+        child(hwnd, "BUTTON", "選択した鍵を\n削除", 0x00002000, 284, 166, 100, 41, ID_KEY_DELETE); // BS_MULTILINE
         // 手動登録 (C6): tailnet 外クライアント向け。OpenSSH 行
         // でも生 base64 でも可、名前は任意 (コメントが初期値)
-        child(hwnd, "STATIC", "公開鍵を手動で登録（ssh-ed25519 … または base64）", 0, 16, 236, 368, 20, ID_KEY_MANUAL_LABEL);
-        child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 256, 368, 22, ID_KEY_MANUAL_EDIT); // ES_AUTOHSCROLL | WS_BORDER
-        let name_edit = child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 282, 240, 22, ID_KEY_MANUAL_NAME);
+        child(hwnd, "STATIC", "公開鍵を手動で登録（ssh-ed25519 … または base64）", 0, 16, 262, 368, 20, ID_KEY_MANUAL_LABEL);
+        child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 282, 368, 22, ID_KEY_MANUAL_EDIT); // ES_AUTOHSCROLL | WS_BORDER
+        let name_edit = child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 308, 240, 22, ID_KEY_MANUAL_NAME);
         // EM_SETCUEBANNER: 名前欄だと分かる薄文字
         SendMessageW(name_edit, 0x1501, 1, wide("名前（省略可）").as_ptr() as isize);
-        child(hwnd, "BUTTON", "名前を付けて登録", 0, 264, 281, 120, 24, ID_KEY_MANUAL_ADD);
+        child(hwnd, "BUTTON", "名前を付けて登録", 0, 264, 307, 120, 24, ID_KEY_MANUAL_ADD);
         // 公開ポート (Tailscale Funnel の転送先) の節。有効化と
         // ポートとゲートトークンの管理だけを置き、Funnel 自体の
         // 設定は Tailscale 側の仕事として切り分ける。変更は ini
@@ -1257,7 +1265,12 @@ pub fn run(shared: Arc<Shared>) {
             GetDlgItem(hwnd, ID_PUB_PORT_EDIT),
             wide(&shared.public_port.to_string()).as_ptr(),
         );
+        for cand in netprofile::bind_candidates(&shared.bind) {
+            // CB_ADDSTRING
+            SendMessageW(GetDlgItem(hwnd, ID_AUTH_BIND_EDIT), 0x0143, 0, wide(&cand).as_ptr() as isize);
+        }
         SetWindowTextW(GetDlgItem(hwnd, ID_AUTH_BIND_EDIT), wide(&shared.bind).as_ptr());
+        refresh_auth_state(hwnd);
         SetWindowTextW(
             GetDlgItem(hwnd, ID_AUTH_PORT_EDIT),
             wide(&shared.port.to_string()).as_ptr(),
