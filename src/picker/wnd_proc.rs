@@ -216,6 +216,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 if shared().keys.lock().unwrap().len() != *KEY_LIST_COUNT.lock().unwrap() {
                     refresh_key_list(hwnd);
                 }
+                refresh_named_list(hwnd);
                 // UIA の取得状態 (RPC / 手動) が変わっていたら
                 // 「UIA」タブの表へ反映する
                 sync_uia_view(hwnd);
