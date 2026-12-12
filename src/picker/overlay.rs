@@ -378,6 +378,31 @@ pub(super) unsafe fn paint_region_overlay(hwnd: Hwnd) {
     let bg = CreateSolidBrush(0x00202020);
     FillRect(hdc, &client, bg);
     DeleteObject(bg);
+    // 案内文 (プライマリ画面の左上。幕は仮想画面全体なので
+    // 原点分ずらす)。ピン配置中は文言を出し分ける
+    {
+        let (ox, oy) = *REGION_ORIGIN.lock().unwrap();
+        let font = *FONT.lock().unwrap();
+        let old_font = if font != 0 { SelectObject(hdc, font) } else { 0 };
+        SetBkMode(hdc, 1); // TRANSPARENT
+        SetTextColor(hdc, *shared().callout_text.lock().unwrap());
+        let text = if *PIN_MODE.lock().unwrap() {
+            "クリックで点／ドラッグで矩形をピン留め（Esc でキャンセル）"
+        } else {
+            "ドラッグで共有範囲を選択（Esc でキャンセル）"
+        };
+        let mut tr = win32::Rect {
+            left: px(16) - ox,
+            top: px(12) - oy,
+            right: px(640) - ox,
+            bottom: px(40) - oy,
+        };
+        let wtext = wide(text);
+        DrawTextW(hdc, wtext.as_ptr(), -1, &mut tr, 0);
+        if old_font != 0 {
+            SelectObject(hdc, old_font);
+        }
+    }
     if *DRAG_ON.lock().unwrap() {
         let (ox, oy) = *REGION_ORIGIN.lock().unwrap();
         let r = drag_rect();
@@ -452,6 +477,12 @@ pub(super) unsafe extern "system" fn region_proc(hwnd: Hwnd, msg: u32, w: usize,
         }
         WM_LBUTTONUP => {
             if *PIN_MODE.lock().unwrap() {
+                // 幕の上で押していない離し (トレイ/ボタン押下の
+                // 離しタイミング等) では何もしない。前回の
+                // DRAG_START/CUR で誤って置かないためのガード
+                if !*DRAG_ON.lock().unwrap() {
+                    return 0;
+                }
                 // ピン配置: 選択幕を先に消してから撮影する
                 // (半透明幕が切り抜きに写り込まないように)
                 *PIN_MODE.lock().unwrap() = false;
@@ -496,6 +527,9 @@ pub(super) unsafe extern "system" fn region_proc(hwnd: Hwnd, msg: u32, w: usize,
             0
         }
         WM_DESTROY => {
+            // Alt+F4 等で幕が閉じられてもピン配置モードを
+            // 残さない (次の範囲選択がピン配置に化けるため)
+            *PIN_MODE.lock().unwrap() = false;
             *REGION_HWND.lock().unwrap() = 0;
             0
         }
@@ -506,6 +540,9 @@ pub(super) unsafe extern "system" fn region_proc(hwnd: Hwnd, msg: u32, w: usize,
 /// 矩形選択オーバーレイを仮想画面全体に出す。自プロセス＋
 /// ツールウィンドウなので窓列挙 (自窓除外) には混ざらない
 pub(super) unsafe fn begin_region_select() {
+    // 通常の範囲選択として開く (ピン配置は呼び出し側が
+    // 開いた後に PIN_MODE を立てる)
+    *PIN_MODE.lock().unwrap() = false;
     if *REGION_HWND.lock().unwrap() != 0 {
         return;
     }
@@ -917,7 +954,7 @@ unsafe fn place_pin(start: (i32, i32), cur: (i32, i32)) {
     let (x, y, w, h) = if dx < 5 && dy < 5 {
         (start.0, start.1, 0, 0)
     } else {
-        (start.0.min(cur.0), start.1.min(cur.1), dx, dy)
+        (start.0.min(cur.0), start.1.min(cur.1), dx.max(1), dy.max(1))
     };
     let Some(scope) = s.scope_rect() else {
         set_status(main, "共有範囲が取得できないためピンを置けませんでした");

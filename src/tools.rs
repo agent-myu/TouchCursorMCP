@@ -1318,7 +1318,13 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
         "get_pins" => {
             // 逆コールアウト: 持ち主がピン留めした点/矩形を返す。
             // 閲覧のみで操作許可は不要 (共有中であることは共通門番)
-            let want_id = args.get("id").and_then(|v| v.as_u64()).map(|v| v as u32);
+            let want_id = match args.get("id") {
+                None => None,
+                Some(v) => match v.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                    Some(id) => Some(id),
+                    None => return err_logged(name, format!("no pin with id {}", v)),
+                },
+            };
             let include_images = args.get("include_images").and_then(|v| v.as_bool()).unwrap_or(true);
             let clear = args.get("clear").and_then(|v| v.as_bool()).unwrap_or(false);
             let pins: Vec<_> = shared.pins.lock().unwrap().iter()
