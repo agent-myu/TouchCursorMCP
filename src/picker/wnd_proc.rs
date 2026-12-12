@@ -758,7 +758,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     let mut buf2 = [0u16; 16];
                     let n2 = GetWindowTextW(GetDlgItem(hwnd, ID_AUTH_PORT_EDIT), buf2.as_mut_ptr(), 16);
                     let port_text = String::from_utf16_lossy(&buf2[..n2.max(0) as usize]);
-                    if !bind.is_empty() {
+                    if bind.parse::<std::net::IpAddr>().is_ok() {
                         if let Ok(v) = port_text.trim().parse::<u32>() {
                             if (1..=65535).contains(&v) {
                                 persist_bind_port(&bind, v as u16);

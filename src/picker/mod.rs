@@ -623,7 +623,7 @@ unsafe fn picker_apply_theme(hwnd: Hwnd) {
     for h in all {
         // ラジオボタンは DarkMode_Explorer で文字が黒くなるため除外
         let id = GetDlgCtrlID(h);
-        if [ID_RADIO_SCREEN, ID_RADIO_WINDOW, ID_RADIO_REGION, ID_RADIO_MONITOR].contains(&id) {
+        if dark && [ID_RADIO_SCREEN, ID_RADIO_WINDOW, ID_RADIO_REGION, ID_RADIO_MONITOR].contains(&id) {
             let empty = wide("");
             let _ = SetWindowTheme(hwnd_of(h), PCWSTR(empty.as_ptr()), PCWSTR(empty.as_ptr()));
         } else {
@@ -988,7 +988,7 @@ pub fn run(shared: Arc<Shared>) {
         // 経路を通らず要素を直接叩く操作の許可で、読み取りの
         // 下位: 読み取りがオフの間はこのチェック自体が無効
         // (グレー) になり、チェックも外れた状態になる
-        child(hwnd, "BUTTON", "┗ 操作を有効にする", 0x00000003, 48, 106, 352, 22, ID_UIA_INVOKE); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "┗ 操作を有効にする", 0x00000003, 48, 106, 336, 22, ID_UIA_INVOKE); // BS_AUTOCHECKBOX
         // 最小化中の窓を前面に移動可能にするか (既定オフ)。
         // 最小化中の窓は範囲 / モニタ scope でも ui_list には
         // 常に出る (存在の表示は許可の対象外) ので、この
@@ -999,7 +999,7 @@ pub fn run(shared: Arc<Shared>) {
         // (並びは読み取りの下位に並列だが、条件は 3 つ)。
         // 操作と同じく読み取りの下位で、読み取りがオフの間は
         // 無効化され、チェックも外れる
-        child(hwnd, "BUTTON", "┗ 最小化中の窓を前面に移動可能にする", 0x00000003, 64, 130, 352, 22, ID_UIA_MINIMIZED); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "┗ 最小化中の窓を前面に移動可能にする", 0x00000003, 64, 130, 320, 22, ID_UIA_MINIMIZED); // BS_AUTOCHECKBOX
         // 最後の取得の表示。RPC (ui_list / ui_detail) と、この
         // タブの手動取得の両方がここへ出す (Shared の
         // uia_view 経由で、タイマが反映する)
