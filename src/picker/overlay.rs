@@ -912,8 +912,12 @@ pub(super) unsafe fn begin_pin_select(hwnd: Hwnd) {
         return;
     }
     begin_region_select();
-    if *REGION_HWND.lock().unwrap() != 0 {
+    let rh = *REGION_HWND.lock().unwrap();
+    if rh != 0 {
         *PIN_MODE.lock().unwrap() = true;
+        // 初回 WM_PAINT は PIN_MODE=false で描かれているので
+        // 案内文をピン用に描き直させる
+        InvalidateRect(rh, std::ptr::null(), 0);
         set_status(hwnd, "ピンを置く場所をクリック（矩形はドラッグ、Esc でキャンセル）");
     }
 }
