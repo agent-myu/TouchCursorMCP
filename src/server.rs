@@ -269,10 +269,11 @@ pub fn handle_conn(
             .find(|(k, _)| k == "authorization")
             .and_then(|(_, v)| v.trim().strip_prefix("Bearer ").map(|t| t.trim().to_string()))
             .filter(|v| !v.is_empty());
-        bearer_authed = bearer_presented.is_some();
-        let presented = gate_presented.or(bearer_presented).unwrap_or_default();
         let stored = shared.gate_token_hash.lock().unwrap().clone();
-        if !gate_token_matches(&presented, &stored) {
+        let gate_ok = gate_presented.as_deref().is_some_and(|t| gate_token_matches(t, &stored));
+        let bearer_ok = bearer_presented.as_deref().is_some_and(|t| gate_token_matches(t, &stored));
+        bearer_authed = bearer_ok;
+        if !gate_ok && !bearer_ok {
             // 拒否のたびにログを出すと、インターネット側の
             // スキャンでログ欄とコンソールが埋まってしまう。
             // 最初の 1 件だけ詳細を出し、以降は窓 (60 秒) 内の

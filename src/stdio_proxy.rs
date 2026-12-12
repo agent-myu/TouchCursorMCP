@@ -41,7 +41,7 @@ fn forward(url: &str, bearer: &str, body: &[u8]) -> Option<String> {
         None => (rest, "/mcp"),
     };
     let mut stream = TcpStream::connect(hostport).ok()?;
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(30)));
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(60)));
     let head = format!(
         "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         path, hostport, bearer, body.len()
