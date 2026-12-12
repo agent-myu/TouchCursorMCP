@@ -980,7 +980,7 @@ pub fn run(shared: Arc<Shared>) {
         let copy_btn = child(hwnd, "BUTTON", "\u{e8c8}", 0, 340, 160, 44, 24, ID_PUB_TOKEN_COPY);
         let icon_font = CreateFontW(-px(16), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, wide("Segoe Fluent Icons").as_ptr());
         SendMessageW(copy_btn, WM_SETFONT, icon_font as usize, 1); EnableWindow(copy_btn, 0);
-        child(hwnd, "STATIC", "※ 60 秒でトークン表示が消えます。\n※ 消えた後は再表示はできません。\n※ 再発行すると配布済みのクライアントは接続できなくなります。", 0, 16, 250, 368, 56, ID_PUB_NOTE);
+        child(hwnd, "STATIC", "※ コピーは 60 秒間使用できます。\n※ 再発行すると配布済みのクライアントは接続できなくなります。", 0, 16, 250, 368, 56, ID_PUB_NOTE);
         child(hwnd, "STATIC", "", 0x00000010, 16, 306, 368, 2, 290);
         child(hwnd, "STATIC", "名前付きトークン", 0, 16, 312, 200, 20, ID_NAMED_LABEL);
         child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 334, 260, 64, ID_NAMED_LIST);
