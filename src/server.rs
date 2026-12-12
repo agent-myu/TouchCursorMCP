@@ -273,6 +273,9 @@ pub fn handle_conn(
         let gate_ok = gate_presented.as_deref().is_some_and(|t| gate_token_matches(t, &stored));
         let bearer_ok = bearer_presented.as_deref().is_some_and(|t| gate_token_matches(t, &stored));
         bearer_authed = bearer_ok;
+        if bearer_ok {
+            log_line(&format!("bearer auth ok from {}", peer));
+        }
         if !gate_ok && !bearer_ok {
             // 拒否のたびにログを出すと、インターネット側の
             // スキャンでログ欄とコンソールが埋まってしまう。
