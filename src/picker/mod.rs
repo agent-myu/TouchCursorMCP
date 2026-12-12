@@ -357,6 +357,7 @@ extern "system" {
     fn GetWindowTextW(hwnd: Hwnd, text: *mut u16, max: i32) -> i32;
     fn SetClassLongPtrW(hwnd: Hwnd, index: i32, new_long: isize) -> isize;
     fn GetDlgItem(hwnd: Hwnd, id: i32) -> Hwnd;
+    fn GetDlgCtrlID(hwnd: Hwnd) -> i32;
     fn EnableWindow(hwnd: Hwnd, enable: i32) -> i32;
     fn PostQuitMessage(code: i32);
     fn DestroyWindow(hwnd: Hwnd) -> i32;
@@ -619,7 +620,13 @@ unsafe fn picker_apply_theme(hwnd: Hwnd) {
     let mut all: Vec<Hwnd> = Vec::new();
     EnumChildWindows(hwnd, theme_collect_child as *const () as usize, &mut all as *mut Vec<Hwnd> as isize);
     for h in all {
-        let _ = SetWindowTheme(hwnd_of(h), PCWSTR(theme_name.as_ptr()), PCWSTR::null());
+        // ラジオボタンは DarkMode_Explorer で文字が黒くなるため除外
+        let id = GetDlgCtrlID(h);
+        if [ID_RADIO_SCREEN, ID_RADIO_WINDOW, ID_RADIO_REGION, ID_RADIO_MONITOR].contains(&id) {
+            let _ = SetWindowTheme(hwnd_of(h), PCWSTR(wide("").as_ptr()), PCWSTR::null());
+        } else {
+            let _ = SetWindowTheme(hwnd_of(h), PCWSTR(theme_name.as_ptr()), PCWSTR::null());
+        }
         InvalidateRect(h, std::ptr::null(), 1);
     }
     // ListView は WM_CTLCOLOR* を見ないので色を直接送る。
