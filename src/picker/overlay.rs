@@ -534,8 +534,14 @@ static CALLOUT_FRAME_HWND: Mutex<Hwnd> = Mutex::new(0);
 static CALLOUT_TEXT: Mutex<String> = Mutex::new(String::new());
 
 /// 吹き出し窓の大きさ (テキストは折り返し)
-fn callout_w() -> i32 { px(320) }
-fn callout_h() -> i32 { px(96) }
+/// 吹き出しサイズは文字数から自動決定 (短文は小さく)
+fn callout_size(text: &str) -> (i32, i32) {
+    let n = text.chars().count() as i32;
+    let w = (px(120) + n * px(7)).clamp(px(160), px(360));
+    let lines = ((n * px(13)) / (w - px(20))).max(1) + 1;
+    let h = px(34) + lines * px(18);
+    (w, h.clamp(px(64), px(160)))
+}
 
 pub(super) unsafe fn close_callout() {
     let old = *CALLOUT_HWND.lock().unwrap();
@@ -564,7 +570,7 @@ pub(super) unsafe fn show_callout(req: CalloutRequest) {
     }
     *CALLOUT_TEXT.lock().unwrap() = req.text.clone();
     // 吹き出しは対象の右下、画面端では左/上へ寄せる簡易配置
-    let (cw, ch) = (callout_w(), callout_h());
+    let (cw, ch) = callout_size(&req.text);
     // 仮想画面 (マルチモニタ・負座標対応)
     let vx = GetSystemMetrics(76); // SM_XVIRTUALSCREEN
     let vy = GetSystemMetrics(77);
@@ -728,12 +734,12 @@ pub(super) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u32, w: usize
             SetBkMode(hdc, 1);
             // 固定ラベル (なりすまし防止)
             SetTextColor(hdc, *shared().callout_color.lock().unwrap());
-            let mut lr = win32::Rect { left: px(10), top: px(6), right: callout_w() - px(10), bottom: px(24) };
+            let mut lr = win32::Rect { left: px(10), top: px(6), right: rc.right - px(10), bottom: px(24) };
             let label = wide("myu");
             DrawTextW(hdc, label.as_ptr(), -1, &mut lr, 0);
             SetTextColor(hdc, *shared().callout_text.lock().unwrap());
             let text = CALLOUT_TEXT.lock().unwrap().clone();
-            let mut tr = win32::Rect { left: px(10), top: px(26), right: callout_w() - px(10), bottom: callout_h() - px(8) };
+            let mut tr = win32::Rect { left: px(10), top: px(26), right: rc.right - px(10), bottom: rc.bottom - px(8) };
             let wtext = wide(&text);
             DrawTextW(hdc, wtext.as_ptr(), -1, &mut tr, 0x0010); // DT_WORDBREAK
             if old_font != 0 {
