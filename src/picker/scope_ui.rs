@@ -296,6 +296,7 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
     }
     if pub_tab {
         refresh_pub_state(hwnd);
+        refresh_named_list(hwnd);
     }
     // 平文のゲートトークンは公開タブを離れたら表示欄から消す
     // (共有画面や UIA に写り続けないように)
