@@ -917,7 +917,7 @@ pub fn run(shared: Arc<Shared>) {
         // ハッシュしか残らない)。ES_READONLY | WS_BORDER
         child(hwnd, "EDIT", "", 0x00000800 | 0x00800000, 16, 252, 272, 22, ID_PUB_TOKEN_EDIT);
         child(hwnd, "BUTTON", "コピー", 0, 296, 251, 88, 24, ID_PUB_TOKEN_COPY);
-        child(hwnd, "STATIC", "※ 60 秒でトークン表示が消えます。\n※ 消えた後は再表示はできません。\n※ 消えた後も有効です。", 0, 16, 282, 368, 56, ID_PUB_NOTE);
+        child(hwnd, "STATIC", "※ 60 秒でトークン表示が消えます。\n※ 消えた後は再表示はできません。\n※ 再発行すると配布済みのクライアントは接続できなくなります。", 0, 16, 282, 368, 56, ID_PUB_NOTE);
         // --- 「UIA」タブ ---
         // UIA の見出し。要素ツリーは画面に見えていない要素も
         // 対象になることを、見出しの注記で伝える。下の 2 つの
