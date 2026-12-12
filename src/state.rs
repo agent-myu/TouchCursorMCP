@@ -268,6 +268,33 @@ pub const FLASH_REFUSAL: usize = 2;
 /// 実際の描画は GUI スレッド (picker) が行う。ピッカー窓が
 /// 無ければ何もしない。撮影後トリガなのでスクショ画像には
 /// 映り込まない
+/// callout (F9) の依頼通知 (WM_APP + 25)
+pub const WM_APP_CALLOUT: u32 = 0x8000 + 25;
+
+#[derive(Clone)]
+pub struct CalloutRequest {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub text: String,
+    pub duration_ms: u32,
+}
+
+static CALLOUT_PENDING: Mutex<Option<CalloutRequest>> = Mutex::new(None);
+
+pub fn request_callout(req: CalloutRequest) {
+    *CALLOUT_PENDING.lock().unwrap() = Some(req);
+    let wake = *LOG_WAKE_HWND.lock().unwrap();
+    if wake != 0 {
+        let _ = win32::post_message(wake, WM_APP_CALLOUT, 0, 0);
+    }
+}
+
+pub fn take_callout() -> Option<CalloutRequest> {
+    CALLOUT_PENDING.lock().unwrap().take()
+}
+
 pub fn request_frame_flash(kind: usize) {
     let wake = *LOG_WAKE_HWND.lock().unwrap();
     if wake != 0 {

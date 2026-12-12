@@ -9,7 +9,7 @@ use touchcursor_mcp::pointer;
 use touchcursor_mcp::uia;
 use touchcursor_mcp::waitfor;
 
-use crate::state::{log_line, one_line, request_frame_flash, Shared, UiaSnapshot, FLASH_CAPTURE, FLASH_REFUSAL};
+use crate::state::{log_line, one_line, request_callout, request_frame_flash, CalloutRequest, Shared, UiaSnapshot, FLASH_CAPTURE, FLASH_REFUSAL};
 use crate::uia_bridge::{publish_uia_snapshot, scope_limit_rect, scope_region, uia_acquire_detail, uia_acquire_list, uia_gate, uia_target_window, uia_target_window_for_restore};
 use crate::uia_client;
 use crate::win32::{self, Rect};
@@ -1276,6 +1276,29 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
                 Err(e) => err_logged(name, e),
             }
         }
+        "callout" => {
+            // F9: 画面上に指差し吹き出しを出す。入力注入は
+            // しないので閲覧のみでも使える。常に最大1個、
+            // 自動消滅、キャプチャには映らない
+            let (Some(x), Some(y)) = (get_i("x"), get_i("y")) else {
+                return err_logged(name, "x and y are required".into());
+            };
+            let Some(text) = args.get("text").and_then(|v| v.as_str()) else {
+                return err_logged(name, "text is required".into());
+            };
+            if text.chars().count() > 120 {
+                return err_logged(name, "text must be at most 120 characters".into());
+            }
+            if let Err(e) = check_point_scope(shared, x, y) {
+                return err_logged(name, e);
+            }
+            let w = get_i("w").unwrap_or(0).clamp(0, 4000);
+            let h = get_i("h").unwrap_or(0).clamp(0, 4000);
+            let duration_ms = get_i("duration_ms").unwrap_or(5000).clamp(500, 30000) as u32;
+            request_callout(CalloutRequest { x, y, w, h, text: text.to_string(), duration_ms });
+            log_line(&format!("callout: ({}, {}) {} chars", x, y, text.chars().count()));
+            tool_text(serde_json::json!({"detail": "shown", "duration_ms": duration_ms}).to_string())
+        }
         "clipboard_read" => {
             // F4: 持ち主が共有タブで許可したときだけ。内容は
             // ログに残さず文字数だけ出す (秘密情報が入り得る)
@@ -1470,7 +1493,9 @@ pub fn tools_list() -> serde_json::Value {
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name": {"type": "string"}, "name_contains": {"type": "boolean"}, "control_type": {"type": "string"}, "action": {"type": "string", "enum": ["invoke", "toggle", "expand", "collapse", "select", "set_value", "move", "restore"]}, "value": {"type": "string"}, "x": {"type": "integer"}, "y": {"type": "integer"}, "width": {"type": "integer"}, "height": {"type": "integer"}}), serde_json::json!(["name", "action"]))},
             {"name": "ui_text", "description": "Read the text content of ONE UI Automation element (Text pattern DocumentRange, falling back to Value pattern for single-line fields). Element is resolved like ui_invoke (name exact unless name_contains, optional control_type, within one window); zero or several matches fail. Password fields are always refused. max_chars defaults to 20000, capped at 100000; truncated flag set when cut. Content is never written to the action log (only the character count). Requires UI Automation read enabled by the owner; operation permission is NOT required.",
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name": {"type": "string"}, "name_contains": {"type": "boolean"}, "control_type": {"type": "string"}, "max_chars": {"type": "integer"}}), serde_json::json!(["name"]))},
-            {"name": "clipboard_read", "description": "Read the clipboard text (up to 100000 characters, truncated flag set when cut). Returns {text, truncated}; text is null when the clipboard holds no text. The content is never written to the action log (only the character count). Requires the owner to have enabled clipboard reading in the TouchCursorMCP window (Sharing tab); disabled by default.",
+                        {"name": "callout", "description": "Show a pointing callout (tooltip) on the owner's screen at x/y, optionally highlighting a w/h rectangle, with a short text (max 120 chars). It never injects input, never takes focus, is click-through, auto-expires (duration_ms default 5000, max 30000), replaces any previous callout, and is excluded from screenshots. Use it to guide the human to something they should look at or press themselves. Point must be inside the sharing scope.",
+             "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "w": {"type": "integer"}, "h": {"type": "integer"}, "text": {"type": "string"}, "duration_ms": {"type": "integer"}}), serde_json::json!(["x", "y", "text"]))},
+{"name": "clipboard_read", "description": "Read the clipboard text (up to 100000 characters, truncated flag set when cut). Returns {text, truncated}; text is null when the clipboard holds no text. The content is never written to the action log (only the character count). Requires the owner to have enabled clipboard reading in the TouchCursorMCP window (Sharing tab); disabled by default.",
              "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},
             {"name": "clipboard_write", "description": "Write text to the clipboard (up to 100000 characters) so it can be pasted with key ctrl+v - much faster and more reliable than type_text for long text. Pass \"secure\": true for secrets: the content is then excluded from clipboard history, cloud sync and monitoring, and the action log records only the character count. Requires the owner to have enabled clipboard writing in the TouchCursorMCP window (Sharing tab); disabled by default.",
              "inputSchema": s(serde_json::json!({"text": {"type": "string"}, "secure": {"type": "boolean"}}), serde_json::json!(["text"]))},

@@ -106,6 +106,12 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             }
             0
         }
+        WM_APP_CALLOUT => {
+            if let Some(req) = take_callout() {
+                show_callout(req);
+            }
+            0
+        }
         WM_APP_FLASH => {
             // 共有枠フラッシュ (F1): 撮影直後のカシャッ /
             // 拒否時の 2 回点滅
