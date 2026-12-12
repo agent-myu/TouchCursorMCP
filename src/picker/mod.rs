@@ -1000,8 +1000,8 @@ pub fn run(shared: Arc<Shared>) {
         // (並びは読み取りの下位に並列だが、条件は 3 つ)。
         // 操作と同じく読み取りの下位で、読み取りがオフの間は
         // 無効化され、チェックも外れる
-        child(hwnd, "STATIC", "┗", 0, 48, 130, 16, 22, 284);
-        child(hwnd, "BUTTON", "最小化中の窓を前面に移動可能にする", 0x00000003, 64, 130, 320, 22, ID_UIA_MINIMIZED); // BS_AUTOCHECKBOX
+        child(hwnd, "STATIC", "┗", 0, 32, 130, 16, 22, 284);
+        child(hwnd, "BUTTON", "最小化中の窓を前面に移動可能にする", 0x00000003, 48, 130, 336, 22, ID_UIA_MINIMIZED); // BS_AUTOCHECKBOX
         // 最後の取得の表示。RPC (ui_list / ui_detail) と、この
         // タブの手動取得の両方がここへ出す (Shared の
         // uia_view 経由で、タイマが反映する)
