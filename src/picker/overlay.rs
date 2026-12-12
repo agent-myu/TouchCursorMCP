@@ -586,7 +586,9 @@ pub(super) unsafe fn show_callout(req: CalloutRequest) {
     }
     *CALLOUT_HWND.lock().unwrap() = hwnd;
     // キャプチャ除外: 人間には見えて screenshot には映らない
-    SetWindowDisplayAffinity(hwnd, 0x00000011); // WDA_EXCLUDEFROMCAPTURE
+    if !*shared().callout_in_capture.lock().unwrap() {
+        SetWindowDisplayAffinity(hwnd, 0x00000011); // WDA_EXCLUDEFROMCAPTURE
+    }
     SetLayeredWindowAttributes(hwnd, 0, 240, 0x00000002); // LWA_ALPHA
     SetTimer(hwnd, 1, req.duration_ms, 0);
     ShowWindow(hwnd, 4); // SW_SHOWNOACTIVATE
@@ -609,7 +611,9 @@ pub(super) unsafe fn show_callout(req: CalloutRequest) {
         );
         if f != 0 {
             *CALLOUT_FRAME_HWND.lock().unwrap() = f;
-            SetWindowDisplayAffinity(f, 0x00000011);
+            if !*shared().callout_in_capture.lock().unwrap() {
+                SetWindowDisplayAffinity(f, 0x00000011);
+            }
             SetLayeredWindowAttributes(f, 0, 255, 0x00000001); // LWA_COLORKEY: 黒=透明
             SetTimer(f, 1, req.duration_ms, 0);
             ShowWindow(f, 4);

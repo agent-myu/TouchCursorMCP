@@ -149,6 +149,7 @@ pub struct Shared {
     /// アップデート確認で RC 版も対象にするか (設定タブの
     /// チェックで切り替え、ini に保存される。既定オフ)
     pub update_include_rc: Mutex<bool>,
+    pub callout_in_capture: Mutex<bool>,
 }
 
 /// UIA 取得 1 回分のスナップショット。ピッカー「UIA」タブの

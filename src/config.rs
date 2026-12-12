@@ -66,6 +66,7 @@ pub struct Config {
     /// アップデート確認で RC 版 (prerelease) も対象にするか
     /// (既定オフ)。オフの間は releases/latest (正式版のみ)
     pub update_include_rc: bool,
+    pub callout_in_capture: bool,
 }
 
 pub fn exe_dir() -> std::path::PathBuf {
@@ -155,6 +156,8 @@ kill_hotkey=shift+f1
 # Default 0:
 # only stable releases (releases/latest) are offered.
 update_include_rc=0
+# callout_in_capture=1 makes callouts visible in screenshots
+callout_in_capture=0
 ";
 
 pub fn load_config() -> Config {
@@ -185,6 +188,7 @@ pub fn load_config() -> Config {
         clipboard_write_enabled: false,
         kill_hotkey: hotkey::DEFAULT_KILL_HOTKEY.to_string(),
         update_include_rc: false,
+        callout_in_capture: false,
     };
     // 前回範囲は複数行に分かれているので、生の値を集めてから
     // 最後に組み立てる (組み立て規則は lib の scope が担う)
@@ -237,6 +241,7 @@ pub fn load_config() -> Config {
             "clipboard_write_enabled" => cfg.clipboard_write_enabled = uia::parse_uia_flag(v),
             "kill_hotkey" => cfg.kill_hotkey = v.trim().to_string(),
             "update_include_rc" => cfg.update_include_rc = uia::parse_uia_flag(v),
+            "callout_in_capture" => cfg.callout_in_capture = uia::parse_uia_flag(v),
             _ => {}
         }
     }

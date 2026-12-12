@@ -118,6 +118,7 @@ fn main() {
         clipboard_write_enabled: Mutex::new(loaded.clipboard_write_enabled),
         kill_hotkey: Mutex::new(loaded.kill_hotkey),
         update_include_rc: Mutex::new(loaded.update_include_rc),
+        callout_in_capture: Mutex::new(loaded.callout_in_capture),
         uia_view: Mutex::new(UiaViewState {
             seq: 0,
             snapshot: None,

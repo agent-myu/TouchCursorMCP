@@ -633,6 +633,13 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         if on { "yes" } else { "no" }
                     ));
                 }
+                ID_CALLOUT_CAPTURE => {
+                    let s = shared();
+                    let on = SendMessageW(GetDlgItem(hwnd, ID_CALLOUT_CAPTURE), BM_GETCHECK as u32, 0, 0) == 1;
+                    *s.callout_in_capture.lock().unwrap() = on;
+                    persist_bool_flag("callout_in_capture", on);
+                    log_line(&format!("callout in capture: {}", if on { "yes" } else { "no" }));
+                }
                 ID_KILL_CHANGE => {
                     if *KILL_CAPTURING.lock().unwrap() {
                         // 入力待ち中の再クリックはキャンセル

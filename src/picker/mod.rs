@@ -158,6 +158,7 @@ const ID_CLIP_READ: i32 = 254;
 const ID_CLIP_WRITE: i32 = 255;
 /// アップデート確認で RC 版も対象にするか (設定タブ)
 const ID_UPDATE_RC: i32 = 256;
+const ID_CALLOUT_CAPTURE: i32 = 276;
 /// キルスイッチ表示ラベルと変更ボタン (設定タブ)
 const ID_KILL_LABEL: i32 = 257;
 const ID_KILL_CHANGE: i32 = 258;
@@ -1091,6 +1092,7 @@ pub fn run(shared: Arc<Shared>) {
         child(hwnd, "STATIC", "", 0, 16, 98, 196, 42, ID_SET_UPDATE_STATUS);
         child(hwnd, "BUTTON", "アップデートを確認", 0, 220, 100, 164, 28, ID_SET_UPDATE);
         child(hwnd, "BUTTON", "Windows の起動時に自動で立ち上げる", 0x00000003, 16, 152, 330, 22, ID_SET_AUTOSTART); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "callout をキャプチャに含める", 0x00000003, 16, 182, 330, 22, ID_CALLOUT_CAPTURE); // BS_AUTOCHECKBOX
         if autostart_enabled() {
             SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_SETCHECK as u32, 1, 0);
         }
@@ -1156,6 +1158,9 @@ pub fn run(shared: Arc<Shared>) {
         }
         if *shared.update_include_rc.lock().unwrap() {
             SendMessageW(GetDlgItem(hwnd, ID_UPDATE_RC), BM_SETCHECK as u32, 1, 0);
+        }
+        if *shared.callout_in_capture.lock().unwrap() {
+            SendMessageW(GetDlgItem(hwnd, ID_CALLOUT_CAPTURE), BM_SETCHECK as u32, 1, 0);
         }
         if *shared.show_console.lock().unwrap() {
             SendMessageW(GetDlgItem(hwnd, ID_CONSOLE), BM_SETCHECK as u32, 1, 0);
