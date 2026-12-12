@@ -976,7 +976,7 @@ pub fn run(shared: Arc<Shared>) {
         child(hwnd, "BUTTON", "無効化", 0, 234, 188, 150, 26, ID_PUB_TOKEN_REVOKE);
         // 発行したトークンはこの欄に一度だけ出す (ini には
         // ハッシュしか残らない)。ES_READONLY | WS_BORDER
-        child(hwnd, "EDIT", "", 0x00000800 | 0x00800000, 16, 220, 272, 22, ID_PUB_TOKEN_EDIT);
+        child(hwnd, "EDIT", "", 0x00000800 | 0x00800000, 16, 220, 0, 22, ID_PUB_TOKEN_EDIT);
         let copy_btn = child(hwnd, "BUTTON", "\u{e8c8}", 0, 296, 219, 88, 24, ID_PUB_TOKEN_COPY);
         let icon_font = CreateFontW(-px(16), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, wide("Segoe Fluent Icons").as_ptr());
         SendMessageW(copy_btn, WM_SETFONT, icon_font as usize, 1);
