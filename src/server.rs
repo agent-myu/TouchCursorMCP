@@ -15,6 +15,15 @@ use crate::tools::{call_tool, tools_list};
 
 // ---------- HTTP / JSON-RPC ----------
 
+fn negotiate_protocol_version(req: &serde_json::Value) -> &'static str {
+    let want = req.pointer("/params/protocolVersion").and_then(|v| v.as_str()).unwrap_or("");
+    match want {
+        "2025-06-18" => "2025-06-18",
+        "2025-03-26" => "2025-03-26",
+        _ => "2024-11-05",
+    }
+}
+
 pub fn handle_rpc(shared: &Shared, req: &serde_json::Value) -> Option<serde_json::Value> {
     let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
     let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
@@ -23,7 +32,7 @@ pub fn handle_rpc(shared: &Shared, req: &serde_json::Value) -> Option<serde_json
     }
     let result = match method {
         "initialize" => serde_json::json!({
-            "protocolVersion": "2024-11-05",
+            "protocolVersion": negotiate_protocol_version(req),
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "TouchCursorMCP", "version": env!("CARGO_PKG_VERSION")}
         }),
@@ -249,6 +258,13 @@ pub fn handle_conn(
             .iter()
             .find(|(k, _)| k == "x-gate-token")
             .map(|(_, v)| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                headers
+                    .iter()
+                    .find(|(k, _)| k == "authorization")
+                    .and_then(|(_, v)| v.trim().strip_prefix("Bearer ").map(|t| t.trim().to_string()))
+            })
             .unwrap_or_default();
         let stored = shared.gate_token_hash.lock().unwrap().clone();
         if !gate_token_matches(&presented, &stored) {
@@ -291,6 +307,18 @@ pub fn handle_conn(
     }
     if method == "GET" && path == "/health" {
         respond(&mut stream, "200 OK", b"{\"ok\":true}", "application/json");
+        return;
+    }
+    // Origin 検証 (DNS リバインディング防止)。ブラウザ由来の
+    // Origin が付いていたら拒否する (標準クライアントは付けない)
+    if headers.iter().any(|(k, v)| k == "origin" && !v.trim().is_empty()) {
+        respond(&mut stream, "403 Forbidden", b"origin not allowed", "text/plain");
+        return;
+    }
+    if path == "/mcp" && method != "POST" {
+        // Streamable HTTP: SSE / セッション終了を提供しない
+        // 場合は 405 が正規
+        respond(&mut stream, "405 Method Not Allowed", b"method not allowed", "text/plain");
         return;
     }
     if !(method == "POST" && path == "/mcp") {
