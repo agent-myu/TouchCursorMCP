@@ -254,18 +254,21 @@ pub fn handle_conn(
     // 含めて何も見せずに落とす (存在自体を隠すのが役目)。
     // 署名認証より手前で、ヘッダだけで判定する
     if profile.gate_required {
-        let presented = headers
+        // 門番 (X-Gate-Token) と MCP クライアント認証
+        // (Authorization: Bearer) は役割を分けて解釈する。
+        // 今は同じ gate_token を流用するが、OAuth 導入時は
+        // Bearer 側だけアクセストークン検証へ差し替える
+        let gate_presented = headers
             .iter()
             .find(|(k, _)| k == "x-gate-token")
             .map(|(_, v)| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-            .or_else(|| {
-                headers
-                    .iter()
-                    .find(|(k, _)| k == "authorization")
-                    .and_then(|(_, v)| v.trim().strip_prefix("Bearer ").map(|t| t.trim().to_string()))
-            })
-            .unwrap_or_default();
+            .filter(|v| !v.is_empty());
+        let bearer_presented = headers
+            .iter()
+            .find(|(k, _)| k == "authorization")
+            .and_then(|(_, v)| v.trim().strip_prefix("Bearer ").map(|t| t.trim().to_string()))
+            .filter(|v| !v.is_empty());
+        let presented = gate_presented.or(bearer_presented).unwrap_or_default();
         let stored = shared.gate_token_hash.lock().unwrap().clone();
         if !gate_token_matches(&presented, &stored) {
             // 拒否のたびにログを出すと、インターネット側の
