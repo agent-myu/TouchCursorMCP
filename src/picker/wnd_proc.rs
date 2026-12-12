@@ -726,7 +726,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         persist_current_auth();
                         SetWindowTextW(GetDlgItem(hwnd, ID_PUB_TOKEN_EDIT), wide(&token).as_ptr()); EnableWindow(GetDlgItem(hwnd, 291), 1); EnableWindow(GetDlgItem(hwnd, ID_PUB_TOKEN_COPY), 0);
                         *PUB_TOKEN_SHOWN_AT.lock().unwrap() = Some(std::time::Instant::now());
-                        refresh_named_list(hwnd);
+                        refresh_named_list(hwnd); set_status(hwnd, "名前付きトークンを発行しました");
                     }
                 }
                 ID_NAMED_DELETE => {
@@ -736,7 +736,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         if (sel as usize) < toks.len() { toks.remove(sel as usize); }
                         drop(toks);
                         persist_current_auth();
-                        refresh_named_list(hwnd);
+                        refresh_named_list(hwnd); set_status(hwnd, "名前付きトークンを削除しました");
                     }
                 }
                 ID_KEY_DELETE => {
@@ -833,7 +833,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                             *PUB_TOKEN_SHOWN_AT.lock().unwrap() =
                                 Some(std::time::Instant::now());
                             refresh_gate_ui(hwnd); EnableWindow(GetDlgItem(hwnd, ID_PUB_TOKEN_COPY), 1); EnableWindow(GetDlgItem(hwnd, 291), 0);
-                            log_line("gate token issued");
+                            log_line("gate token issued"); set_status(hwnd, "ゲートトークンを発行しました");
                         }
                         None => {
                             set_status(hwnd, "トークンの発行に失敗しました");
@@ -858,7 +858,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     persist_current_auth();
                     clear_pub_token_edit(hwnd);
                     refresh_gate_ui(hwnd);
-                    log_line("gate token revoked");
+                    log_line("gate token revoked"); set_status(hwnd, "ゲートトークンを無効化しました");
                 }
                 ID_PUB_TOKEN_COPY | 291 => {
                     // 表示中のトークンをクリップボードへ
