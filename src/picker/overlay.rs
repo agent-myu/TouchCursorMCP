@@ -574,20 +574,30 @@ pub(super) unsafe fn show_callout(req: CalloutRequest) {
     // 接する形で出す (指したいところに近い位置)
     let fw = if req.w > 0 { req.w } else { 0 };
     let fh = if req.h > 0 { req.h } else { 0 };
-    // 四隅候補を画面中央に近い順に試し、枠に被らず画面内に
-    // 収まる最初のものを選ぶ (被る場合は2番手以降へ)
+    // 吹き出しは共有枠の四隅 (内側) のうち、指差し枠に
+    // 被らないものを枠に近い順に選ぶ。出る位置が固定され、
+    // 枠の周辺が見える。共有矩形が取れないときは画面四隅
+    let scope_rect = {
+        let s = shared();
+        s.fixed_scope_rect().or_else(|| s.shared_rect())
+    };
+    let (sx, sy, sw, sh) = match scope_rect {
+        Some(r) => (r.left, r.top, r.width(), r.height()),
+        None => (vx, vy, vw, vh),
+    };
+    let m = px(8);
     let corners = [
-        (req.x + fw, req.y + fh),
-        (req.x - cw, req.y + fh),
-        (req.x + fw, req.y - ch),
-        (req.x - cw, req.y - ch),
+        (sx + m, sy + m),
+        (sx + sw - cw - m, sy + m),
+        (sx + m, sy + sh - ch - m),
+        (sx + sw - cw - m, sy + sh - ch - m),
     ];
-    let (scx, scy) = (vx + vw / 2, vy + vh / 2);
+    let (fcx, fcy) = (req.x + fw / 2, req.y + fh / 2);
     let mut order: Vec<usize> = (0..4).collect();
     order.sort_by_key(|&i| {
         let (x, y) = corners[i];
-        let dx = (x + cw / 2 - scx) as i64;
-        let dy = (y + ch / 2 - scy) as i64;
+        let dx = (x + cw / 2 - fcx) as i64;
+        let dy = (y + ch / 2 - fcy) as i64;
         dx * dx + dy * dy
     });
     let overlaps_frame = |x: i32, y: i32| {
@@ -596,7 +606,7 @@ pub(super) unsafe fn show_callout(req: CalloutRequest) {
     let (mut bx, mut by) = corners[order[0]];
     for &i in &order {
         let (x, y) = corners[i];
-        if !overlaps_frame(x, y) && x >= vx && y >= vy && x + cw <= vx + vw && y + ch <= vy + vh {
+        if !overlaps_frame(x, y) {
             bx = x;
             by = y;
             break;
