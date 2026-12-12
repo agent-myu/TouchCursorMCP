@@ -92,7 +92,7 @@ pub(super) unsafe fn clear_pub_token_edit(hwnd: Hwnd) {
     *PUB_TOKEN_SHOWN_AT.lock().unwrap() = None;
     let edit = GetDlgItem(hwnd, ID_PUB_TOKEN_EDIT);
     if edit != 0 {
-        SetWindowTextW(edit, wide("").as_ptr());
+        SetWindowTextW(edit, wide("").as_ptr()); EnableWindow(GetDlgItem(hwnd, ID_PUB_TOKEN_COPY), 0); EnableWindow(GetDlgItem(hwnd, 291), 0);
     }
 }
 
@@ -140,6 +140,7 @@ pub(super) fn persist_current_auth() -> bool {
 pub(super) unsafe fn refresh_named_list(hwnd: Hwnd) {
     let list = GetDlgItem(hwnd, ID_NAMED_LIST);
     if list == 0 { return; }
+    *NAMED_LIST_COUNT.lock().unwrap() = shared().tokens.lock().unwrap().len();
     SendMessageW(list, LB_RESETCONTENT as u32, 0, 0);
     for t in shared().tokens.lock().unwrap().iter() {
         SendMessageW(list, LB_ADDSTRING as u32, 0, wide(&t.name).as_ptr() as isize);

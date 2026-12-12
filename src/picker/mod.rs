@@ -439,6 +439,7 @@ static PREVIEW_RGN_APPLIED: Mutex<Option<(i32, i32, i32)>> = Mutex::new(None);
 /// 鍵一覧の表示が追いついている登録鍵数 (変化したときだけ
 /// 一覧を作り直すために使う)
 static KEY_LIST_COUNT: Mutex<usize> = Mutex::new(usize::MAX);
+static NAMED_LIST_COUNT: Mutex<usize> = Mutex::new(usize::MAX);
 /// 「UIA」タブの表示が追いついている取得状態の通し番号
 /// (Shared.uia_view.seq と比較し、変わっていたら表を作り直す)
 static UIA_VIEW_APPLIED: Mutex<u64> = Mutex::new(0);
@@ -987,7 +988,7 @@ pub fn run(shared: Arc<Shared>) {
         child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 334, 260, 64, ID_NAMED_LIST);
         child(hwnd, "BUTTON", "選択を削除", 0, 284, 334, 100, 28, ID_NAMED_DELETE);
         child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 404, 240, 22, ID_NAMED_NAME);
-        child(hwnd, "BUTTON", "名前を付けて発行", 0, 264, 403, 76, 24, ID_NAMED_ADD);
+        child(hwnd, "BUTTON", "発行", 0, 264, 403, 76, 24, ID_NAMED_ADD);
         let named_copy = child(hwnd, "BUTTON", "\u{e8c8}", 0, 340, 403, 44, 24, 291);
         let icon_font2 = CreateFontW(-px(16), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, wide("Segoe Fluent Icons").as_ptr());
         SendMessageW(named_copy, WM_SETFONT, icon_font2 as usize, 1); EnableWindow(named_copy, 0);
