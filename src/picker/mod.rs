@@ -822,10 +822,11 @@ pub fn run(shared: Arc<Shared>) {
         let list = child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 98, 368, 150, ID_LIST);
         // モニタリストは窓リストと同じ場所に重ね、モードで出し分ける
         let mlist = child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 98, 368, 150, ID_MONITOR_LIST);
-        let region_btn = child(hwnd, "BUTTON", "範囲を選ぶ", 0, 16, 258, 130, 28, ID_REGION_SELECT);
-        child(hwnd, "STATIC", "範囲: 未選択", 0, 158, 262, 226, 20, ID_REGION_LABEL);
-        child(hwnd, "BUTTON", "共有を開始", 0, 16, 296, 130, 30, ID_START);
-        let stop = child(hwnd, "BUTTON", "共有を止める", 0, 158, 296, 130, 30, ID_STOP);
+        // ボタンは右端 (x=384) 揃え、ラベルは左
+        child(hwnd, "STATIC", "範囲: 未選択", 0, 16, 262, 226, 20, ID_REGION_LABEL);
+        let region_btn = child(hwnd, "BUTTON", "範囲を選ぶ", 0, 254, 258, 130, 28, ID_REGION_SELECT);
+        child(hwnd, "BUTTON", "共有を開始", 0, 112, 296, 130, 30, ID_START);
+        let stop = child(hwnd, "BUTTON", "共有を止める", 0, 254, 296, 130, 30, ID_STOP);
         // 前回範囲での自動開始 (既定オフ)。オフの間は起動して
         // も共有は自動で始まらず、従来どおり開始ボタンから。
         // 枠設定と同じく共有中でも切り替えられ、変更はその場
@@ -843,11 +844,11 @@ pub fn run(shared: Arc<Shared>) {
             0,
             16,
             334,
-            240,
+            226,
             20,
             ID_KILL_LABEL,
         );
-        child(hwnd, "BUTTON", "変更", 0, 268, 330, 116, 28, ID_KILL_CHANGE);
+        child(hwnd, "BUTTON", "変更", 0, 254, 330, 130, 28, ID_KILL_CHANGE);
         child(hwnd, "BUTTON", "起動時に前回の範囲で共有する", 0x00000003, 16, 362, 250, 22, ID_AUTO_START); // BS_AUTOCHECKBOX
         // クリップボードの読み書き許可 (F4)。中身に秘密情報が
         // 入り得るため既定オフで、読み / 書き別トグル。変更は
