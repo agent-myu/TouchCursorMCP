@@ -11,8 +11,11 @@ pub static CODES: Mutex<Option<HashMap<String, Code>>> = Mutex::new(None);
 pub fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
 
 pub fn valid_redirect(u: &str) -> bool {
-    u.starts_with("https://") || u.starts_with("http://localhost") || u.starts_with("http://127.0.0.1")
+    if u.chars().any(|c| c.is_control() || c == ' ' || c == '@') { return false; }
+    u.starts_with("https://") || u.starts_with("http://localhost/") || u.starts_with("http://localhost:") || u == "http://localhost" || u.starts_with("http://127.0.0.1/") || u.starts_with("http://127.0.0.1:") || u == "http://127.0.0.1"
 }
+pub fn urlencode(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{:02X}", b) }).collect() }
+pub static AUTHORIZE_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn query_param(q: &str, key: &str) -> Option<String> {
     for part in q.split('&') {
@@ -26,7 +29,7 @@ pub fn urldecode(s: &str) -> String {
     let mut out = Vec::new(); let b = s.as_bytes(); let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i+1..i+3], 16) { out.push(v); i += 3; continue; }
+            if let Ok(t) = std::str::from_utf8(&b[i+1..i+3]) { if let Ok(v) = u8::from_str_radix(t, 16) { out.push(v); i += 3; continue; } }
         }
         out.push(if b[i] == b'+' { b' ' } else { b[i] }); i += 1;
     }
