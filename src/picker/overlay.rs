@@ -537,6 +537,19 @@ static CALLOUT_TEXT: Mutex<String> = Mutex::new(String::new());
 fn callout_w() -> i32 { px(320) }
 fn callout_h() -> i32 { px(96) }
 
+pub(super) unsafe fn close_callout() {
+    let old = *CALLOUT_HWND.lock().unwrap();
+    if old != 0 {
+        DestroyWindow(old);
+        *CALLOUT_HWND.lock().unwrap() = 0;
+    }
+    let old_f = *CALLOUT_FRAME_HWND.lock().unwrap();
+    if old_f != 0 {
+        DestroyWindow(old_f);
+        *CALLOUT_FRAME_HWND.lock().unwrap() = 0;
+    }
+}
+
 pub(super) unsafe fn show_callout(req: CalloutRequest) {
     // 既存があれば閉じてから (常に最大1個)
     let old = *CALLOUT_HWND.lock().unwrap();
@@ -590,7 +603,9 @@ pub(super) unsafe fn show_callout(req: CalloutRequest) {
         SetWindowDisplayAffinity(hwnd, 0x00000011); // WDA_EXCLUDEFROMCAPTURE
     }
     SetLayeredWindowAttributes(hwnd, 0, 240, 0x00000002); // LWA_ALPHA
-    SetTimer(hwnd, 1, req.duration_ms, 0);
+    if req.duration_ms > 0 {
+        SetTimer(hwnd, 1, req.duration_ms, 0);
+    }
     ShowWindow(hwnd, 4); // SW_SHOWNOACTIVATE
     UpdateWindow(hwnd);
     // w/h があれば強調枠も出す (同じ寿命・キャプチャ除外)
@@ -615,7 +630,9 @@ pub(super) unsafe fn show_callout(req: CalloutRequest) {
                 SetWindowDisplayAffinity(f, 0x00000011);
             }
             SetLayeredWindowAttributes(f, 0, 255, 0x00000001); // LWA_COLORKEY: 黒=透明
-            SetTimer(f, 1, req.duration_ms, 0);
+            if req.duration_ms > 0 {
+                SetTimer(f, 1, req.duration_ms, 0);
+            }
             ShowWindow(f, 4);
             UpdateWindow(f);
         }

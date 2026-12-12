@@ -435,7 +435,7 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   照合規則は ui_invoke と同じ
 - callout … {x, y, w?, h?, text, duration_ms?} で画面上に指差し
   吹き出しを出す (F9)。入力注入なし・フォーカス非奪取・
-  クリック透過・自動消滅 (既定5秒・上限30秒)・常に最大1個・
+  クリック透過・自動消滅 (既定5秒・上限30秒、0で残留し次のcallout/共有停止で消える)・常に最大1個・
   キャプチャ除外 (screenshot に映らない)。text 最大120字。
   固定ラベル myu 付き。点は共有スコープ内必須。batch 不可
 - ui_invoke … {name, action} で、1 窓の中の要素 1 つを UIA

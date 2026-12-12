@@ -1297,7 +1297,11 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
             }
             let w = get_i("w").unwrap_or(0).clamp(0, 4000);
             let h = get_i("h").unwrap_or(0).clamp(0, 4000);
-            let duration_ms = get_i("duration_ms").unwrap_or(5000).clamp(500, 30000) as u32;
+            let duration_ms = match get_i("duration_ms") {
+                Some(0) => 0, // 0 = 消えない (次の callout / 共有停止まで)
+                Some(v) => v.clamp(500, 30000) as u32,
+                None => 5000,
+            };
             request_callout(CalloutRequest { x, y, w, h, text: text.to_string(), duration_ms });
             log_line(&format!("callout: ({}, {}) {} chars", x, y, text.chars().count()));
             tool_text(serde_json::json!({"detail": "shown", "duration_ms": duration_ms}).to_string())
@@ -1496,7 +1500,7 @@ pub fn tools_list() -> serde_json::Value {
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name": {"type": "string"}, "name_contains": {"type": "boolean"}, "control_type": {"type": "string"}, "action": {"type": "string", "enum": ["invoke", "toggle", "expand", "collapse", "select", "set_value", "move", "restore"]}, "value": {"type": "string"}, "x": {"type": "integer"}, "y": {"type": "integer"}, "width": {"type": "integer"}, "height": {"type": "integer"}}), serde_json::json!(["name", "action"]))},
             {"name": "ui_text", "description": "Read the text content of ONE UI Automation element (Text pattern DocumentRange, falling back to Value pattern for single-line fields). Element is resolved like ui_invoke (name exact unless name_contains, optional control_type, within one window); zero or several matches fail. Password fields are always refused. max_chars defaults to 20000, capped at 100000; truncated flag set when cut. Content is never written to the action log (only the character count). Requires UI Automation read enabled by the owner; operation permission is NOT required.",
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name": {"type": "string"}, "name_contains": {"type": "boolean"}, "control_type": {"type": "string"}, "max_chars": {"type": "integer"}}), serde_json::json!(["name"]))},
-                        {"name": "callout", "description": "Show a pointing callout (tooltip) on the owner's screen at x/y, optionally highlighting a w/h rectangle, with a short text (max 120 chars). It never injects input, never takes focus, is click-through, auto-expires (duration_ms default 5000, max 30000), replaces any previous callout, and is excluded from screenshots. Use it to guide the human to something they should look at or press themselves. Point must be inside the sharing scope.",
+                        {"name": "callout", "description": "Show a pointing callout (tooltip) on the owner's screen at x/y, optionally highlighting a w/h rectangle, with a short text (max 120 chars). It never injects input, never takes focus, is click-through, auto-expires (duration_ms default 5000, max 30000, 0 = stays until replaced or sharing stops), replaces any previous callout, and is excluded from screenshots. Use it to guide the human to something they should look at or press themselves. Point must be inside the sharing scope.",
              "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "w": {"type": "integer"}, "h": {"type": "integer"}, "text": {"type": "string"}, "duration_ms": {"type": "integer"}}), serde_json::json!(["x", "y", "text"]))},
 {"name": "clipboard_read", "description": "Read the clipboard text (up to 100000 characters, truncated flag set when cut). Returns {text, truncated}; text is null when the clipboard holds no text. The content is never written to the action log (only the character count). Requires the owner to have enabled clipboard reading in the TouchCursorMCP window (Sharing tab); disabled by default.",
              "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},

@@ -272,6 +272,7 @@ pub(super) unsafe fn unregister_kill_hotkey(hwnd: Hwnd) {
 pub(super) unsafe fn stop_sharing(hwnd: Hwnd) {
     unregister_kill_hotkey(hwnd);
     flash_reset(hwnd);
+    close_callout();
     let s = shared();
     s.sharing.store(false, std::sync::atomic::Ordering::SeqCst);
     // 押したまま残っているボタンは現在位置で解放する (M-3)。
