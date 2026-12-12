@@ -1,4 +1,4 @@
-# TouchCursorMCP 仕様 (v0.18.0-rc.1)
+# TouchCursorMCP 仕様 (v0.18.0-rc.2)
 
 TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を画面を見ながら
 操作するための橋。設計の経緯は TouchCursor ゴール側の
