@@ -156,7 +156,9 @@ pub struct Shared {
     /// 持ち主がピン留めした点/矩形 (逆コールアウト)。
     /// get_pins で操作側が取得する。共有停止・範囲変更で空になる
     pub pins: Mutex<Vec<UserPin>>,
-    /// 次のピンの id (1 始まり。全消し/共有停止で 1 に戻る)
+    /// 次のピンの id (1 始まり、プロセス生存中は連番を続ける。
+    /// 全消し/共有停止でも戻さない: 操作側は消えたことを
+    /// 知らないため、id の再利用は取り違え (ABA) になる)
     pub pin_next_id: std::sync::atomic::AtomicU32,
     /// アップデート確認で RC 版も対象にするか (設定タブの
     /// チェックで切り替え、ini に保存される。既定オフ)
@@ -246,11 +248,10 @@ impl Shared {
         }
     }
 
-    /// ピンのデータを空にして id を 1 に戻す (窓の破棄は
-    /// GUI スレッド側の仕事。ここはデータだけ)
+    /// ピンのデータを空にする (窓の破棄は GUI スレッド側の
+    /// 仕事。ここはデータだけ)。id の連番は戻さない
     pub fn clear_pins_data(&self) {
         self.pins.lock().unwrap().clear();
-        self.pin_next_id.store(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// mouse_down でボタンを押下状態として記録する

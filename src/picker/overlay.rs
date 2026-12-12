@@ -1046,7 +1046,9 @@ unsafe fn show_pin_windows(id: u32, x: i32, y: i32, w: i32, h: i32) {
             UpdateWindow(frame);
         }
     }
-    let (bw, bh) = (px(42), px(26));
+    // 連番が二桁以上になっても収まるよう桁数で広げる
+    let digits = id.to_string().len() as i32;
+    let (bw, bh) = (px(42) + px(9) * (digits - 1).max(0), px(26));
     let v = win32::virtual_screen_rect();
     let bx = (x + px(10)).clamp(v.left, (v.right - bw).max(v.left));
     let by = (y + px(10)).clamp(v.top, (v.bottom - bh).max(v.top));
