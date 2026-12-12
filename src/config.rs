@@ -18,6 +18,8 @@ pub struct Config {
     /// 枠（共有中の実線枠／プレビュー枠）の色 (COLORREF)
     pub frame_color: u32,
     pub callout_color: u32,
+    pub callout_bg: u32,
+    pub callout_text: u32,
     /// 枠の太さ (物理ピクセル)
     pub frame_width: i32,
     /// 前回共有した範囲 (ピッカーの初期選択と自動開始の対象)
@@ -92,6 +94,8 @@ frame_color=FF0000
 frame_width=4
 # callout_color (RRGGBB hex) is the callout accent colour.
 callout_color=0078D7
+callout_bg=282828
+callout_text=FFFFFF
 # last_scope* records the scope most recently shared, written by the
 # bridge itself. The picker opens with it pre-selected.
 # auto_start_scope=1 additionally begins sharing with it at launch;
@@ -178,6 +182,8 @@ pub fn load_config() -> Config {
         keys: Vec::new(),
         frame_color: frame::DEFAULT_FRAME_COLOR,
         callout_color: 0x00D77800,
+        callout_bg: 0x00282828,
+        callout_text: 0x00FFFFFF,
         frame_width: frame::DEFAULT_FRAME_WIDTH,
         last_scope: None,
         auto_start_scope: false,
@@ -223,6 +229,16 @@ pub fn load_config() -> Config {
             "callout_color" => {
                 if let Some(c) = frame::parse_frame_color(v) {
                     cfg.callout_color = c;
+                }
+            }
+            "callout_bg" => {
+                if let Some(c) = frame::parse_frame_color(v) {
+                    cfg.callout_bg = c;
+                }
+            }
+            "callout_text" => {
+                if let Some(c) = frame::parse_frame_color(v) {
+                    cfg.callout_text = c;
                 }
             }
             "frame_width" => {
@@ -365,8 +381,12 @@ pub fn persist_auth(keys: &[KeyEntry], gate_token_hash: &str) -> bool {
 }
 
 /// 枠の色と太さを ini に書き戻す (ピッカーでの変更時)
-pub fn persist_callout_color(color: u32) {
-    persist_ini_updates(&[("callout_color", frame::format_frame_color(color))]);
+pub fn persist_callout_colors(color: u32, bg: u32, text: u32) {
+    persist_ini_updates(&[
+        ("callout_color", frame::format_frame_color(color)),
+        ("callout_bg", frame::format_frame_color(bg)),
+        ("callout_text", frame::format_frame_color(text)),
+    ]);
 }
 
 pub fn persist_frame_settings(color: u32, width: i32) {

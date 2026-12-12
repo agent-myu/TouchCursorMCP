@@ -105,6 +105,8 @@ fn main() {
         pressed_buttons: Mutex::new(std::collections::HashSet::new()),
         frame_color: Mutex::new(loaded.frame_color),
         callout_color: Mutex::new(loaded.callout_color),
+        callout_bg: Mutex::new(loaded.callout_bg),
+        callout_text: Mutex::new(loaded.callout_text),
         frame_width: Mutex::new(loaded.frame_width),
         last_scope: Mutex::new(loaded.last_scope),
         auto_start_scope: Mutex::new(loaded.auto_start_scope),

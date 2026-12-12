@@ -407,7 +407,7 @@ pub(super) unsafe fn paint_region_overlay(hwnd: Hwnd) {
         let font = *FONT.lock().unwrap();
         let old_font = if font != 0 { SelectObject(hdc, font) } else { 0 };
         SetBkMode(hdc, 1); // TRANSPARENT
-        SetTextColor(hdc, 0x00FFFFFF);
+        SetTextColor(hdc, *shared().callout_text.lock().unwrap());
         let text = format!("{}x{}", r.width(), r.height());
         let mut tr = win32::Rect {
             left: local.left + 8,
@@ -715,7 +715,7 @@ pub(super) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u32, w: usize
             let mut rc = win32::Rect::default();
             GetClientRect(hwnd, &mut rc);
             // 背景: 濃いグレー、枠: アクセント色
-            let bg = CreateSolidBrush(0x00282828);
+            let bg = CreateSolidBrush(*shared().callout_bg.lock().unwrap());
             FillRect(hdc, &rc, bg);
             DeleteObject(bg);
             let accent = CreateSolidBrush(*shared().callout_color.lock().unwrap());
@@ -731,7 +731,7 @@ pub(super) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u32, w: usize
             let mut lr = win32::Rect { left: px(10), top: px(6), right: callout_w() - px(10), bottom: px(24) };
             let label = wide("myu");
             DrawTextW(hdc, label.as_ptr(), -1, &mut lr, 0);
-            SetTextColor(hdc, 0x00FFFFFF);
+            SetTextColor(hdc, *shared().callout_text.lock().unwrap());
             let text = CALLOUT_TEXT.lock().unwrap().clone();
             let mut tr = win32::Rect { left: px(10), top: px(26), right: callout_w() - px(10), bottom: callout_h() - px(8) };
             let wtext = wide(&text);

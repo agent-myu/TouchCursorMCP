@@ -11,7 +11,7 @@ use touchcursor_mcp::uia;
 
 use touchcursor_mcp::update;
 
-use crate::config::{persist_auth, persist_bool_flag, persist_callout_color, persist_frame_settings, persist_kill_hotkey, persist_public_settings, persist_scope_settings};
+use crate::config::{persist_auth, persist_bool_flag, persist_callout_colors, persist_frame_settings, persist_kill_hotkey, persist_public_settings, persist_scope_settings};
 use crate::pairing::begin_pairing_cooldown;
 use crate::state::{
     drain_log_queue, log_line, register_log_edit, register_log_wake, trim_log_edit,
@@ -160,6 +160,8 @@ const ID_CLIP_WRITE: i32 = 255;
 const ID_UPDATE_RC: i32 = 256;
 const ID_CALLOUT_CAPTURE: i32 = 276;
 const ID_CALLOUT_COLOR: i32 = 277;
+const ID_CALLOUT_BG: i32 = 278;
+const ID_CALLOUT_TEXT: i32 = 279;
 /// キルスイッチ表示ラベルと変更ボタン (設定タブ)
 const ID_KILL_LABEL: i32 = 257;
 const ID_KILL_CHANGE: i32 = 258;
@@ -1094,7 +1096,9 @@ pub fn run(shared: Arc<Shared>) {
         child(hwnd, "BUTTON", "アップデートを確認", 0, 220, 100, 164, 28, ID_SET_UPDATE);
         child(hwnd, "BUTTON", "Windows の起動時に自動で立ち上げる", 0x00000003, 16, 152, 330, 22, ID_SET_AUTOSTART); // BS_AUTOCHECKBOX
         child(hwnd, "BUTTON", "callout をキャプチャに含める", 0x00000003, 16, 182, 330, 22, ID_CALLOUT_CAPTURE); // BS_AUTOCHECKBOX
-        child(hwnd, "BUTTON", "callout の色を選ぶ", 0, 16, 212, 180, 28, ID_CALLOUT_COLOR);
+        child(hwnd, "BUTTON", "callout 枠色", 0, 16, 212, 116, 28, ID_CALLOUT_COLOR);
+        child(hwnd, "BUTTON", "callout 地色", 0, 140, 212, 116, 28, ID_CALLOUT_BG);
+        child(hwnd, "BUTTON", "callout 文字色", 0, 264, 212, 116, 28, ID_CALLOUT_TEXT);
         if autostart_enabled() {
             SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_SETCHECK as u32, 1, 0);
         }

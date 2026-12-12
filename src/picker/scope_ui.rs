@@ -309,7 +309,7 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
     for id in [ID_CONSOLE, ID_LOG_EDIT] {
         ShowWindow(GetDlgItem(hwnd, id), if log_tab { 5 } else { 0 });
     }
-    for id in [ID_SET_VERSION, ID_SET_UPDATE, ID_SET_UPDATE_STATUS, ID_SET_AUTOSTART, ID_UPDATE_RC, ID_CALLOUT_CAPTURE, ID_CALLOUT_COLOR] {
+    for id in [ID_SET_VERSION, ID_SET_UPDATE, ID_SET_UPDATE_STATUS, ID_SET_AUTOSTART, ID_UPDATE_RC, ID_CALLOUT_CAPTURE, ID_CALLOUT_COLOR, ID_CALLOUT_BG, ID_CALLOUT_TEXT] {
         ShowWindow(GetDlgItem(hwnd, id), if settings_tab { 5 } else { 0 });
     }
     // 状態行 (ID_STATUS) はタブの外 (窓の下部固定) にあるので、
@@ -407,7 +407,7 @@ pub(super) unsafe fn apply_frame_settings(hwnd: Hwnd) {
 
 /// 「カスタム色」: Windows の色選択ダイアログを開き、選ばれた
 /// 色を枠色にする。キャンセルされたら何もしない
-pub(super) unsafe fn pick_callout_color(hwnd: Hwnd) {
+pub(super) unsafe fn pick_callout_color(hwnd: Hwnd, which: i32) {
     let cust_ptr = {
         let mut g = CUST_COLORS.lock().unwrap();
         g.as_mut_ptr()
@@ -416,7 +416,11 @@ pub(super) unsafe fn pick_callout_color(hwnd: Hwnd) {
         lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
         hwndOwner: hwnd_of(hwnd),
         hInstance: HWND::default(),
-        rgbResult: COLORREF(*shared().callout_color.lock().unwrap()),
+        rgbResult: COLORREF(match which {
+            1 => *shared().callout_bg.lock().unwrap(),
+            2 => *shared().callout_text.lock().unwrap(),
+            _ => *shared().callout_color.lock().unwrap(),
+        }),
         lpCustColors: cust_ptr as *mut COLORREF,
         Flags: CC_RGBINIT | CC_ANYCOLOR,
         lCustData: LPARAM(0),
@@ -424,8 +428,16 @@ pub(super) unsafe fn pick_callout_color(hwnd: Hwnd) {
         lpTemplateName: PCWSTR::null(),
     };
     if ChooseColorW(&mut cc).as_bool() {
-        *shared().callout_color.lock().unwrap() = cc.rgbResult.0;
-        persist_callout_color(cc.rgbResult.0);
+        match which {
+            1 => *shared().callout_bg.lock().unwrap() = cc.rgbResult.0,
+            2 => *shared().callout_text.lock().unwrap() = cc.rgbResult.0,
+            _ => *shared().callout_color.lock().unwrap() = cc.rgbResult.0,
+        }
+        persist_callout_colors(
+            *shared().callout_color.lock().unwrap(),
+            *shared().callout_bg.lock().unwrap(),
+            *shared().callout_text.lock().unwrap(),
+        );
         log_line("callout colour updated");
     }
 }

@@ -91,6 +91,8 @@ pub struct Shared {
     /// の色 (COLORREF)。ピッカーで持ち主が変え、ini に保存される
     pub frame_color: Mutex<u32>,
     pub callout_color: Mutex<u32>,
+    pub callout_bg: Mutex<u32>,
+    pub callout_text: Mutex<u32>,
     /// 枠の太さ (物理ピクセル、1〜10)
     pub frame_width: Mutex<i32>,
     /// 前回共有した範囲 (ini から読み、共有開始のたびに更新して
