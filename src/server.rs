@@ -9,7 +9,7 @@ use touchcursor_mcp::auth;
 use touchcursor_mcp::netprofile::{gate_token_matches, ListenerProfile};
 
 use crate::pairing::{check_and_record_signature, pair_request_rpc, pair_status_rpc};
-use crate::state::{log_line, Shared, LOG_EDIT_HWND};
+use crate::state::{log_line, set_log_prefix_mcp, Shared, LOG_EDIT_HWND};
 use crate::tools::{call_tool, tools_list};
 
 
@@ -274,7 +274,7 @@ pub fn handle_conn(
         let bearer_ok = bearer_presented.as_deref().is_some_and(|t| gate_token_matches(t, &stored));
         bearer_authed = bearer_ok;
         if bearer_ok {
-            log_line(&format!("bearer auth ok from {}", peer));
+            set_log_prefix_mcp(true);
         }
         if !gate_ok && !bearer_ok {
             // 拒否のたびにログを出すと、インターネット側の

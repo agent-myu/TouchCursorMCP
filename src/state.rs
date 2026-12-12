@@ -373,7 +373,14 @@ pub fn log_history_snapshot() -> Vec<String> {
 /// listening 行はタブにも出すため、表示をコントロール登録
 /// 後に寄せてある (picker の作成部と run_server を参照)。
 /// それ以外の作成前の行はコンソールと履歴だけに出る
+thread_local! {
+    pub static LOG_PREFIX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+pub fn set_log_prefix_mcp(on: bool) { LOG_PREFIX.with(|c| c.set(on)); }
+
 pub fn log_line(msg: &str) {
+    let msg = if LOG_PREFIX.with(|c| c.get()) { format!("[MCP] {}", msg) } else { msg.to_string() };
+    let msg = &msg;
     let line = format!("[{}] {}", win32::local_time_hms(), msg);
     win32::console_write_line(&line);
     {
