@@ -1,6 +1,6 @@
 [package]
 name = "touchcursor-mcp"
-version = "0.19.0"
+version = "0.19.1-rc.1"
 edition = "2021"
 description = "MCP server that lets myu see and operate this PC (screenshots, window capture, input injection) over an authenticated local HTTP endpoint."
 license = "MIT"
