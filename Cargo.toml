@@ -1,6 +1,6 @@
 [package]
 name = "touchcursor-mcp"
-version = "0.17.0-rc.3"
+version = "0.17.0-rc.4"
 edition = "2021"
 description = "MCP-style bridge that lets myu see and operate this PC (screenshots, window capture, input injection) over an authenticated local HTTP endpoint."
 license = "MIT"
