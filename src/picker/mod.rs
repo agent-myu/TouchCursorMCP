@@ -11,12 +11,12 @@ use touchcursor_mcp::uia;
 
 use touchcursor_mcp::update;
 
-use crate::config::{persist_auth, persist_bool_flag, persist_bind_port, persist_callout_colors, persist_frame_settings, persist_kill_hotkey, persist_public_settings, persist_scope_settings};
+use crate::config::{persist_auth, persist_bool_flag, persist_bind_port, persist_callout_colors, persist_frame_settings, persist_kill_hotkey, persist_pin_hotkey, persist_public_settings, persist_scope_settings};
 use crate::pairing::begin_pairing_cooldown;
 use crate::state::{
     drain_log_queue, log_line, register_log_edit, register_log_wake, trim_log_edit,
     unregister_log_targets, PairStatus, Shared, UiaSnapshot, FLASH_REFUSAL,
-    take_callouts, CalloutRequest, LOG_EDIT_HWND, WM_APP_CALLOUT, WM_APP_FLASH, WM_APP_LOG,
+    take_callouts, CalloutRequest, UserPin, MAX_PINS, LOG_EDIT_HWND, WM_APP_CALLOUT, WM_APP_FLASH, WM_APP_LOG, WM_APP_PIN_CLEAR,
 };
 use crate::trayicon;
 use crate::updater;
@@ -76,6 +76,8 @@ const WM_TIMER: u32 = 0x0113;
 /// 物理キルスイッチ (F2) のホットキー通知と登録 ID
 const WM_HOTKEY: u32 = 0x0312;
 const HOTKEY_ID_KILL: i32 = 1;
+/// ピン留め (逆コールアウト) のホットキー登録 ID
+const HOTKEY_ID_PIN: i32 = 2;
 const WM_SETFONT: u32 = 0x0030;
 /// サーバスレッド → 窓への「ペアリング要求が来た」通知 (WM_APP + 10)
 const WM_APP_PAIRING: u32 = 0x8000 + 10;
@@ -174,6 +176,11 @@ const ID_AUTH_PORT_EDIT: i32 = 282;
 /// キルスイッチ表示ラベルと変更ボタン (設定タブ)
 const ID_KILL_LABEL: i32 = 257;
 const ID_KILL_CHANGE: i32 = 258;
+/// ピン留めホットキー表示ラベルと変更ボタン (設定タブ)
+const ID_PIN_LABEL: i32 = 295;
+const ID_PIN_CHANGE: i32 = 296;
+/// 「ピンを追加」ボタン (設定タブ、共有中のみ有効)
+const ID_PIN_ADD: i32 = 297;
 /// 「認証」タブの公開ポート (Funnel 用) 節
 const ID_PUB_HEADING: i32 = 260;
 /// 公開ポートを有効にするか
@@ -211,6 +218,8 @@ const ID_PUB_RESTART: i32 = 275;
 const ID_TRAY_OPEN: i32 = 401;
 const ID_TRAY_STOP: i32 = 402;
 const ID_TRAY_EXIT: i32 = 403;
+const ID_TRAY_PIN_ADD: i32 = 404;
+const ID_TRAY_PIN_CLEAR: i32 = 405;
 /// トレイアイコンからのコールバック (WM_APP + 20)
 const WM_APP_TRAY: u32 = 0x8000 + 20;
 /// 更新ワーカー → 窓への完了通知 (WM_APP + 21)。wparam:
@@ -468,6 +477,10 @@ static FLASH_FADE_START: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 static KILL_HOTKEY_REGISTERED: Mutex<bool> = Mutex::new(false);
 /// キルスイッチのキー入力待ち中かどうか (GUI スレッド専用)
 static KILL_CAPTURING: Mutex<bool> = Mutex::new(false);
+/// ピン留めホットキーを登録済みかどうか (GUI スレッド専用)
+static PIN_HOTKEY_REGISTERED: Mutex<bool> = Mutex::new(false);
+/// ピン留めのキー入力待ち中かどうか (GUI スレッド専用)
+static PIN_CAPTURING: Mutex<bool> = Mutex::new(false);
 /// 色選択ダイアログのカスタム色パレット (ChooseColorW に渡す)
 static CUST_COLORS: Mutex<[u32; 16]> = Mutex::new([0; 16]);
 /// テーマの背景ブラシと (背景色, 文字色)。picker_apply_theme が
@@ -737,6 +750,37 @@ pub fn run(shared: Arc<Shared>) {
             class_name: callout_frame_name.as_ptr(),
         };
         RegisterClassW(&callout_frame_cls);
+        // ピン留め (逆コールアウト) のバッジと強調枠
+        let pin_class_name = wide("TouchCursorMCPPin");
+        let pin_cls = WndClassW {
+            style: 0,
+            wnd_proc: pin_proc as *const () as usize,
+            cls_extra: 0,
+            wnd_extra: 0,
+            instance: GetModuleHandleW(std::ptr::null()),
+            icon: 0,
+            // バッジはクリックを受ける (クリックで消える) ので
+            // カーソルを明示する (0 だと前窓のまま固まる)
+            cursor: LoadCursorW(0, 32649 as *const u16), // IDC_HAND
+            background: 0,
+            menu_name: std::ptr::null(),
+            class_name: pin_class_name.as_ptr(),
+        };
+        RegisterClassW(&pin_cls);
+        let pin_frame_name = wide("TouchCursorMCPPinFrame");
+        let pin_frame_cls = WndClassW {
+            style: 0,
+            wnd_proc: pin_frame_proc as *const () as usize,
+            cls_extra: 0,
+            wnd_extra: 0,
+            instance: GetModuleHandleW(std::ptr::null()),
+            icon: 0,
+            cursor: 0,
+            background: 0,
+            menu_name: std::ptr::null(),
+            class_name: pin_frame_name.as_ptr(),
+        };
+        RegisterClassW(&pin_frame_cls);
         // 窓サイズは「欲しいクライアント領域」から逆算する。
         // タイトルバーや枠の分を直書きで足すと、環境によっては
         // 高さが足りず最下段のコントロールが切れるため。
@@ -1149,6 +1193,25 @@ pub fn run(shared: Arc<Shared>) {
         child(hwnd, "BUTTON", "吹き出し枠色", 0, 16, 212, 116, 28, ID_CALLOUT_COLOR);
         child(hwnd, "BUTTON", "吹き出し地色", 0, 140, 212, 116, 28, ID_CALLOUT_BG);
         child(hwnd, "BUTTON", "吹き出し文字色", 0, 264, 212, 116, 28, ID_CALLOUT_TEXT);
+        // ピン留め (逆コールアウト): ホットキー表示/変更と
+        // 手動の「ピンを追加」(共有中のみ有効)
+        child(
+            hwnd,
+            "STATIC",
+            &format!(
+                "ピン留め: {}",
+                touchcursor_mcp::hotkey::display_hotkey(&shared.pin_hotkey.lock().unwrap())
+            ),
+            0,
+            16,
+            258,
+            226,
+            20,
+            ID_PIN_LABEL,
+        );
+        child(hwnd, "BUTTON", "変更", 0, 254, 254, 130, 28, ID_PIN_CHANGE);
+        let pin_add = child(hwnd, "BUTTON", "ピンを追加", 0, 254, 290, 130, 28, ID_PIN_ADD);
+        EnableWindow(pin_add, 0);
         if autostart_enabled() {
             SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_SETCHECK as u32, 1, 0);
         }

@@ -61,6 +61,8 @@ pub(super) unsafe fn set_sharing_ui(hwnd: Hwnd, on: bool) {
     let region_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_REGION), BM_GETCHECK as u32, 0, 0) == 1;
     EnableWindow(GetDlgItem(hwnd, ID_REGION_SELECT), if !on && region_mode { 1 } else { 0 });
     EnableWindow(GetDlgItem(hwnd, ID_STOP), if on { 1 } else { 0 });
+    // 「ピンを追加」は共有中のみ
+    EnableWindow(GetDlgItem(hwnd, ID_PIN_ADD), if on { 1 } else { 0 });
 }
 
 /// 共有タブの窓/モニタリストの出し分け (同じ場所に重ねてあり、
@@ -226,13 +228,15 @@ pub(super) unsafe fn try_auto_start(hwnd: Hwnd) {
         }
         _ => return,
     };
+    clear_all_pins(hwnd);
     s.sharing.store(true, std::sync::atomic::Ordering::SeqCst);
     let kill_ok = register_kill_hotkey(hwnd);
+    let pin_ok = register_pin_hotkey(hwnd);
     set_sharing_ui(hwnd, true);
-    if kill_ok {
+    if kill_ok && pin_ok {
         set_status(hwnd, &format!("共有中： {}（前回の範囲で自動開始）", label));
     } else {
-        set_status(hwnd, &format!("共有中： {}（前回の範囲で自動開始、キルスイッチ登録失敗）", label));
+        set_status(hwnd, &format!("共有中： {}（前回の範囲で自動開始、ホットキー登録失敗）", label));
     }
     log_line(&format!("sharing started: {} (auto-start)", saved.kind));
     update_frame();
@@ -324,7 +328,7 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
     for id in [ID_CONSOLE, ID_LOG_EDIT] {
         ShowWindow(GetDlgItem(hwnd, id), if log_tab { 5 } else { 0 });
     }
-    for id in [ID_SET_VERSION, ID_SET_UPDATE, ID_SET_UPDATE_STATUS, ID_SET_AUTOSTART, ID_UPDATE_RC, ID_CALLOUT_CAPTURE, ID_CALLOUT_COLOR, ID_CALLOUT_BG, ID_CALLOUT_TEXT] {
+    for id in [ID_SET_VERSION, ID_SET_UPDATE, ID_SET_UPDATE_STATUS, ID_SET_AUTOSTART, ID_UPDATE_RC, ID_CALLOUT_CAPTURE, ID_CALLOUT_COLOR, ID_CALLOUT_BG, ID_CALLOUT_TEXT, ID_PIN_LABEL, ID_PIN_CHANGE, ID_PIN_ADD] {
         ShowWindow(GetDlgItem(hwnd, id), if settings_tab { 5 } else { 0 });
     }
     // 状態行 (ID_STATUS) はタブの外 (窓の下部固定) にあるので、

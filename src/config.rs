@@ -67,6 +67,10 @@ pub struct Config {
     /// 共有中だけ登録され、押すと即座に共有を止める。ini の
     /// kill_hotkey で変更でき、空にすれば無効。反映は再起動後
     pub kill_hotkey: String,
+    /// ピン留め (逆コールアウト) のホットキー (既定 shift+f2)。
+    /// 共有中だけ登録され、押すとピン配置モードに入る。ini の
+    /// pin_hotkey で変更でき、空にすれば無効
+    pub pin_hotkey: String,
     /// アップデート確認で RC 版 (prerelease) も対象にするか
     /// (既定オフ)。オフの間は releases/latest (正式版のみ)
     pub update_include_rc: bool,
@@ -159,6 +163,11 @@ clipboard_write_enabled=0
 # set e.g. kill_hotkey=ctrl+alt+pause, or leave it empty
 # to disable. Applied at startup.
 kill_hotkey=shift+f1
+# pin_hotkey starts pin placement (reverse callout) while
+# sharing: click a point or drag a rectangle inside the shared
+# scope and it is pinned for the operator to fetch with
+# get_pins. Default shift+f2; empty disables.
+pin_hotkey=shift+f2
 # update_include_rc=1 makes the update check consider RC
 # (prerelease) builds too, via the releases Atom feed.
 # Default 0:
@@ -199,6 +208,7 @@ pub fn load_config() -> Config {
         clipboard_read_enabled: false,
         clipboard_write_enabled: false,
         kill_hotkey: hotkey::DEFAULT_KILL_HOTKEY.to_string(),
+        pin_hotkey: hotkey::DEFAULT_PIN_HOTKEY.to_string(),
         update_include_rc: false,
         callout_in_capture: false,
     };
@@ -267,6 +277,7 @@ pub fn load_config() -> Config {
             "clipboard_read_enabled" => cfg.clipboard_read_enabled = uia::parse_uia_flag(v),
             "clipboard_write_enabled" => cfg.clipboard_write_enabled = uia::parse_uia_flag(v),
             "kill_hotkey" => cfg.kill_hotkey = v.trim().to_string(),
+            "pin_hotkey" => cfg.pin_hotkey = v.trim().to_string(),
             "update_include_rc" => cfg.update_include_rc = uia::parse_uia_flag(v),
             "callout_in_capture" => cfg.callout_in_capture = uia::parse_uia_flag(v),
             _ => {}
@@ -449,6 +460,12 @@ pub fn persist_public_settings(enabled: bool, port: u16) {
 /// 空文字列は無効
 pub fn persist_kill_hotkey(spec: &str) {
     persist_ini_updates(&[("kill_hotkey", spec.to_string())]);
+}
+
+/// ピン留めのホットキーを ini に書き戻す (キー設定 UI)。
+/// 空文字列は無効
+pub fn persist_pin_hotkey(spec: &str) {
+    persist_ini_updates(&[("pin_hotkey", spec.to_string())]);
 }
 
 /// 有効/無効フラグ 1 行を ini に書き戻す (ピッカーでのチェック

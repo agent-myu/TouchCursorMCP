@@ -58,6 +58,7 @@ mod tests {
             "ui_invoke",
             "ui_text",
             "callout",
+            "get_pins",
             "batch",
         ] {
             assert!(!is_batchable(name), "{} must not be batchable", name);

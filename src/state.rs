@@ -150,10 +150,36 @@ pub struct Shared {
     /// 物理キルスイッチのホットキー文字列 (F2、起動時に ini
     /// から読み込む。共有開始時に picker が登録する)
     pub kill_hotkey: Mutex<String>,
+    /// ピン留め (逆コールアウト) のホットキー文字列 (起動時に
+    /// ini から読み込む。共有開始時に picker が登録する)
+    pub pin_hotkey: Mutex<String>,
+    /// 持ち主がピン留めした点/矩形 (逆コールアウト)。
+    /// get_pins で操作側が取得する。共有停止・範囲変更で空になる
+    pub pins: Mutex<Vec<UserPin>>,
+    /// 次のピンの id (1 始まり。全消し/共有停止で 1 に戻る)
+    pub pin_next_id: std::sync::atomic::AtomicU32,
     /// アップデート確認で RC 版も対象にするか (設定タブの
     /// チェックで切り替え、ini に保存される。既定オフ)
     pub update_include_rc: Mutex<bool>,
     pub callout_in_capture: Mutex<bool>,
+}
+
+/// ピンの上限。これを超えたら追加せず状態行で通知する
+pub const MAX_PINS: usize = 8;
+
+/// 持ち主がピン留めした 1 件 (逆コールアウト)。座標は画面の
+/// 絶対座標で、点指定は w = h = 0。image_png は crop_rect の
+/// 切り抜き (ピン配置時点の画面)
+#[derive(Clone)]
+pub struct UserPin {
+    pub id: u32,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub crop_rect: Rect,
+    pub image_png: Vec<u8>,
+    pub pinned_at: std::time::Instant,
 }
 
 /// UIA 取得 1 回分のスナップショット。ピッカー「UIA」タブの
@@ -199,6 +225,27 @@ impl Shared {
             "monitor" => *self.shared_monitor.lock().unwrap(),
             _ => None,
         }
+    }
+
+    /// 現在の共有範囲を絶対矩形で返す (ピン配置の範囲判定と
+    /// クロップのクランプ用)。screen は screenshot と同じ
+    /// プライマリ画面全体。共有対象が消えていれば None
+    pub fn scope_rect(&self) -> Option<Rect> {
+        match self.scope.lock().unwrap().as_str() {
+            "window" => self.shared_rect(),
+            "region" | "monitor" => self.fixed_scope_rect(),
+            _ => {
+                let (sw, sh) = win32::screen_size();
+                Some(Rect { left: 0, top: 0, right: sw, bottom: sh })
+            }
+        }
+    }
+
+    /// ピンのデータを空にして id を 1 に戻す (窓の破棄は
+    /// GUI スレッド側の仕事。ここはデータだけ)
+    pub fn clear_pins_data(&self) {
+        self.pins.lock().unwrap().clear();
+        self.pin_next_id.store(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// mouse_down でボタンを押下状態として記録する
@@ -299,6 +346,18 @@ pub fn request_callout(req: CalloutRequest) {
 
 pub fn take_callouts() -> Vec<CalloutRequest> {
     std::mem::take(&mut *CALLOUT_PENDING.lock().unwrap())
+}
+
+/// ピン窓の全消し依頼通知 (WM_APP + 26)。get_pins の
+/// clear=true は HTTP スレッドから来るため、窓の破棄は
+/// GUI スレッドへ依頼する (データ側は呼び出し側で消し済み)
+pub const WM_APP_PIN_CLEAR: u32 = 0x8000 + 26;
+
+pub fn request_pin_clear() {
+    let wake = *LOG_WAKE_HWND.lock().unwrap();
+    if wake != 0 {
+        let _ = win32::post_message(wake, WM_APP_PIN_CLEAR, 0, 0);
+    }
 }
 
 pub fn request_frame_flash(kind: usize) {

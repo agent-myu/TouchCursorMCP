@@ -103,6 +103,10 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             {
                 log_line("kill hotkey pressed");
                 stop_sharing(hwnd);
+            } else if w == HOTKEY_ID_PIN as usize
+                && shared().sharing.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                begin_pin_select(hwnd);
             }
             0
         }
@@ -110,6 +114,11 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             for req in take_callouts() {
                 show_callout(req);
             }
+            0
+        }
+        WM_APP_PIN_CLEAR => {
+            // get_pins clear=true からの依頼 (データは消し済み)
+            clear_all_pins(hwnd);
             0
         }
         WM_APP_FLASH => {
@@ -284,9 +293,15 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             // 移ったら自動キャンセル (待ち状態で残らないように)。
             // ただし変更ボタン自身への移動は除く (再クリック
             // キャンセルが WM_COMMAND 側で効くように)
-            let capturing = *KILL_CAPTURING.lock().unwrap();
-            if capturing && (w as Hwnd) != GetDlgItem(hwnd, ID_KILL_CHANGE) {
+            if *KILL_CAPTURING.lock().unwrap()
+                && (w as Hwnd) != GetDlgItem(hwnd, ID_KILL_CHANGE)
+            {
                 end_kill_capture(hwnd, None);
+            }
+            if *PIN_CAPTURING.lock().unwrap()
+                && (w as Hwnd) != GetDlgItem(hwnd, ID_PIN_CHANGE)
+            {
+                end_pin_capture(hwnd, None);
             }
             DefWindowProcW(hwnd, msg, w, l)
         }
@@ -296,6 +311,9 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             if hdr.id == ID_TAB as usize && hdr.code == TCN_SELCHANGE {
                 if *KILL_CAPTURING.lock().unwrap() {
                     end_kill_capture(hwnd, None);
+                }
+                if *PIN_CAPTURING.lock().unwrap() {
+                    end_pin_capture(hwnd, None);
                 }
                 apply_tab(hwnd);
             }
@@ -312,7 +330,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             }
             1
         }
-        WM_KEYDOWN | WM_SYSKEYDOWN if *KILL_CAPTURING.lock().unwrap() => {
+        WM_KEYDOWN | WM_SYSKEYDOWN if *KILL_CAPTURING.lock().unwrap() || *PIN_CAPTURING.lock().unwrap() => {
             // キルスイッチのキー設定中: 押された組み合わせを拾う。
             // 修飾キー単体は待ち続け、Esc 単体でキャンセル、
             // Backspace / Delete 単体で無効化
@@ -333,12 +351,16 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             }
             let is_modifier_key = matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5);
             if !is_modifier_key {
+                let pin = *PIN_CAPTURING.lock().unwrap();
+                let end = |spec: Option<String>| unsafe {
+                    if pin { end_pin_capture(hwnd, spec) } else { end_kill_capture(hwnd, spec) }
+                };
                 if vk == 0x1B && modifiers == 0 {
-                    end_kill_capture(hwnd, None);
+                    end(None);
                 } else if (vk == 0x08 || vk == 0x2E) && modifiers == 0 {
-                    end_kill_capture(hwnd, Some(String::new()));
+                    end(Some(String::new()));
                 } else if let Some(spec) = touchcursor_mcp::hotkey::format_hotkey(modifiers, vk) {
-                    end_kill_capture(hwnd, Some(spec));
+                    end(Some(spec));
                 } else {
                     set_status(hwnd, "修飾キー（Ctrl / Alt / Shift / Win）と組み合わせてください");
                 }
@@ -409,8 +431,10 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         *s.scope.lock().unwrap() = "screen".to_string();
                         *s.shared_hwnd.lock().unwrap() = None;
                     }
+                    clear_all_pins(hwnd);
                     s.sharing.store(true, std::sync::atomic::Ordering::SeqCst);
                     let kill_ok = register_kill_hotkey(hwnd);
+                    let pin_ok = register_pin_hotkey(hwnd);
                     set_sharing_ui(hwnd, true);
                     let label = if window_mode {
                         "共有中： ウィンドウのみ".to_string()
@@ -421,10 +445,10 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     } else {
                         "共有中： 画面全体".to_string()
                     };
-                    if kill_ok {
+                    if kill_ok && pin_ok {
                         set_status(hwnd, &label);
                     } else {
-                        set_status(hwnd, &format!("{}（キルスイッチ登録失敗）", label));
+                        set_status(hwnd, &format!("{}（ホットキー登録失敗）", label));
                     }
                     if window_mode {
                         let title = s
@@ -661,12 +685,32 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         *KILL_CAPTURING.lock().unwrap() = true;
                         // 入力待ち中に現在のホットキーを押して
                         // 共有が止まらないよう、一時的に登録を外す
+                        // (ピン側も、入力待ち中の誤発火防止に外す)
                         unregister_kill_hotkey(hwnd);
+                        unregister_pin_hotkey(hwnd);
                         SetWindowTextW(
                             GetDlgItem(hwnd, ID_KILL_CHANGE),
                             wide("キー入力待ち…").as_ptr(),
                         );
                         set_status(hwnd, "キルスイッチに使うキーを押してください（Esc でキャンセル、Backspace で無効化）");
+                        SetFocus(hwnd);
+                    }
+                }
+                ID_PIN_ADD => {
+                    begin_pin_select(hwnd);
+                }
+                ID_PIN_CHANGE => {
+                    if *PIN_CAPTURING.lock().unwrap() {
+                        end_pin_capture(hwnd, None);
+                    } else {
+                        *PIN_CAPTURING.lock().unwrap() = true;
+                        unregister_kill_hotkey(hwnd);
+                        unregister_pin_hotkey(hwnd);
+                        SetWindowTextW(
+                            GetDlgItem(hwnd, ID_PIN_CHANGE),
+                            wide("キー入力待ち…").as_ptr(),
+                        );
+                        set_status(hwnd, "ピン留めに使うキーを押してください（Esc でキャンセル、Backspace で無効化）");
                         SetFocus(hwnd);
                     }
                 }
@@ -928,6 +972,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
         }
         WM_DESTROY => {
             unregister_kill_hotkey(hwnd);
+            unregister_pin_hotkey(hwnd);
             shared().sharing.store(false, std::sync::atomic::Ordering::SeqCst);
             // 終了時も押下中のボタンを残さない (M-3)
             let _ = shared().release_pressed_buttons();

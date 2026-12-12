@@ -140,6 +140,17 @@ the caller's key/token name; excluded from screenshots unless
 enabled in settings. Instead of x/y, `element_name` (with
 optional `control_type` / `title_contains` / `hwnd`) frames the
 exactly-one matching UIA element — only when UIA read is enabled)
+`get_pins {}` (fetch pins the owner placed on their screen —
+reverse callout. While sharing, the owner pins a point (click)
+or rectangle (drag) inside the scope via Shift+F2 / tray menu /
+settings; each pin keeps a cropped PNG from placement time.
+Returns {"pins": [{id, x, y, w, h, age_sec, crop_rect}]} text
+(w/h 0 = point pin, absolute screen coordinates) followed by
+one PNG per pin in the same order; "include_images": false
+skips images, "id" fetches one pin, "clear": true removes all
+pins after fetching. Read-only, no operation permission needed.
+Pins vanish when sharing stops or the scope changes, or when
+the owner clicks the pin badge),
 `ui_text {"name": "..."}` (read one element's text via Text/Value
 pattern; password fields refused; read permission only)
 and `ui_invoke {"name": "...", "action": "invoke"}` (UI Automation —

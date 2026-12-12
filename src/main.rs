@@ -127,6 +127,9 @@ fn main() {
         clipboard_read_enabled: Mutex::new(loaded.clipboard_read_enabled),
         clipboard_write_enabled: Mutex::new(loaded.clipboard_write_enabled),
         kill_hotkey: Mutex::new(loaded.kill_hotkey),
+        pin_hotkey: Mutex::new(loaded.pin_hotkey),
+        pins: Mutex::new(Vec::new()),
+        pin_next_id: std::sync::atomic::AtomicU32::new(1),
         update_include_rc: Mutex::new(loaded.update_include_rc),
         callout_in_capture: Mutex::new(loaded.callout_in_capture),
         uia_view: Mutex::new(UiaViewState {

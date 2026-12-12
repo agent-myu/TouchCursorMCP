@@ -321,7 +321,7 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
 - 状態確認は `pair_status`（pairing_id を渡す）：
   pending / approved / denied / expired
 
-## ツール (22 個)
+## ツール (23 個)
 - screenshot … 全画面。max_width で縮小、形式は jpeg/png。
   部分キャプチャ {x, y, w, h} (任意) を付けると、キャプチャ可能
   範囲 (scope) の左上を原点とする相対矩形だけを撮る。指定は
@@ -501,6 +501,21 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   title_contains / hwnd) でも指定できる。UIA 読取が有効な
   ときだけ使え、名前の完全一致がちょうど1件の要素の矩形に
   枠を出す (0件・複数件はエラー)
+- get_pins … {id?, include_images?, clear?} で持ち主がピン
+  留めした点/矩形 (逆コールアウト) を返す。閲覧のみで操作
+  許可は不要。ピンは共有中に持ち主がホットキー (既定
+  Shift+F2、ini pin_hotkey、空で無効)・トレイメニュー・
+  設定タブ「ピンを追加」から配置し、クリック=点 (w=h=0) /
+  ドラッグ=矩形で、共有範囲内のみ保存される (範囲外は
+  キャンセル)。配置時点の切り抜き (点は周囲320x320px、
+  矩形は余白+24px、共有範囲内へクランプ) を PNG で保持し、
+  画面には #id バッジ (クリックで削除) と矩形ピンの強調枠が
+  出る (キャプチャ除外は callout_in_capture に連動)。上限
+  8件。戻り値は {"pins": [{id, x, y, w, h, age_sec,
+  crop_rect}]} のテキスト＋同じ順序の PNG 画像
+  (include_images=false で画像なし)。id 指定で1件だけ、
+  clear=true で取得後に全消し。共有停止・共有範囲の変更で
+  全ピンが消え id は1に戻る。batch 不可
 - ui_invoke … {name, action} で、1 窓の中の要素 1 つを UIA
   パターンで直接操作する。**ピクセル経路を通らない**: 他の
   窓に隠れた要素や画面外 (is_offscreen) の要素にもそのまま

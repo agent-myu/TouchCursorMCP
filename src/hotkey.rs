@@ -20,6 +20,11 @@ pub const MOD_NOREPEAT: u32 = 0x4000;
 /// ini で変えられる (空にすれば無効)
 pub const DEFAULT_KILL_HOTKEY: &str = "shift+f1";
 
+/// 既定のピン留めホットキー (逆コールアウト)。キルスイッチ
+/// (Shift+F1) の隣で覚えやすく、通常操作と被りにくい。
+/// ini で変えられる (空にすれば無効)
+pub const DEFAULT_PIN_HOTKEY: &str = "shift+f2";
+
 /// "shift+f1" 形式を (modifiers, vk) へ。空文字列は
 /// None (無効)。修飾キーなしの単独キーや未知のキー名も
 /// None (誤爆防止のため、最低 1 つの修飾キーを要求する)
@@ -181,6 +186,10 @@ mod tests {
         assert_eq!(
             parse_hotkey(DEFAULT_KILL_HOTKEY),
             Some((MOD_NOREPEAT | MOD_SHIFT, 0x70))
+        );
+        assert_eq!(
+            parse_hotkey(DEFAULT_PIN_HOTKEY),
+            Some((MOD_NOREPEAT | MOD_SHIFT, 0x71))
         );
     }
 

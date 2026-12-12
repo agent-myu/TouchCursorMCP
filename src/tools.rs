@@ -9,7 +9,7 @@ use touchcursor_mcp::pointer;
 use touchcursor_mcp::uia;
 use touchcursor_mcp::waitfor;
 
-use crate::state::{log_line, one_line, request_callout, request_frame_flash, CalloutRequest, Shared, UiaSnapshot, FLASH_CAPTURE, FLASH_REFUSAL};
+use crate::state::{log_line, one_line, request_callout, request_frame_flash, request_pin_clear, CalloutRequest, Shared, UiaSnapshot, FLASH_CAPTURE, FLASH_REFUSAL};
 use crate::uia_bridge::{publish_uia_snapshot, scope_limit_rect, scope_region, uia_acquire_detail, uia_acquire_list, uia_gate, uia_target_window, uia_target_window_for_restore};
 use crate::uia_client;
 use crate::win32::{self, Rect};
@@ -1315,6 +1315,46 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
             log_line(&format!("callout: ({}, {}) {} chars", x, y, text.chars().count()));
             tool_text(serde_json::json!({"detail": "shown", "duration_ms": duration_ms}).to_string())
         }
+        "get_pins" => {
+            // 逆コールアウト: 持ち主がピン留めした点/矩形を返す。
+            // 閲覧のみで操作許可は不要 (共有中であることは共通門番)
+            let want_id = args.get("id").and_then(|v| v.as_u64()).map(|v| v as u32);
+            let include_images = args.get("include_images").and_then(|v| v.as_bool()).unwrap_or(true);
+            let clear = args.get("clear").and_then(|v| v.as_bool()).unwrap_or(false);
+            let pins: Vec<_> = shared.pins.lock().unwrap().iter()
+                .filter(|pin| want_id.is_none() || want_id == Some(pin.id))
+                .cloned().collect();
+            if let Some(id) = want_id {
+                if pins.is_empty() {
+                    return err_logged(name, format!("no pin with id {}", id));
+                }
+            }
+            if clear {
+                shared.clear_pins_data();
+                request_pin_clear();
+            }
+            log_line(&format!("get_pins: {} pin(s){}", pins.len(), if clear { " (cleared)" } else { "" }));
+            let meta: Vec<serde_json::Value> = pins.iter().map(|pin| serde_json::json!({
+                "id": pin.id, "x": pin.x, "y": pin.y, "w": pin.w, "h": pin.h,
+                "age_sec": pin.pinned_at.elapsed().as_secs(),
+                "crop_rect": {"left": pin.crop_rect.left, "top": pin.crop_rect.top,
+                              "right": pin.crop_rect.right, "bottom": pin.crop_rect.bottom},
+            })).collect();
+            let mut content = vec![serde_json::json!({
+                "type": "text",
+                "text": serde_json::json!({"pins": meta}).to_string(),
+            })];
+            if include_images {
+                // 画像は pins と同じ順序で続く
+                for pin in &pins {
+                    content.push(serde_json::json!({
+                        "type": "image", "data": STANDARD.encode(&pin.image_png),
+                        "mimeType": "image/png",
+                    }));
+                }
+            }
+            serde_json::json!({"content": content, "isError": false})
+        }
         "clipboard_read" => {
             // F4: 持ち主が共有タブで許可したときだけ。内容は
             // ログに残さず文字数だけ出す (秘密情報が入り得る)
@@ -1511,6 +1551,8 @@ pub fn tools_list() -> serde_json::Value {
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name": {"type": "string"}, "name_contains": {"type": "boolean"}, "control_type": {"type": "string"}, "max_chars": {"type": "integer"}}), serde_json::json!(["name"]))},
                         {"name": "callout", "description": "Show a pointing callout (tooltip) on the owner's screen at x/y, optionally highlighting a w/h rectangle, with a short text (max 120 chars). It never injects input and never takes focus. duration_ms defaults to 0 (stays until closed by the user, replaced, or sharing stops); a positive value auto-expires it after 500-30000 ms. The highlight frame is click-through, but the bubble itself can be closed with its x button and dragged to move it. It replaces the caller's previous callout and is excluded from screenshots. Use it to guide the human to something they should look at or press themselves. Point must be inside the sharing scope.",
              "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "w": {"type": "integer"}, "h": {"type": "integer"}, "text": {"type": "string"}, "duration_ms": {"type": "integer"}, "element_name": {"type": "string"}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "control_type": {"type": "string"}}), serde_json::json!(["text"]))},
+            {"name": "get_pins", "description": "Fetch pins the owner placed on their screen (reverse callout): while sharing, the owner can pin a point (click) or rectangle (drag) inside the sharing scope, and each pin keeps a cropped screenshot from when it was placed. Returns {\"pins\": [{id, x, y, w, h, age_sec, crop_rect}]} as text (w/h are 0 for a point pin; coordinates are absolute screen pixels), followed by one PNG image per pin in the same order unless include_images is false. Optional id fetches just that pin; clear=true removes all pins after fetching. Read-only; no operation permission needed. Pins are cleared when sharing stops or the scope changes, and the owner can click a pin badge to remove it.",
+             "inputSchema": s(serde_json::json!({"id": {"type": "integer"}, "include_images": {"type": "boolean"}, "clear": {"type": "boolean"}}), serde_json::json!([]))},
 {"name": "clipboard_read", "description": "Read the clipboard text (up to 100000 characters, truncated flag set when cut). Returns {text, truncated}; text is null when the clipboard holds no text. The content is never written to the action log (only the character count). Requires the owner to have enabled clipboard reading in the TouchCursorMCP window (Sharing tab); disabled by default.",
              "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},
             {"name": "clipboard_write", "description": "Write text to the clipboard (up to 100000 characters) so it can be pasted with key ctrl+v - much faster and more reliable than type_text for long text. Pass \"secure\": true for secrets: the content is then excluded from clipboard history, cloud sync and monitoring, and the action log records only the character count. Requires the owner to have enabled clipboard writing in the TouchCursorMCP window (Sharing tab); disabled by default.",

@@ -229,10 +229,23 @@ pub(super) unsafe fn end_kill_capture(hwnd: Hwnd, spec: Option<String>) {
         // 入力待ち開始時に外した登録を戻す
         if shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
             register_kill_hotkey(hwnd);
+            register_pin_hotkey(hwnd);
         }
         set_status(hwnd, "キー設定をキャンセルしました");
         return;
     };
+    // ピン留めと同じキーは競合するので受け付けない
+    if !spec.is_empty()
+        && touchcursor_mcp::hotkey::parse_hotkey(&spec)
+            == touchcursor_mcp::hotkey::parse_hotkey(&shared().pin_hotkey.lock().unwrap())
+    {
+        if shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
+            register_kill_hotkey(hwnd);
+            register_pin_hotkey(hwnd);
+        }
+        set_status(hwnd, "ピン留めと同じキーは使えません");
+        return;
+    }
     *shared().kill_hotkey.lock().unwrap() = spec.clone();
     persist_kill_hotkey(&spec);
     SetWindowTextW(
@@ -250,7 +263,9 @@ pub(super) unsafe fn end_kill_capture(hwnd: Hwnd, spec: Option<String>) {
     // 共有中なら登録し直して即反映する
     if shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
         unregister_kill_hotkey(hwnd);
-        if register_kill_hotkey(hwnd) {
+        let ok = register_kill_hotkey(hwnd);
+        register_pin_hotkey(hwnd);
+        if ok {
             set_status(hwnd, "キルスイッチを変更しました");
         } else {
             set_status(hwnd, "キルスイッチを変更しました（登録失敗：競合しています）");
@@ -268,11 +283,99 @@ pub(super) unsafe fn unregister_kill_hotkey(hwnd: Hwnd) {
     }
 }
 
+
+/// ピン留め (逆コールアウト) のホットキーを登録する。
+/// 共有開始時に呼ぶ。空・不正なら何もしない (戻り値 true)
+pub(super) unsafe fn register_pin_hotkey(hwnd: Hwnd) -> bool {
+    if *PIN_HOTKEY_REGISTERED.lock().unwrap() {
+        return true;
+    }
+    let spec = shared().pin_hotkey.lock().unwrap().clone();
+    let Some((modifiers, vk)) = touchcursor_mcp::hotkey::parse_hotkey(&spec) else {
+        if !spec.trim().is_empty() {
+            log_line(&format!("pin hotkey: invalid setting \"{}\" (ignored)", spec));
+        }
+        return true;
+    };
+    if RegisterHotKey(hwnd, HOTKEY_ID_PIN, modifiers, vk) != 0 {
+        *PIN_HOTKEY_REGISTERED.lock().unwrap() = true;
+        log_line(&format!("pin hotkey registered: {}", spec));
+        true
+    } else {
+        log_line(&format!(
+            "pin hotkey: failed to register {} (already in use by another app?)",
+            spec
+        ));
+        false
+    }
+}
+
+pub(super) unsafe fn unregister_pin_hotkey(hwnd: Hwnd) {
+    if *PIN_HOTKEY_REGISTERED.lock().unwrap() {
+        UnregisterHotKey(hwnd, HOTKEY_ID_PIN);
+        *PIN_HOTKEY_REGISTERED.lock().unwrap() = false;
+    }
+}
+
+/// ピン留めのキー設定を終える (end_kill_capture と同じ流儀)
+pub(super) unsafe fn end_pin_capture(hwnd: Hwnd, spec: Option<String>) {
+    *PIN_CAPTURING.lock().unwrap() = false;
+    SetWindowTextW(GetDlgItem(hwnd, ID_PIN_CHANGE), wide("変更").as_ptr());
+    let Some(spec) = spec else {
+        if shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
+            register_kill_hotkey(hwnd);
+            register_pin_hotkey(hwnd);
+        }
+        set_status(hwnd, "キー設定をキャンセルしました");
+        return;
+    };
+    // キルスイッチと同じキーは競合するので受け付けない
+    if !spec.is_empty()
+        && touchcursor_mcp::hotkey::parse_hotkey(&spec)
+            == touchcursor_mcp::hotkey::parse_hotkey(&shared().kill_hotkey.lock().unwrap())
+    {
+        if shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
+            register_kill_hotkey(hwnd);
+            register_pin_hotkey(hwnd);
+        }
+        set_status(hwnd, "キルスイッチと同じキーは使えません");
+        return;
+    }
+    *shared().pin_hotkey.lock().unwrap() = spec.clone();
+    persist_pin_hotkey(&spec);
+    SetWindowTextW(
+        GetDlgItem(hwnd, ID_PIN_LABEL),
+        wide(&format!(
+            "ピン留め: {}",
+            touchcursor_mcp::hotkey::display_hotkey(&spec)
+        ))
+        .as_ptr(),
+    );
+    log_line(&format!(
+        "pin hotkey changed: {}",
+        if spec.is_empty() { "(disabled)" } else { &spec }
+    ));
+    if shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
+        unregister_pin_hotkey(hwnd);
+        let ok = register_pin_hotkey(hwnd);
+        register_kill_hotkey(hwnd);
+        if ok {
+            set_status(hwnd, "ピン留めのキーを変更しました");
+        } else {
+            set_status(hwnd, "ピン留めのキーを変更しました（登録失敗：競合しています）");
+        }
+    } else {
+        set_status(hwnd, "ピン留めのキーを変更しました");
+    }
+}
+
 /// 共有を止める (「共有を止める」ボタンとトレイメニューで共用)
 pub(super) unsafe fn stop_sharing(hwnd: Hwnd) {
     unregister_kill_hotkey(hwnd);
+    unregister_pin_hotkey(hwnd);
     flash_reset(hwnd);
     close_callout();
+    clear_all_pins(hwnd);
     let s = shared();
     s.sharing.store(false, std::sync::atomic::Ordering::SeqCst);
     // 押したまま残っているボタンは現在位置で解放する (M-3)。
@@ -302,6 +405,9 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
     let sharing = shared().sharing.load(std::sync::atomic::Ordering::Relaxed);
     // MF_GRAYED (0x1) | MF_DISABLED (0x2)
     AppendMenuW(menu, if sharing { 0 } else { 0x1 | 0x2 }, ID_TRAY_STOP as usize, wide("共有を止める").as_ptr());
+    AppendMenuW(menu, if sharing { 0 } else { 0x1 | 0x2 }, ID_TRAY_PIN_ADD as usize, wide("ピンを追加").as_ptr());
+    let has_pins = !shared().pins.lock().unwrap().is_empty();
+    AppendMenuW(menu, if has_pins { 0 } else { 0x1 | 0x2 }, ID_TRAY_PIN_CLEAR as usize, wide("ピンをすべて消す").as_ptr());
     AppendMenuW(menu, 0, ID_TRAY_EXIT as usize, wide("終了").as_ptr());
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
@@ -319,6 +425,13 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
             if shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
                 stop_sharing(hwnd);
             }
+        }
+        ID_TRAY_PIN_ADD => {
+            begin_pin_select(hwnd);
+        }
+        ID_TRAY_PIN_CLEAR => {
+            clear_all_pins(hwnd);
+            set_status(hwnd, "ピンをすべて消しました");
         }
         ID_TRAY_EXIT => {
             // 共有を止め、アイコンを消してから窓を閉じる

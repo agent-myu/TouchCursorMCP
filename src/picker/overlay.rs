@@ -451,6 +451,18 @@ pub(super) unsafe extern "system" fn region_proc(hwnd: Hwnd, msg: u32, w: usize,
             0
         }
         WM_LBUTTONUP => {
+            if *PIN_MODE.lock().unwrap() {
+                // ピン配置: 選択幕を先に消してから撮影する
+                // (半透明幕が切り抜きに写り込まないように)
+                *PIN_MODE.lock().unwrap() = false;
+                *DRAG_ON.lock().unwrap() = false;
+                ReleaseCapture();
+                let start = *DRAG_START.lock().unwrap();
+                let cur = *DRAG_CUR.lock().unwrap();
+                DestroyWindow(hwnd);
+                place_pin(start, cur);
+                return 0;
+            }
             if *DRAG_ON.lock().unwrap() {
                 *DRAG_ON.lock().unwrap() = false;
                 ReleaseCapture();
@@ -469,6 +481,7 @@ pub(super) unsafe extern "system" fn region_proc(hwnd: Hwnd, msg: u32, w: usize,
         }
         WM_RBUTTONDOWN => {
             // 右クリックはキャンセル (選択は変えない)
+            *PIN_MODE.lock().unwrap() = false;
             *DRAG_ON.lock().unwrap() = false;
             DestroyWindow(hwnd);
             0
@@ -476,6 +489,7 @@ pub(super) unsafe extern "system" fn region_proc(hwnd: Hwnd, msg: u32, w: usize,
         WM_KEYDOWN => {
             if w == 0x1B {
                 // Esc はキャンセル (選択は変えない)
+                *PIN_MODE.lock().unwrap() = false;
                 *DRAG_ON.lock().unwrap() = false;
                 DestroyWindow(hwnd);
             }
@@ -833,6 +847,265 @@ pub(super) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u32, w: usize
             drop(drag);
             CALLOUT_DATA.lock().unwrap().remove(&hwnd);
             CALLOUTS.lock().unwrap().retain(|_, e| e.0 != hwnd);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, w, l),
+    }
+}
+
+// ---------- ピン留め (逆コールアウト / get_pins) ----------
+
+/// 選択オーバーレイがピン配置モードかどうか
+static PIN_MODE: Mutex<bool> = Mutex::new(false);
+/// ピン id → (バッジ窓, 強調枠窓)。枠が無い点ピンは 0
+static PIN_WINDOWS: std::sync::LazyLock<Mutex<std::collections::HashMap<u32, (Hwnd, Hwnd)>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+/// ピン配置モードを開始する (共有中のみ)。既存の矩形選択
+/// オーバーレイを兼用し、クリック=点 / ドラッグ=矩形
+pub(super) unsafe fn begin_pin_select(hwnd: Hwnd) {
+    if !shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    if shared().pins.lock().unwrap().len() >= MAX_PINS {
+        set_status(hwnd, &format!("ピンは最大{}件までです（バッジをクリックするか全消ししてください）", MAX_PINS));
+        return;
+    }
+    if *REGION_HWND.lock().unwrap() != 0 {
+        return;
+    }
+    begin_region_select();
+    if *REGION_HWND.lock().unwrap() != 0 {
+        *PIN_MODE.lock().unwrap() = true;
+        set_status(hwnd, "ピンを置く場所をクリック（矩形はドラッグ、Esc でキャンセル）");
+    }
+}
+
+/// ピン窓を全部閉じ、データも空にして id を 1 に戻す
+/// (共有停止・範囲変更・全消し・get_pins clear で共用)
+pub(super) unsafe fn clear_all_pins(_hwnd: Hwnd) {
+    let all: Vec<(Hwnd, Hwnd)> = PIN_WINDOWS.lock().unwrap().drain().map(|(_, v)| v).collect();
+    shared().clear_pins_data();
+    for (badge, frame) in all {
+        if badge != 0 { DestroyWindow(badge); }
+        if frame != 0 { DestroyWindow(frame); }
+    }
+}
+
+/// ピン 1 件を消す (バッジクリック)。ロック解放後に破棄する
+unsafe fn remove_pin(id: u32) {
+    let pair = PIN_WINDOWS.lock().unwrap().remove(&id);
+    shared().pins.lock().unwrap().retain(|pin| pin.id != id);
+    if let Some((badge, frame)) = pair {
+        if badge != 0 { DestroyWindow(badge); }
+        if frame != 0 { DestroyWindow(frame); }
+    }
+    log_line(&format!("pin #{} removed by owner", id));
+}
+
+/// 選択確定後のピン保存 (GUI スレッド)。選択幕は呼び出し側で
+/// 破棄済み。範囲外・上限・撮影失敗は保存せず状態行で通知する
+unsafe fn place_pin(start: (i32, i32), cur: (i32, i32)) {
+    let main = *MAIN_HWND.lock().unwrap();
+    let s = shared();
+    if !s.sharing.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let dx = (cur.0 - start.0).abs();
+    let dy = (cur.1 - start.1).abs();
+    // 移動 5px 未満は点指定、それ以外は矩形指定
+    let (x, y, w, h) = if dx < 5 && dy < 5 {
+        (start.0, start.1, 0, 0)
+    } else {
+        (start.0.min(cur.0), start.1.min(cur.1), dx, dy)
+    };
+    let Some(scope) = s.scope_rect() else {
+        set_status(main, "共有範囲が取得できないためピンを置けませんでした");
+        return;
+    };
+    let inside = if w == 0 {
+        scope.contains(x, y)
+    } else {
+        x >= scope.left && y >= scope.top && x + w <= scope.right && y + h <= scope.bottom
+    };
+    if !inside {
+        set_status(main, "共有範囲の外なのでピンを置きませんでした");
+        log_line(&format!("pin rejected: ({}, {}) {}x{} outside scope", x, y, w, h));
+        return;
+    }
+    if s.pins.lock().unwrap().len() >= MAX_PINS {
+        set_status(main, &format!("ピンは最大{}件までです（バッジをクリックするか全消ししてください）", MAX_PINS));
+        return;
+    }
+    // クロップ範囲: 点は周囲 320x320、矩形は余白 +24px。
+    // 共有範囲内へ必ずクランプする (範囲外は写さない)
+    let want = if w == 0 {
+        win32::Rect { left: x - 160, top: y - 160, right: x + 160, bottom: y + 160 }
+    } else {
+        win32::Rect { left: x - 24, top: y - 24, right: x + w + 24, bottom: y + h + 24 }
+    };
+    let Some(clipped) = touchcursor_mcp::capture::clip_subrect(
+        scope.left, scope.top, scope.width(), scope.height(),
+        Some(want.left - scope.left), Some(want.top - scope.top),
+        Some(want.width()), Some(want.height()),
+    ) else {
+        set_status(main, "ピンの切り抜き範囲が取れませんでした");
+        return;
+    };
+    let crop = win32::Rect { left: clipped.left, top: clipped.top, right: clipped.right, bottom: clipped.bottom };
+    // 選択幕の消去が画面へ反映されるのを少し待ってから撮る
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let image_png = match win32::capture_rect(crop) {
+        Ok((rgb, cw, ch)) => match crate::tools::encode_capture(rgb, cw, ch, None, "png") {
+            Ok((bytes, _, _, _)) => bytes,
+            Err(e) => {
+                set_status(main, "ピンの切り抜きに失敗しました");
+                log_line(&format!("pin capture encode failed: {}", e));
+                return;
+            }
+        },
+        Err(e) => {
+            set_status(main, "ピンの切り抜きに失敗しました");
+            log_line(&format!("pin capture failed: {}", e));
+            return;
+        }
+    };
+    let id = s.pin_next_id.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    s.pins.lock().unwrap().push(UserPin {
+        id, x, y, w, h, crop_rect: crop, image_png,
+        pinned_at: std::time::Instant::now(),
+    });
+    show_pin_windows(id, x, y, w, h);
+    set_status(main, &format!("ピン #{} を置きました（バッジをクリックで削除）", id));
+    log_line(&format!("pin #{} placed: ({}, {}) {}x{}", id, x, y, w, h));
+}
+
+/// バッジ窓 (＋矩形ピンは強調枠窓) を出す。撮影後に呼ぶ
+unsafe fn show_pin_windows(id: u32, x: i32, y: i32, w: i32, h: i32) {
+    let exclude = !*shared().callout_in_capture.lock().unwrap();
+    let mut frame = 0;
+    if w > 0 && h > 0 {
+        frame = CreateWindowExW(
+            // TOPMOST | LAYERED | TRANSPARENT | NOACTIVATE | TOOLWINDOW
+            0x00000008 | 0x00080000 | 0x00000020 | 0x08000000 | 0x00000080,
+            wide("TouchCursorMCPPinFrame").as_ptr(),
+            wide("").as_ptr(),
+            0x80000000,
+            x, y, w, h,
+            0, 0,
+            GetModuleHandleW(std::ptr::null()),
+            std::ptr::null_mut(),
+        );
+        if frame != 0 {
+            if exclude {
+                SetWindowDisplayAffinity(frame, 0x00000011); // WDA_EXCLUDEFROMCAPTURE
+            }
+            SetLayeredWindowAttributes(frame, 0, 255, 0x00000001); // LWA_COLORKEY
+            ShowWindow(frame, 4); // SW_SHOWNOACTIVATE
+            UpdateWindow(frame);
+        }
+    }
+    let (bw, bh) = (px(42), px(26));
+    let v = win32::virtual_screen_rect();
+    let bx = (x + px(10)).clamp(v.left, (v.right - bw).max(v.left));
+    let by = (y + px(10)).clamp(v.top, (v.bottom - bh).max(v.top));
+    let badge = CreateWindowExW(
+        // TOPMOST | LAYERED | NOACTIVATE | TOOLWINDOW (透過なし)
+        0x00000008 | 0x00080000 | 0x08000000 | 0x00000080,
+        wide("TouchCursorMCPPin").as_ptr(),
+        wide(&format!("#{}", id)).as_ptr(),
+        0x80000000,
+        bx, by, bw, bh,
+        0, 0,
+        GetModuleHandleW(std::ptr::null()),
+        std::ptr::null_mut(),
+    );
+    if badge == 0 {
+        if frame != 0 { DestroyWindow(frame); }
+        return;
+    }
+    PIN_WINDOWS.lock().unwrap().insert(id, (badge, frame));
+    if exclude {
+        SetWindowDisplayAffinity(badge, 0x00000011);
+    }
+    SetLayeredWindowAttributes(badge, 0, 240, 0x00000002); // LWA_ALPHA
+    ShowWindow(badge, 4);
+    UpdateWindow(badge);
+}
+
+pub(super) unsafe extern "system" fn pin_frame_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
+    match msg {
+        WM_PAINT => {
+            let mut ps = PaintStruct::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc = win32::Rect::default();
+            GetClientRect(hwnd, &mut rc);
+            let black = CreateSolidBrush(0);
+            FillRect(hdc, &rc, black);
+            DeleteObject(black);
+            let accent = CreateSolidBrush(*shared().callout_color.lock().unwrap());
+            for i in 0..3 {
+                let r = win32::Rect { left: rc.left + i, top: rc.top + i, right: rc.right - i, bottom: rc.bottom - i };
+                FrameRect(hdc, &r, accent);
+            }
+            DeleteObject(accent);
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_DESTROY => {
+            for e in PIN_WINDOWS.lock().unwrap().values_mut() {
+                if e.1 == hwnd { e.1 = 0; }
+            }
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, w, l),
+    }
+}
+
+pub(super) unsafe extern "system" fn pin_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
+    match msg {
+        WM_PAINT => {
+            let mut ps = PaintStruct::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc = win32::Rect::default();
+            GetClientRect(hwnd, &mut rc);
+            let bg = CreateSolidBrush(*shared().callout_bg.lock().unwrap());
+            FillRect(hdc, &rc, bg);
+            DeleteObject(bg);
+            let accent = CreateSolidBrush(*shared().callout_color.lock().unwrap());
+            FrameRect(hdc, &rc, accent);
+            let rc2 = win32::Rect { left: rc.left + 1, top: rc.top + 1, right: rc.right - 1, bottom: rc.bottom - 1 };
+            FrameRect(hdc, &rc2, accent);
+            DeleteObject(accent);
+            let font = *FONT.lock().unwrap();
+            let old_font = if font != 0 { SelectObject(hdc, font) } else { 0 };
+            SetBkMode(hdc, 1);
+            SetTextColor(hdc, *shared().callout_text.lock().unwrap());
+            // 窓タイトルに "#id" を入れてある
+            let id = PIN_WINDOWS.lock().unwrap().iter()
+                .find(|(_, e)| e.0 == hwnd).map(|(id, _)| *id).unwrap_or(0);
+            let label = wide(&format!("#{}", id));
+            let mut tr = rc;
+            // DT_CENTER | DT_VCENTER | DT_SINGLELINE
+            DrawTextW(hdc, label.as_ptr(), -1, &mut tr, 0x0001 | 0x0004 | 0x0020);
+            if old_font != 0 {
+                SelectObject(hdc, old_font);
+            }
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let id = PIN_WINDOWS.lock().unwrap().iter()
+                .find(|(_, e)| e.0 == hwnd).map(|(id, _)| *id);
+            if let Some(id) = id {
+                remove_pin(id);
+            }
+            0
+        }
+        WM_DESTROY => {
+            for e in PIN_WINDOWS.lock().unwrap().values_mut() {
+                if e.0 == hwnd { e.0 = 0; }
+            }
             0
         }
         _ => DefWindowProcW(hwnd, msg, w, l),
