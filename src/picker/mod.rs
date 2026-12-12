@@ -358,6 +358,7 @@ extern "system" {
     fn SetClassLongPtrW(hwnd: Hwnd, index: i32, new_long: isize) -> isize;
     fn GetDlgItem(hwnd: Hwnd, id: i32) -> Hwnd;
     fn GetDlgCtrlID(hwnd: Hwnd) -> i32;
+    fn LoadCursorW(inst: isize, name: *const u16) -> isize;
     fn EnableWindow(hwnd: Hwnd, enable: i32) -> i32;
     fn PostQuitMessage(code: i32);
     fn DestroyWindow(hwnd: Hwnd) -> i32;
@@ -659,7 +660,7 @@ pub fn run(shared: Arc<Shared>) {
             wnd_extra: 0,
             instance: GetModuleHandleW(std::ptr::null()),
             icon: trayicon::window_icon(32),
-            cursor: 0,
+            cursor: LoadCursorW(0, 32512 as *const u16),
             background: 0, // クラスブラシは持たない (地は WM_ERASEBKGND でテーマ色を塗る)
             menu_name: std::ptr::null(),
             class_name: class_name.as_ptr(),
@@ -673,7 +674,7 @@ pub fn run(shared: Arc<Shared>) {
             wnd_extra: 0,
             instance: GetModuleHandleW(std::ptr::null()),
             icon: trayicon::window_icon(32),
-            cursor: 0,
+            cursor: LoadCursorW(0, 32512 as *const u16),
             background: 16,
             menu_name: std::ptr::null(),
             class_name: dlg_class_name.as_ptr(),
@@ -687,7 +688,7 @@ pub fn run(shared: Arc<Shared>) {
             wnd_extra: 0,
             instance: GetModuleHandleW(std::ptr::null()),
             icon: 0,
-            cursor: 0,
+            cursor: LoadCursorW(0, 32515 as *const u16),
             background: 0,
             menu_name: std::ptr::null(),
             class_name: region_class_name.as_ptr(),
