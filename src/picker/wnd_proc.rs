@@ -571,7 +571,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         persist_bool_flag("uia_include_minimized", false);
                         log_line("UI Automation (include minimized): disabled");
                     }
-                    EnableWindow(minimized_h, if on && s.uia_invoke_enabled.load(std::sync::atomic::Ordering::SeqCst) { 1 } else { 0 });
+                    EnableWindow(minimized_h, if on { 1 } else { 0 });
                 }
                 ID_UIA_INVOKE => {
                     // UIA の操作 (ui_invoke) の切り替え。その場で
@@ -587,13 +587,6 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         "UI Automation (operate): {}",
                         if on { "enabled" } else { "disabled" }
                     ));
-                    let minimized_h = GetDlgItem(hwnd, ID_UIA_MINIMIZED);
-                    if !on && *s.uia_include_minimized.lock().unwrap() {
-                        SendMessageW(minimized_h, BM_SETCHECK as u32, 0, 0);
-                        *s.uia_include_minimized.lock().unwrap() = false;
-                        persist_bool_flag("uia_include_minimized", false);
-                    }
-                    EnableWindow(minimized_h, if on { 1 } else { 0 });
                 }
                 ID_UIA_MINIMIZED => {
                     // 最小化中の窓を前面に移動可能にするかの切り替え。
