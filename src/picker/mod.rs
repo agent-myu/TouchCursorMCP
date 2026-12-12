@@ -363,6 +363,7 @@ extern "system" {
     fn SetWindowPos(hwnd: Hwnd, after: Hwnd, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
     fn SetLayeredWindowAttributes(hwnd: Hwnd, key: u32, alpha: u8, flags: u32) -> i32;
     fn SetWindowDisplayAffinity(hwnd: Hwnd, affinity: u32) -> i32;
+    fn GetSystemMetrics(index: i32) -> i32;
     fn SetForegroundWindow(hwnd: Hwnd) -> i32;
     fn SetFocus(hwnd: Hwnd) -> Hwnd;
     fn SetCapture(hwnd: Hwnd) -> Hwnd;
@@ -691,6 +692,20 @@ pub fn run(shared: Arc<Shared>) {
             class_name: callout_class_name.as_ptr(),
         };
         RegisterClassW(&callout_cls);
+        let callout_frame_name = wide("TouchCursorMCPCalloutFrame");
+        let callout_frame_cls = WndClassW {
+            style: 0,
+            wnd_proc: callout_frame_proc as *const () as usize,
+            cls_extra: 0,
+            wnd_extra: 0,
+            instance: GetModuleHandleW(std::ptr::null()),
+            icon: 0,
+            cursor: 0,
+            background: 0,
+            menu_name: std::ptr::null(),
+            class_name: callout_frame_name.as_ptr(),
+        };
+        RegisterClassW(&callout_frame_cls);
         // 窓サイズは「欲しいクライアント領域」から逆算する。
         // タイトルバーや枠の分を直書きで足すと、環境によっては
         // 高さが足りず最下段のコントロールが切れるため。

@@ -530,12 +530,13 @@ pub(super) unsafe fn begin_region_select() {
 // ---------- callout (F9): 指差し吹き出し ----------
 
 static CALLOUT_HWND: Mutex<Hwnd> = Mutex::new(0);
+static CALLOUT_FRAME_HWND: Mutex<Hwnd> = Mutex::new(0);
 static CALLOUT_TEXT: Mutex<String> = Mutex::new(String::new());
 static CALLOUT_RECT: Mutex<(i32, i32, i32, i32)> = Mutex::new((0, 0, 0, 0));
 
 /// 吹き出し窓の大きさ (テキストは折り返し)
-const CALLOUT_W: i32 = 320;
-const CALLOUT_H: i32 = 96;
+fn callout_w() -> i32 { px(320) }
+fn callout_h() -> i32 { px(96) }
 
 pub(super) unsafe fn show_callout(req: CalloutRequest) {
     // 既存があれば閉じてから (常に最大1個)
@@ -544,16 +545,27 @@ pub(super) unsafe fn show_callout(req: CalloutRequest) {
         DestroyWindow(old);
         *CALLOUT_HWND.lock().unwrap() = 0;
     }
+    let old_f = *CALLOUT_FRAME_HWND.lock().unwrap();
+    if old_f != 0 {
+        DestroyWindow(old_f);
+        *CALLOUT_FRAME_HWND.lock().unwrap() = 0;
+    }
     *CALLOUT_TEXT.lock().unwrap() = req.text.clone();
     *CALLOUT_RECT.lock().unwrap() = (req.x, req.y, req.w, req.h);
     // 吹き出しは対象の右下、画面端では左/上へ寄せる簡易配置
+    let (cw, ch) = (callout_w(), callout_h());
     let mut bx = req.x + 16;
     let mut by = req.y + 16;
-    if bx + CALLOUT_W > 1920 {
-        bx = (req.x - CALLOUT_W - 16).max(0);
+    // 仮想画面の範囲で折り返す (マルチモニタ・負座標対応)
+    let vx = GetSystemMetrics(76); // SM_XVIRTUALSCREEN
+    let vy = GetSystemMetrics(77);
+    let vw = GetSystemMetrics(78);
+    let vh = GetSystemMetrics(79);
+    if bx + cw > vx + vw {
+        bx = (req.x - cw - 16).max(vx);
     }
-    if by + CALLOUT_H > 1080 {
-        by = (req.y - CALLOUT_H - 16).max(0);
+    if by + ch > vy + vh {
+        by = (req.y - ch - 16).max(vy);
     }
     let hwnd = CreateWindowExW(
         // TOPMOST | LAYERED | TRANSPARENT | NOACTIVATE | TOOLWINDOW
@@ -563,8 +575,8 @@ pub(super) unsafe fn show_callout(req: CalloutRequest) {
         0x80000000, // WS_POPUP
         bx,
         by,
-        CALLOUT_W,
-        CALLOUT_H,
+        cw,
+        ch,
         0,
         0,
         GetModuleHandleW(std::ptr::null()),
@@ -576,9 +588,68 @@ pub(super) unsafe fn show_callout(req: CalloutRequest) {
     *CALLOUT_HWND.lock().unwrap() = hwnd;
     // キャプチャ除外: 人間には見えて screenshot には映らない
     SetWindowDisplayAffinity(hwnd, 0x00000011); // WDA_EXCLUDEFROMCAPTURE
+    SetLayeredWindowAttributes(hwnd, 0, 240, 0x00000002); // LWA_ALPHA
     SetTimer(hwnd, 1, req.duration_ms, 0);
-    ShowWindow(hwnd, 5);
+    ShowWindow(hwnd, 4); // SW_SHOWNOACTIVATE
     UpdateWindow(hwnd);
+    // w/h があれば強調枠も出す (同じ寿命・キャプチャ除外)
+    if req.w > 0 && req.h > 0 {
+        let f = CreateWindowExW(
+            0x00000008 | 0x00080000 | 0x00000020 | 0x08000000 | 0x00000080,
+            wide("TouchCursorMCPCalloutFrame").as_ptr(),
+            wide("").as_ptr(),
+            0x80000000,
+            req.x,
+            req.y,
+            req.w,
+            req.h,
+            0,
+            0,
+            GetModuleHandleW(std::ptr::null()),
+            std::ptr::null_mut(),
+        );
+        if f != 0 {
+            *CALLOUT_FRAME_HWND.lock().unwrap() = f;
+            SetWindowDisplayAffinity(f, 0x00000011);
+            SetLayeredWindowAttributes(f, 0, 255, 0x00000001); // LWA_COLORKEY: 黒=透明
+            SetTimer(f, 1, req.duration_ms, 0);
+            ShowWindow(f, 4);
+            UpdateWindow(f);
+        }
+    }
+}
+
+pub(super) unsafe extern "system" fn callout_frame_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
+    match msg {
+        WM_PAINT => {
+            let mut ps = PaintStruct::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let mut rc = win32::Rect::default();
+            GetClientRect(hwnd, &mut rc);
+            let black = CreateSolidBrush(0);
+            FillRect(hdc, &rc, black);
+            DeleteObject(black);
+            let accent = CreateSolidBrush(0x00D77800);
+            for i in 0..3 {
+                let r = win32::Rect { left: rc.left + i, top: rc.top + i, right: rc.right - i, bottom: rc.bottom - i };
+                FrameRect(hdc, &r, accent);
+            }
+            DeleteObject(accent);
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_TIMER => {
+            DestroyWindow(hwnd);
+            0
+        }
+        WM_DESTROY => {
+            if *CALLOUT_FRAME_HWND.lock().unwrap() == hwnd {
+                *CALLOUT_FRAME_HWND.lock().unwrap() = 0;
+            }
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, w, l),
+    }
 }
 
 pub(super) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
@@ -602,12 +673,12 @@ pub(super) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u32, w: usize
             SetBkMode(hdc, 1);
             // 固定ラベル (なりすまし防止)
             SetTextColor(hdc, 0x00D77800);
-            let mut lr = win32::Rect { left: 10, top: 6, right: CALLOUT_W - 10, bottom: 24 };
+            let mut lr = win32::Rect { left: px(10), top: px(6), right: callout_w() - px(10), bottom: 24 };
             let label = wide("myu");
             DrawTextW(hdc, label.as_ptr(), -1, &mut lr, 0);
             SetTextColor(hdc, 0x00FFFFFF);
             let text = CALLOUT_TEXT.lock().unwrap().clone();
-            let mut tr = win32::Rect { left: 10, top: 26, right: CALLOUT_W - 10, bottom: CALLOUT_H - 8 };
+            let mut tr = win32::Rect { left: px(10), top: px(26), right: callout_w() - px(10), bottom: callout_h() - px(8) };
             let wtext = wide(&text);
             DrawTextW(hdc, wtext.as_ptr(), -1, &mut tr, 0x0010); // DT_WORDBREAK
             if old_font != 0 {

@@ -1286,6 +1286,9 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
             let Some(text) = args.get("text").and_then(|v| v.as_str()) else {
                 return err_logged(name, "text is required".into());
             };
+            if text.trim().is_empty() {
+                return err_logged(name, "text must not be empty".into());
+            }
             if text.chars().count() > 120 {
                 return err_logged(name, "text must be at most 120 characters".into());
             }
