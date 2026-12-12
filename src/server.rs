@@ -415,7 +415,7 @@ pub fn handle_conn(
             if m.len() >= 32 { respond(&mut stream, "400 Bad Request", b"{\"error\":\"too_many_clients\"}", "application/json"); return; }
             m.insert(id.clone(), Client { name: name.clone(), redirects: redirects.clone() });
             let body = serde_json::json!({"client_id": id, "client_name": name, "redirect_uris": redirects});
-            respond(&mut stream, "201 Created", body.to_string().as_bytes(), "application/json"); return;
+            log_line(&format!("oauth register: {}", name)); respond(&mut stream, "201 Created", body.to_string().as_bytes(), "application/json"); return;
         }
         if method == "GET" && path_only == "/oauth/authorize" {
             let cid = query_param(&query, "client_id").unwrap_or_default();
@@ -442,7 +442,7 @@ pub fn handle_conn(
             let Some(code) = touchcursor_mcp::netprofile::generate_gate_token() else { respond(&mut stream, "500 Internal Server Error", b"error", "text/plain"); return; };
             CODES.lock().unwrap().get_or_insert_with(Default::default).insert(code.clone(), Code { client_id: cid, challenge, redirect: redirect.clone(), expires: now() + 60 });
             let sep = if redirect.contains('?') { "&" } else { "?" }; let loc = format!("{}{}code={}&state={}", redirect, sep, code, urlencode(&state));
-            let head = format!("HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", loc);
+            log_line(&format!("oauth authorize: {}", client_name)); let head = format!("HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", loc);
             let _ = stream.write_all(head.as_bytes()); return;
         }
         if method == "POST" && path_only == "/oauth/token" {
@@ -467,7 +467,7 @@ pub fn handle_conn(
             let toks = shared.tokens.lock().unwrap().clone();
             crate::config::persist_auth(&keys, &gate, &toks);
             let body = serde_json::json!({"access_token": token, "token_type": "Bearer"});
-            respond(&mut stream, "200 OK", body.to_string().as_bytes(), "application/json"); return;
+            log_line("oauth token issued"); respond(&mut stream, "200 OK", body.to_string().as_bytes(), "application/json"); return;
         }
         respond(&mut stream, "404 Not Found", b"not found", "text/plain"); return;
     }
