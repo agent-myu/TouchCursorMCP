@@ -250,7 +250,10 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 // ゲートトークンの平文表示は 60 秒で自動的に消す。
                 // コピーボタン左の残り秒数もここで追随させる。
                 // 名前付きは時間制限なし
-                if let Some(t) = *PUB_TOKEN_SHOWN_AT.lock().unwrap() {
+                // ロックを保持したまま clear を呼ぶと再ロックで
+                // デッドロックするので、先にコピーして落とす
+                let shown_at = *PUB_TOKEN_SHOWN_AT.lock().unwrap();
+                if let Some(t) = shown_at {
                     if t.elapsed() >= std::time::Duration::from_secs(60) {
                         clear_gate_token_edit(hwnd);
                     }
