@@ -419,6 +419,8 @@ pub(super) unsafe fn apply_frame_settings(hwnd: Hwnd) {
     }
     update_frame();
     update_preview();
+    // ピンバッジ/枠も共有枠色なので描き直させる
+    invalidate_pin_windows();
     // トレイの共有中アイコンも枠色に連動しているので、色の
     // キャッシュを捨てて表示を送り直し、即反映させる
     trayicon::invalidate_sharing();

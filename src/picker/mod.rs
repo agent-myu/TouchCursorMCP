@@ -411,6 +411,8 @@ extern "system" {
     fn CreateRectRgn(x1: i32, y1: i32, x2: i32, y2: i32) -> isize;
     fn CombineRgn(dst: isize, src1: isize, src2: isize, mode: i32) -> i32;
     fn CreateSolidBrush(color: u32) -> isize;
+    fn CreatePen(style: i32, width: i32, color: u32) -> isize;
+    fn Polygon(hdc: isize, points: *const POINT, count: i32) -> i32;
     fn DeleteObject(obj: isize) -> i32;
     fn GetDpiForSystem() -> u32;
     fn AdjustWindowRectEx(rect: *mut win32::Rect, style: u32, menu: i32, ex_style: u32) -> i32;

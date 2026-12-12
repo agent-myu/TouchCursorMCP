@@ -759,7 +759,8 @@ pub(super) unsafe extern "system" fn callout_frame_proc(hwnd: Hwnd, msg: u32, w:
             let black = CreateSolidBrush(0);
             FillRect(hdc, &rc, black);
             DeleteObject(black);
-            let accent = CreateSolidBrush(*shared().callout_color.lock().unwrap());
+            // ピンは共有枠色 (callout の色とは分ける)
+            let accent = CreateSolidBrush(*shared().frame_color.lock().unwrap());
             for i in 0..3 {
                 let r = win32::Rect { left: rc.left + i, top: rc.top + i, right: rc.right - i, bottom: rc.bottom - i };
                 FrameRect(hdc, &r, accent);
@@ -794,10 +795,32 @@ pub(super) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u32, w: usize
             let bg = CreateSolidBrush(*shared().callout_bg.lock().unwrap());
             FillRect(hdc, &rc, bg);
             DeleteObject(bg);
-            let accent = CreateSolidBrush(*shared().callout_color.lock().unwrap());
+            // 枠は共有枠色。ピン座標に接する角へ同じ色の三角を
+            // 描いて「ここを指してる」を示す (通常は左上)
+            let frame_color = *shared().frame_color.lock().unwrap();
+            let accent = CreateSolidBrush(frame_color);
             FrameRect(hdc, &rc, accent);
             let rc2 = win32::Rect { left: rc.left + 1, top: rc.top + 1, right: rc.right - 1, bottom: rc.bottom - 1 };
             FrameRect(hdc, &rc2, accent);
+            let (flip_x, flip_y) = PIN_WINDOWS.lock().unwrap().values()
+                .find(|e| e.0 == hwnd).map(|e| e.2).unwrap_or((false, false));
+            let t = px(13);
+            let cx = if flip_x { rc.right - 1 } else { rc.left };
+            let cy = if flip_y { rc.bottom - 1 } else { rc.top };
+            let sx = if flip_x { -1 } else { 1 };
+            let sy = if flip_y { -1 } else { 1 };
+            let pts = [
+                POINT { x: cx, y: cy },
+                POINT { x: cx + sx * t, y: cy },
+                POINT { x: cx, y: cy + sy * t },
+            ];
+            let pen = CreatePen(0, 1, frame_color); // PS_SOLID
+            let old_pen = SelectObject(hdc, pen);
+            let old_brush = SelectObject(hdc, accent);
+            Polygon(hdc, pts.as_ptr(), 3);
+            SelectObject(hdc, old_brush);
+            SelectObject(hdc, old_pen);
+            DeleteObject(pen);
             DeleteObject(accent);
             let font = *FONT.lock().unwrap();
             let old_font = if font != 0 { SelectObject(hdc, font) } else { 0 };
@@ -894,9 +917,34 @@ pub(super) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u32, w: usize
 
 /// 選択オーバーレイがピン配置モードかどうか
 static PIN_MODE: Mutex<bool> = Mutex::new(false);
-/// ピン id → (バッジ窓, 強調枠窓)。枠が無い点ピンは 0
-static PIN_WINDOWS: std::sync::LazyLock<Mutex<std::collections::HashMap<u32, (Hwnd, Hwnd)>>> =
+/// ピン id → (バッジ窓, 強調枠窓, バッジの向き)。枠が無い
+/// 点ピンは 0。向きは (flip_x, flip_y) で、バッジのどの角が
+/// ピン座標に接するか (通常は左上、画面右端/下端では反転)
+static PIN_WINDOWS: std::sync::LazyLock<Mutex<std::collections::HashMap<u32, (Hwnd, Hwnd, (bool, bool))>>> =
     std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+/// バッジの配置と向きを決める。バッジの角 (通常は左上) が
+/// ピン座標そのものに接し、画面右端/下端に収まらないときは
+/// 反対側へ反転する。戻りは (左上 x, 左上 y, flip_x, flip_y)
+fn pin_badge_placement(x: i32, y: i32, bw: i32, bh: i32) -> (i32, i32, bool, bool) {
+    let v = win32::virtual_screen_rect();
+    let flip_x = x + bw > v.right && x - bw >= v.left;
+    let flip_y = y + bh > v.bottom && y - bh >= v.top;
+    let bx = if flip_x { x - bw } else { x }.clamp(v.left, (v.right - bw).max(v.left));
+    let by = if flip_y { y - bh } else { y }.clamp(v.top, (v.bottom - bh).max(v.top));
+    (bx, by, flip_x, flip_y)
+}
+
+/// 枠色が変わったときに表示中のピンバッジ/枠を描き直させる
+pub(super) unsafe fn invalidate_pin_windows() {
+    let hwnds: Vec<Hwnd> = PIN_WINDOWS.lock().unwrap().values()
+        .flat_map(|e| [e.0, e.1]).collect();
+    for h in hwnds {
+        if h != 0 {
+            InvalidateRect(h, std::ptr::null(), 1);
+        }
+    }
+}
 
 /// バッジのドラッグ移動中状態。5px 以上動いたら移動、
 /// 未満で離したらクリック (削除) として扱う
@@ -962,9 +1010,9 @@ pub(super) unsafe fn begin_pin_select(hwnd: Hwnd) {
 /// ピン窓を全部閉じ、データも空にする (id 連番は継続)
 /// (共有停止・範囲変更・全消し・get_pins clear で共用)
 pub(super) unsafe fn clear_all_pins(_hwnd: Hwnd) {
-    let all: Vec<(Hwnd, Hwnd)> = PIN_WINDOWS.lock().unwrap().drain().map(|(_, v)| v).collect();
+    let all: Vec<(Hwnd, Hwnd, (bool, bool))> = PIN_WINDOWS.lock().unwrap().drain().map(|(_, v)| v).collect();
     shared().clear_pins_data();
-    for (badge, frame) in all {
+    for (badge, frame, _) in all {
         if badge != 0 { DestroyWindow(badge); }
         if frame != 0 { DestroyWindow(frame); }
     }
@@ -974,7 +1022,7 @@ pub(super) unsafe fn clear_all_pins(_hwnd: Hwnd) {
 unsafe fn remove_pin(id: u32) {
     let pair = PIN_WINDOWS.lock().unwrap().remove(&id);
     shared().pins.lock().unwrap().retain(|pin| pin.id != id);
-    if let Some((badge, frame)) = pair {
+    if let Some((badge, frame, _)) = pair {
         if badge != 0 { DestroyWindow(badge); }
         if frame != 0 { DestroyWindow(frame); }
     }
@@ -1086,9 +1134,9 @@ unsafe fn show_pin_windows(id: u32, x: i32, y: i32, w: i32, h: i32) {
     // 連番が二桁以上になっても収まるよう桁数で広げる
     let digits = id.to_string().len() as i32;
     let (bw, bh) = (px(42) + px(9) * (digits - 1).max(0), px(26));
-    let v = win32::virtual_screen_rect();
-    let bx = (x + px(10)).clamp(v.left, (v.right - bw).max(v.left));
-    let by = (y + px(10)).clamp(v.top, (v.bottom - bh).max(v.top));
+    // バッジの角 (通常は左上) がピン座標そのものに接する。
+    // 角の三角が「ここを指してる」になる
+    let (bx, by, flip_x, flip_y) = pin_badge_placement(x, y, bw, bh);
     let badge = CreateWindowExW(
         // TOPMOST | LAYERED | NOACTIVATE | TOOLWINDOW (透過なし)
         0x00000008 | 0x00080000 | 0x08000000 | 0x00000080,
@@ -1104,7 +1152,7 @@ unsafe fn show_pin_windows(id: u32, x: i32, y: i32, w: i32, h: i32) {
         if frame != 0 { DestroyWindow(frame); }
         return;
     }
-    PIN_WINDOWS.lock().unwrap().insert(id, (badge, frame));
+    PIN_WINDOWS.lock().unwrap().insert(id, (badge, frame, (flip_x, flip_y)));
     if exclude {
         SetWindowDisplayAffinity(badge, 0x00000011);
     }
@@ -1123,7 +1171,8 @@ pub(super) unsafe extern "system" fn pin_frame_proc(hwnd: Hwnd, msg: u32, w: usi
             let black = CreateSolidBrush(0);
             FillRect(hdc, &rc, black);
             DeleteObject(black);
-            let accent = CreateSolidBrush(*shared().callout_color.lock().unwrap());
+            // ピンは共有枠色 (callout の色とは分ける)
+            let accent = CreateSolidBrush(*shared().frame_color.lock().unwrap());
             for i in 0..3 {
                 let r = win32::Rect { left: rc.left + i, top: rc.top + i, right: rc.right - i, bottom: rc.bottom - i };
                 FrameRect(hdc, &r, accent);
@@ -1152,10 +1201,32 @@ pub(super) unsafe extern "system" fn pin_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             let bg = CreateSolidBrush(*shared().callout_bg.lock().unwrap());
             FillRect(hdc, &rc, bg);
             DeleteObject(bg);
-            let accent = CreateSolidBrush(*shared().callout_color.lock().unwrap());
+            // 枠は共有枠色。ピン座標に接する角へ同じ色の三角を
+            // 描いて「ここを指してる」を示す (通常は左上)
+            let frame_color = *shared().frame_color.lock().unwrap();
+            let accent = CreateSolidBrush(frame_color);
             FrameRect(hdc, &rc, accent);
             let rc2 = win32::Rect { left: rc.left + 1, top: rc.top + 1, right: rc.right - 1, bottom: rc.bottom - 1 };
             FrameRect(hdc, &rc2, accent);
+            let (flip_x, flip_y) = PIN_WINDOWS.lock().unwrap().values()
+                .find(|e| e.0 == hwnd).map(|e| e.2).unwrap_or((false, false));
+            let t = px(13);
+            let cx = if flip_x { rc.right - 1 } else { rc.left };
+            let cy = if flip_y { rc.bottom - 1 } else { rc.top };
+            let sx = if flip_x { -1 } else { 1 };
+            let sy = if flip_y { -1 } else { 1 };
+            let pts = [
+                POINT { x: cx, y: cy },
+                POINT { x: cx + sx * t, y: cy },
+                POINT { x: cx, y: cy + sy * t },
+            ];
+            let pen = CreatePen(0, 1, frame_color); // PS_SOLID
+            let old_pen = SelectObject(hdc, pen);
+            let old_brush = SelectObject(hdc, accent);
+            Polygon(hdc, pts.as_ptr(), 3);
+            SelectObject(hdc, old_brush);
+            SelectObject(hdc, old_pen);
+            DeleteObject(pen);
             DeleteObject(accent);
             let font = *FONT.lock().unwrap();
             let old_font = if font != 0 { SelectObject(hdc, font) } else { 0 };
@@ -1166,6 +1237,10 @@ pub(super) unsafe extern "system" fn pin_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 .find(|(_, e)| e.0 == hwnd).map(|(id, _)| *id).unwrap_or(0);
             let label = wide(&format!("#{}", id));
             let mut tr = rc;
+            tr.left += if flip_x { 0 } else { px(8) };
+            tr.right -= if flip_x { px(8) } else { 0 };
+            tr.top += if flip_y { 0 } else { px(4) };
+            tr.bottom -= if flip_y { px(4) } else { 0 };
             // DT_CENTER | DT_VCENTER | DT_SINGLELINE
             DrawTextW(hdc, label.as_ptr(), -1, &mut tr, 0x0001 | 0x0004 | 0x0020);
             if old_font != 0 {
@@ -1292,8 +1367,14 @@ unsafe fn finish_pin_drag(d: PinDrag, dx: i32, dy: i32) {
     // 点は範囲内の 1 点へ、矩形は全体が範囲内に収まる位置へ
     let nx = (d.pin_origin.0 + dx).clamp(scope.left, (scope.right - d.w.max(1)).max(scope.left));
     let ny = (d.pin_origin.1 + dy).clamp(scope.top, (scope.bottom - d.h.max(1)).max(scope.top));
-    let (adx, ady) = (nx - d.pin_origin.0, ny - d.pin_origin.1);
-    SetWindowPos(d.hwnd, 0, d.badge_origin.0 + adx, d.badge_origin.1 + ady, 0, 0, 0x0001 | 0x0004 | 0x0010);
+    let mut wr = win32::Rect::default();
+    GetWindowRect(d.hwnd, &mut wr);
+    let (bx, by, flip_x, flip_y) = pin_badge_placement(nx, ny, wr.width(), wr.height());
+    SetWindowPos(d.hwnd, 0, bx, by, 0, 0, 0x0001 | 0x0004 | 0x0010);
+    if let Some(e) = PIN_WINDOWS.lock().unwrap().get_mut(&d.id) {
+        e.2 = (flip_x, flip_y);
+    }
+    InvalidateRect(d.hwnd, std::ptr::null(), 1);
     if d.frame != 0 {
         SetWindowPos(d.frame, 0, nx, ny, 0, 0, 0x0001 | 0x0004 | 0x0010);
     }
