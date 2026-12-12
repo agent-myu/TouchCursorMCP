@@ -532,7 +532,6 @@ pub(super) unsafe fn begin_region_select() {
 static CALLOUT_HWND: Mutex<Hwnd> = Mutex::new(0);
 static CALLOUT_FRAME_HWND: Mutex<Hwnd> = Mutex::new(0);
 static CALLOUT_TEXT: Mutex<String> = Mutex::new(String::new());
-static CALLOUT_RECT: Mutex<(i32, i32, i32, i32)> = Mutex::new((0, 0, 0, 0));
 
 /// 吹き出し窓の大きさ (テキストは折り返し)
 fn callout_w() -> i32 { px(320) }
@@ -551,11 +550,11 @@ pub(super) unsafe fn show_callout(req: CalloutRequest) {
         *CALLOUT_FRAME_HWND.lock().unwrap() = 0;
     }
     *CALLOUT_TEXT.lock().unwrap() = req.text.clone();
-    *CALLOUT_RECT.lock().unwrap() = (req.x, req.y, req.w, req.h);
     // 吹き出しは対象の右下、画面端では左/上へ寄せる簡易配置
     let (cw, ch) = (callout_w(), callout_h());
     let mut bx = req.x + 16;
-    let mut by = req.y + 16;
+    // 強調枠があるときは吹き出しを枠の下へ逃がす
+    let mut by = if req.w > 0 && req.h > 0 { req.y + req.h + px(8) } else { req.y + 16 };
     // 仮想画面の範囲で折り返す (マルチモニタ・負座標対応)
     let vx = GetSystemMetrics(76); // SM_XVIRTUALSCREEN
     let vy = GetSystemMetrics(77);
@@ -673,7 +672,7 @@ pub(super) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u32, w: usize
             SetBkMode(hdc, 1);
             // 固定ラベル (なりすまし防止)
             SetTextColor(hdc, 0x00D77800);
-            let mut lr = win32::Rect { left: px(10), top: px(6), right: callout_w() - px(10), bottom: 24 };
+            let mut lr = win32::Rect { left: px(10), top: px(6), right: callout_w() - px(10), bottom: px(24) };
             let label = wide("myu");
             DrawTextW(hdc, label.as_ptr(), -1, &mut lr, 0);
             SetTextColor(hdc, 0x00FFFFFF);
