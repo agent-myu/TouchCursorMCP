@@ -699,6 +699,26 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         if on { "enabled" } else { "disabled" },
                         port
                     ));
+                    refresh_pub_state(hwnd);
+                }
+                ID_PUB_RESTART => {
+                    // 公開ポート設定の反映などに使う自己再起動。
+                    // 共有は切断されるので確認を挟む
+                    if win32::confirm_box(
+                        hwnd,
+                        "TouchCursorMCP を再起動しますか？\n共有は切断されます。",
+                        "TouchCursorMCP",
+                    ) {
+                        win32::release_single_instance();
+                        if let Ok(exe) = std::env::current_exe() {
+                            let _ = std::process::Command::new(exe)
+                                .stdin(std::process::Stdio::null())
+                                .stdout(std::process::Stdio::null())
+                                .stderr(std::process::Stdio::null())
+                                .spawn();
+                        }
+                        DestroyWindow(hwnd);
+                    }
                 }
                 ID_PUB_PORT_EDIT if code == EN_KILLFOCUS => {
                     // ポート欄は確定時 (フォーカスを失ったとき)
@@ -709,6 +729,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     if let Some(port) = public_port_edit_value(hwnd) {
                         let (on, _) = public_settings_from_ui(hwnd);
                         persist_public_settings(on, port);
+                        refresh_pub_state(hwnd);
                     }
                 }
                 ID_PUB_TOKEN_NEW => {

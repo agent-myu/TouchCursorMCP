@@ -39,6 +39,30 @@ pub(super) unsafe fn refresh_pair_button(hwnd: Hwnd) {
 /// フィンガープリント (持ち主が「どの鍵か」を見分ける識別子)。
 /// 行の並びは shared.keys の順そのまま (削除はこの行番号で引く)
 /// ゲートトークンの発行状態の表示を Shared の現在値に合わせる
+/// 公開ポートの現在状態表示。チェック／ポート欄の設定値と
+/// 起動時に決まった実際の待ち受けが食い違うときは、再起動で
+/// 反映される旨を明示する (チェックを外したのに開いたまま、
+/// という誤解の防止)
+pub(super) unsafe fn refresh_pub_state(hwnd: Hwnd) {
+    let (on, port) = public_settings_from_ui(hwnd);
+    let s = shared();
+    let text = if on == s.public_enabled && port == s.public_port {
+        if s.public_enabled {
+            format!("現在: 有効（127.0.0.1:{} で待ち受け中）", s.public_port)
+        } else {
+            "現在: 無効".to_string()
+        }
+    } else if s.public_enabled {
+        format!(
+            "現在: 有効（127.0.0.1:{}）→ 設定変更は再起動で反映",
+            s.public_port
+        )
+    } else {
+        "現在: 無効 → 設定変更は再起動で反映".to_string()
+    };
+    SetWindowTextW(GetDlgItem(hwnd, ID_PUB_STATE), wide(&text).as_ptr());
+}
+
 pub(super) unsafe fn refresh_gate_ui(hwnd: Hwnd) {
     let issued = !shared().gate_token_hash.lock().unwrap().is_empty();
     SetWindowTextW(

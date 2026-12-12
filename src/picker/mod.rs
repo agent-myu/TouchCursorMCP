@@ -186,6 +186,9 @@ const ID_KEY_MANUAL_LABEL: i32 = 270;
 const ID_KEY_MANUAL_EDIT: i32 = 271;
 const ID_KEY_MANUAL_NAME: i32 = 272;
 const ID_KEY_MANUAL_ADD: i32 = 273;
+/// 公開タブ: 現在状態表示と再起動ボタン
+const ID_PUB_STATE: i32 = 274;
+const ID_PUB_RESTART: i32 = 275;
 /// トレイメニューの項目 ID (WM_COMMAND ではなく TrackPopupMenu の
 /// 戻り値で受けるので、コントロール ID とは別枠でよい)
 const ID_TRAY_OPEN: i32 = 401;
@@ -800,7 +803,7 @@ pub fn run(shared: Arc<Shared>) {
             dwICC: ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES | ICC_UPDOWN_CLASS,
         });
         let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 34, ID_TAB);
-        for (i, label) in ["共有", "認証", "UIA", "ログ", "設定"].iter().enumerate() {
+        for (i, label) in ["共有", "認証", "公開", "UIA", "ログ", "設定"].iter().enumerate() {
             let mut text = wide(label);
             let item = TcItemW {
                 mask: 0x00000001, // TCIF_TEXT
@@ -903,18 +906,20 @@ pub fn run(shared: Arc<Shared>) {
         // 設定は Tailscale 側の仕事として切り分ける。変更は ini
         // に保存され、待ち受けへの反映は再起動後 (bind / port と
         // 同じ扱い)。ゲートトークンの発行/無効化だけは即反映
-        child(hwnd, "STATIC", "公開ポート（Tailscale Funnel 用）", 0, 16, 288, 300, 20, ID_PUB_HEADING);
-        child(hwnd, "BUTTON", "公開ポートを有効にする", 0x00000003, 32, 310, 300, 22, ID_PUB_ENABLE); // BS_AUTOCHECKBOX
-        child(hwnd, "STATIC", "ポート:", 0, 32, 336, 50, 20, ID_PUB_PORT_LABEL);
-        child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 88, 334, 64, 22, ID_PUB_PORT_EDIT); // ES_NUMBER | WS_BORDER
-        child(hwnd, "STATIC", "ゲートトークン: 未発行", 0, 16, 362, 368, 20, ID_PUB_TOKEN_LABEL);
-        child(hwnd, "BUTTON", "トークンを発行", 0, 16, 384, 150, 26, ID_PUB_TOKEN_NEW);
-        child(hwnd, "BUTTON", "トークンを無効化", 0, 174, 384, 150, 26, ID_PUB_TOKEN_REVOKE);
+        child(hwnd, "STATIC", "公開ポート（Tailscale Funnel 用）", 0, 16, 44, 300, 20, ID_PUB_HEADING);
+        child(hwnd, "BUTTON", "公開ポートを有効にする", 0x00000003, 32, 70, 300, 22, ID_PUB_ENABLE); // BS_AUTOCHECKBOX
+        child(hwnd, "STATIC", "ポート:", 0, 32, 100, 50, 20, ID_PUB_PORT_LABEL);
+        child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 88, 98, 64, 22, ID_PUB_PORT_EDIT); // ES_NUMBER | WS_BORDER
+        child(hwnd, "STATIC", "", 0, 16, 128, 368, 20, ID_PUB_STATE);
+        child(hwnd, "BUTTON", "再起動して反映", 0, 254, 152, 130, 28, ID_PUB_RESTART);
+        child(hwnd, "STATIC", "ゲートトークン: 未発行", 0, 16, 196, 368, 20, ID_PUB_TOKEN_LABEL);
+        child(hwnd, "BUTTON", "トークンを発行", 0, 16, 220, 150, 26, ID_PUB_TOKEN_NEW);
+        child(hwnd, "BUTTON", "トークンを無効化", 0, 174, 220, 150, 26, ID_PUB_TOKEN_REVOKE);
         // 発行したトークンはこの欄に一度だけ出す (ini には
         // ハッシュしか残らない)。ES_READONLY | WS_BORDER
-        child(hwnd, "EDIT", "", 0x00000800 | 0x00800000, 16, 414, 272, 22, ID_PUB_TOKEN_EDIT);
-        child(hwnd, "BUTTON", "コピー", 0, 296, 413, 88, 24, ID_PUB_TOKEN_COPY);
-        child(hwnd, "STATIC", "発行したトークンは上の欄に表示されます（60 秒で自動的に消えます。再表示はできません）。公開ポートの変更は再起動後に反映されます", 0, 16, 442, 368, 32, ID_PUB_NOTE);
+        child(hwnd, "EDIT", "", 0x00000800 | 0x00800000, 16, 252, 272, 22, ID_PUB_TOKEN_EDIT);
+        child(hwnd, "BUTTON", "コピー", 0, 296, 251, 88, 24, ID_PUB_TOKEN_COPY);
+        child(hwnd, "STATIC", "発行したトークンは上の欄に表示されます（60 秒で自動的に消えます。再表示はできません）。公開ポートの変更は再起動後に反映されます", 0, 16, 282, 368, 32, ID_PUB_NOTE);
         // --- 「UIA」タブ ---
         // UIA の見出し。要素ツリーは画面に見えていない要素も
         // 対象になることを、見出しの注記で伝える。下の 2 つの

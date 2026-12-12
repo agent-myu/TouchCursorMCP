@@ -238,8 +238,8 @@ pub(super) unsafe fn try_auto_start(hwnd: Hwnd) {
     update_frame();
 }
 
-/// 現在のタブ (0 = 共有 / 1 = 認証 / 2 = UIA /
-/// 3 = ログ / 4 = 設定)
+/// 現在のタブ (0 = 共有 / 1 = 認証 / 2 = 公開 / 3 = UIA /
+/// 4 = ログ / 5 = 設定)
 pub(super) unsafe fn current_tab(hwnd: Hwnd) -> isize {
     let tab = GetDlgItem(hwnd, ID_TAB);
     if tab == 0 {
@@ -254,9 +254,10 @@ pub(super) unsafe fn current_tab(hwnd: Hwnd) -> isize {
 pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
     let tab = current_tab(hwnd);
     let keys_tab = tab == 1;
-    let uia_tab = tab == 2;
-    let log_tab = tab == 3;
-    let settings_tab = tab == 4;
+    let pub_tab = tab == 2;
+    let uia_tab = tab == 3;
+    let log_tab = tab == 4;
+    let settings_tab = tab == 5;
     for id in [
         ID_PAIR,
         ID_KEY_LABEL,
@@ -266,6 +267,10 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         ID_KEY_MANUAL_EDIT,
         ID_KEY_MANUAL_NAME,
         ID_KEY_MANUAL_ADD,
+    ] {
+        ShowWindow(GetDlgItem(hwnd, id), if keys_tab { 5 } else { 0 });
+    }
+    for id in [
         ID_PUB_HEADING,
         ID_PUB_ENABLE,
         ID_PUB_PORT_LABEL,
@@ -276,12 +281,17 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         ID_PUB_TOKEN_EDIT,
         ID_PUB_TOKEN_COPY,
         ID_PUB_NOTE,
+        ID_PUB_STATE,
+        ID_PUB_RESTART,
     ] {
-        ShowWindow(GetDlgItem(hwnd, id), if keys_tab { 5 } else { 0 });
+        ShowWindow(GetDlgItem(hwnd, id), if pub_tab { 5 } else { 0 });
     }
-    // 平文のゲートトークンは鍵タブを離れたら表示欄から消す
+    if pub_tab {
+        refresh_pub_state(hwnd);
+    }
+    // 平文のゲートトークンは公開タブを離れたら表示欄から消す
     // (共有画面や UIA に写り続けないように)
-    if !keys_tab {
+    if !pub_tab {
         clear_pub_token_edit(hwnd);
     }
     for id in [
