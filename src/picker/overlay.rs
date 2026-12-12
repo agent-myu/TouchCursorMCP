@@ -537,10 +537,10 @@ static CALLOUT_TEXT: Mutex<String> = Mutex::new(String::new());
 /// 吹き出しサイズは文字数から自動決定 (短文は小さく)
 fn callout_size(text: &str) -> (i32, i32) {
     let n = text.chars().count() as i32;
-    let w = (px(120) + n * px(7)).clamp(px(160), px(360));
+    let w = (px(160) + n * px(8)).clamp(px(200), px(400));
     let lines = ((n * px(13)) / (w - px(20))).max(1) + 1;
-    let h = px(34) + lines * px(18);
-    (w, h.clamp(px(64), px(160)))
+    let h = px(44) + lines * px(20);
+    (w, h.clamp(px(80), px(180)))
 }
 
 pub(super) unsafe fn close_callout() {
