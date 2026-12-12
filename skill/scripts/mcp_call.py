@@ -435,6 +435,9 @@ def main() -> None:
             note_shots_pileup()
         elif item.get("type") == "text":
             print(item["text"])
+    structured = result.get("result", {}).get("structuredContent")
+    if structured is not None:
+        print(json.dumps(structured, ensure_ascii=False))
     if result.get("result", {}).get("isError"):
         sys.exit(1)
 

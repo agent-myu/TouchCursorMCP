@@ -130,6 +130,7 @@ fn main() {
         pin_hotkey: Mutex::new(loaded.pin_hotkey),
         pins: Mutex::new(Vec::new()),
         pin_next_id: std::sync::atomic::AtomicU32::new(1),
+        scope_epoch: std::sync::atomic::AtomicU64::new(0),
         update_include_rc: Mutex::new(loaded.update_include_rc),
         callout_in_capture: Mutex::new(loaded.callout_in_capture),
         uia_view: Mutex::new(UiaViewState {

@@ -160,6 +160,12 @@ pub struct Shared {
     /// 全消し/共有停止でも戻さない: 操作側は消えたことを
     /// 知らないため、id の再利用は取り違え (ABA) になる)
     pub pin_next_id: std::sync::atomic::AtomicU32,
+    /// 共有範囲の世代番号 (scope epoch)。共有開始・停止の
+    /// たびに +1 する通し番号で、全ツール応答の
+    /// structuredContent に入る。操作側は値の変化で
+    /// 「同意の境界が切り替わった」ことを検知できる
+    /// (窓ドラッグ等の幾何変化では変わらない)
+    pub scope_epoch: std::sync::atomic::AtomicU64,
     /// アップデート確認で RC 版も対象にするか (設定タブの
     /// チェックで切り替え、ini に保存される。既定オフ)
     pub update_include_rc: Mutex<bool>,

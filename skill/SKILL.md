@@ -158,6 +158,13 @@ and `ui_invoke {"name": "...", "action": "invoke"}` (UI Automation —
 see the dedicated section below; the client passes these through
 like any other tool).
 
+Every tool response carries structuredContent
+{sharing, scope_kind, scope_epoch}: scope_epoch increments on
+every sharing start/stop, so a changed value means the sharing
+scope boundary was switched since your last call — re-orient
+(list_windows / screenshot) before acting on old coordinates.
+The client prints it as a JSON line after the content.
+
 Screenshots are saved under `~/workspace/touchcursor-mcp-shots/` and the
 script prints the path — read that file to actually see the screen.
 

@@ -1,4 +1,4 @@
-# TouchCursorMCP 仕様 (v0.21.0-rc.4)
+# TouchCursorMCP 仕様 (v0.21.0-rc.5)
 
 TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を画面を見ながら
 操作するための橋。設計の経緯は TouchCursor ゴール側の
@@ -518,6 +518,10 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   clear=true で取得後に全消し。共有停止・共有範囲の変更で
   全ピンが消える (id の連番はプロセス生存中継続し、
   再利用しない)。batch 不可
+- 全ツール応答の structuredContent に {sharing, scope_kind,
+  scope_epoch} が付く。scope_epoch は共有開始・停止のたびに
+  +1 される世代番号 (プロセス生存中は単調増加) で、操作側は
+  値の変化で共有範囲の切り替わりを検知できる
 - ui_invoke … {name, action} で、1 窓の中の要素 1 つを UIA
   パターンで直接操作する。**ピクセル経路を通らない**: 他の
   窓に隠れた要素や画面外 (is_offscreen) の要素にもそのまま

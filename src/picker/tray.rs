@@ -378,6 +378,7 @@ pub(super) unsafe fn stop_sharing(hwnd: Hwnd) {
     clear_all_pins(hwnd);
     let s = shared();
     s.sharing.store(false, std::sync::atomic::Ordering::SeqCst);
+    s.scope_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     // 押したまま残っているボタンは現在位置で解放する (M-3)。
     // 共有を止めたのにボタンだけ押され続ける状態を残さない
     let released = s.release_pressed_buttons();

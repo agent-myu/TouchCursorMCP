@@ -379,7 +379,26 @@ pub fn resolve_point(origin: Option<(i32, i32)>, x: i32, y: i32) -> (i32, i32) {
     }
 }
 
+/// 全ツール応答に structuredContent {sharing, scope_kind,
+/// scope_epoch} を付ける入口。scope_epoch は共有開始・停止で
+/// +1 される世代番号で、操作側が範囲の切り替わりを検知する
+/// ためのもの (batch の op は内側を直接通るので二重に付かない)
 pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_json::Value {
+    let mut result = call_tool_inner(shared, name, args);
+    if let Some(obj) = result.as_object_mut() {
+        obj.insert(
+            "structuredContent".to_string(),
+            serde_json::json!({
+                "sharing": shared.sharing.load(std::sync::atomic::Ordering::SeqCst),
+                "scope_kind": shared.scope.lock().unwrap().clone(),
+                "scope_epoch": shared.scope_epoch.load(std::sync::atomic::Ordering::SeqCst),
+            }),
+        );
+    }
+    result
+}
+
+fn call_tool_inner(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_json::Value {
     // i32 に収まらない整数は「指定なし」として扱う (as i32 の
     // 切り捨てで、巨大な座標が別の座標へ化けるのを防ぐ)
     let get_i = |key: &str| {
@@ -1463,7 +1482,7 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
                     }
                     None => {
                         let op_args = op.get("args").cloned().unwrap_or(serde_json::json!({}));
-                        let r = call_tool(shared, op_name, &op_args);
+                        let r = call_tool_inner(shared, op_name, &op_args);
                         let text = r
                             .get("content")
                             .and_then(|c| c.get(0))

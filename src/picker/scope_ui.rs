@@ -230,6 +230,7 @@ pub(super) unsafe fn try_auto_start(hwnd: Hwnd) {
     };
     clear_all_pins(hwnd);
     s.sharing.store(true, std::sync::atomic::Ordering::SeqCst);
+    s.scope_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let kill_ok = register_kill_hotkey(hwnd);
     let pin_ok = register_pin_hotkey(hwnd);
     set_sharing_ui(hwnd, true);
