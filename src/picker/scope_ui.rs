@@ -286,6 +286,11 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         ID_PUB_NOTE,
         ID_PUB_STATE,
         ID_PUB_RESTART,
+        ID_NAMED_LIST,
+        ID_NAMED_NAME,
+        ID_NAMED_ADD,
+        ID_NAMED_DELETE,
+        ID_NAMED_LABEL,
     ] {
         ShowWindow(GetDlgItem(hwnd, id), if pub_tab { 5 } else { 0 });
     }

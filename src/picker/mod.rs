@@ -164,6 +164,11 @@ const ID_CALLOUT_BG: i32 = 278;
 const ID_CALLOUT_TEXT: i32 = 279;
 const ID_AUTH_ADDR: i32 = 280;
 const ID_AUTH_BIND_EDIT: i32 = 281;
+const ID_NAMED_LIST: i32 = 285;
+const ID_NAMED_NAME: i32 = 286;
+const ID_NAMED_ADD: i32 = 287;
+const ID_NAMED_DELETE: i32 = 288;
+const ID_NAMED_LABEL: i32 = 289;
 const ID_AUTH_PORT_EDIT: i32 = 282;
 /// キルスイッチ表示ラベルと変更ボタン (設定タブ)
 const ID_KILL_LABEL: i32 = 257;
@@ -974,6 +979,11 @@ pub fn run(shared: Arc<Shared>) {
         child(hwnd, "EDIT", "", 0x00000800 | 0x00800000, 16, 252, 272, 22, ID_PUB_TOKEN_EDIT);
         child(hwnd, "BUTTON", "コピー", 0, 296, 251, 88, 24, ID_PUB_TOKEN_COPY);
         child(hwnd, "STATIC", "※ 60 秒でトークン表示が消えます。\n※ 消えた後は再表示はできません。\n※ 再発行すると配布済みのクライアントは接続できなくなります。", 0, 16, 282, 368, 56, ID_PUB_NOTE);
+        child(hwnd, "STATIC", "名前付きトークン", 0, 16, 344, 200, 20, ID_NAMED_LABEL);
+        child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 366, 260, 64, ID_NAMED_LIST);
+        child(hwnd, "BUTTON", "選択を削除", 0, 284, 366, 100, 28, ID_NAMED_DELETE);
+        child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 436, 240, 22, ID_NAMED_NAME);
+        child(hwnd, "BUTTON", "名前を付けて発行", 0, 264, 435, 120, 24, ID_NAMED_ADD);
         // --- 「UIA」タブ ---
         // UIA の見出し。要素ツリーは画面に見えていない要素も
         // 対象になることを、見出しの注記で伝える。下の 2 つの

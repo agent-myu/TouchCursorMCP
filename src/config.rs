@@ -367,7 +367,7 @@ fn load_ledger() -> Ledger {
 /// 認証台帳へ書き戻す (ペアリング承認・鍵削除・手動登録・
 /// ゲートトークン発行/無効化時)。INI_LOCK を共用して直列化し、
 /// 一時ファイル経由で原子的に置き換える
-pub fn persist_auth(keys: &[KeyEntry], gate_token_hash: &str) -> bool {
+pub fn persist_auth(keys: &[KeyEntry], gate_token_hash: &str, tokens: &[touchcursor_mcp::authledger::TokenEntry]) -> bool {
     let _guard = INI_LOCK.lock().unwrap();
     let path = exe_dir().join("TouchCursorMCP.json");
     let existing = std::fs::read_to_string(&path).ok()
@@ -375,7 +375,7 @@ pub fn persist_auth(keys: &[KeyEntry], gate_token_hash: &str) -> bool {
     let ledger = Ledger {
         keys: keys.to_vec(),
         gate_token_hash: gate_token_hash.to_string(),
-        tokens: existing.tokens,
+        tokens: tokens.to_vec(),
     };
     match write_atomic(&path, &authledger::serialize(&ledger), "json.tmp") {
         Ok(()) => true,

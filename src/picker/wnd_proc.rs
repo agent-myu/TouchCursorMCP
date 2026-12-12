@@ -713,6 +713,31 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         Some(std::time::Instant::now() + std::time::Duration::from_secs(120));
                     refresh_pair_button(hwnd);
                 }
+                ID_NAMED_ADD => {
+                    let mut buf = [0u16; 128];
+                    let n = GetWindowTextW(GetDlgItem(hwnd, ID_NAMED_NAME), buf.as_mut_ptr(), 128);
+                    let name = String::from_utf16_lossy(&buf[..n.max(0) as usize]).trim().to_string();
+                    if name.is_empty() { set_status(hwnd, "名前を入れてください"); return 0; }
+                    if shared().tokens.lock().unwrap().iter().any(|t| t.name == name) { set_status(hwnd, "同じ名前があります"); return 0; }
+                    if let Some(token) = netprofile::generate_gate_token() {
+                        let hash = netprofile::hash_gate_token(&token);
+                        shared().tokens.lock().unwrap().push(touchcursor_mcp::authledger::TokenEntry { name, token_hash: hash, added_at: touchcursor_mcp::authledger::format_added_at(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)) });
+                        persist_current_auth();
+                        SetWindowTextW(GetDlgItem(hwnd, ID_PUB_TOKEN_EDIT), wide(&token).as_ptr());
+                        *PUB_TOKEN_SHOWN_AT.lock().unwrap() = Some(std::time::Instant::now());
+                        refresh_named_list(hwnd);
+                    }
+                }
+                ID_NAMED_DELETE => {
+                    let sel = SendMessageW(GetDlgItem(hwnd, ID_NAMED_LIST), LB_GETCURSEL as u32, 0, 0);
+                    if sel >= 0 {
+                        let sh = shared(); let mut toks = sh.tokens.lock().unwrap();
+                        if (sel as usize) < toks.len() { toks.remove(sel as usize); }
+                        drop(toks);
+                        persist_current_auth();
+                        refresh_named_list(hwnd);
+                    }
+                }
                 ID_KEY_DELETE => {
                     delete_selected_key(hwnd);
                 }

@@ -133,7 +133,17 @@ pub(super) fn persist_current_auth() -> bool {
     let s = shared();
     let keys = s.keys.lock().unwrap().clone();
     let hash = s.gate_token_hash.lock().unwrap().clone();
-    persist_auth(&keys, &hash)
+    let tokens = s.tokens.lock().unwrap().clone();
+    persist_auth(&keys, &hash, &tokens)
+}
+
+pub(super) unsafe fn refresh_named_list(hwnd: Hwnd) {
+    let list = GetDlgItem(hwnd, ID_NAMED_LIST);
+    if list == 0 { return; }
+    SendMessageW(list, LB_RESETCONTENT as u32, 0, 0);
+    for t in shared().tokens.lock().unwrap().iter() {
+        SendMessageW(list, LB_ADDSTRING as u32, 0, wide(&t.name).as_ptr() as isize);
+    }
 }
 
 pub(super) unsafe fn refresh_key_list(hwnd: Hwnd) {
