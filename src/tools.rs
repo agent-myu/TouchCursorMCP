@@ -1302,7 +1302,7 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
                 Some(v) => v.clamp(500, 30000) as u32,
                 None => 5000,
             };
-            request_callout(CalloutRequest { x, y, w, h, text: text.to_string(), duration_ms });
+            request_callout(CalloutRequest { x, y, w, h, text: text.to_string(), duration_ms, label: crate::state::caller_label() });
             log_line(&format!("callout: ({}, {}) {} chars", x, y, text.chars().count()));
             tool_text(serde_json::json!({"detail": "shown", "duration_ms": duration_ms}).to_string())
         }

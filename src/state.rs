@@ -283,6 +283,7 @@ pub struct CalloutRequest {
     pub h: i32,
     pub text: String,
     pub duration_ms: u32,
+    pub label: String,
 }
 
 static CALLOUT_PENDING: Mutex<Option<CalloutRequest>> = Mutex::new(None);
@@ -375,7 +376,10 @@ pub fn log_history_snapshot() -> Vec<String> {
 /// それ以外の作成前の行はコンソールと履歴だけに出る
 thread_local! {
     pub static LOG_PREFIX: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub static CALLER_LABEL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
+pub fn set_caller_label(s: &str) { CALLER_LABEL.with(|c| *c.borrow_mut() = s.to_string()); }
+pub fn caller_label() -> String { CALLER_LABEL.with(|c| c.borrow().clone()) }
 pub fn set_log_prefix_mcp(on: bool) { LOG_PREFIX.with(|c| c.set(on)); }
 
 pub fn log_line(msg: &str) {

@@ -9,7 +9,7 @@ use touchcursor_mcp::auth;
 use touchcursor_mcp::netprofile::{gate_token_matches, ListenerProfile};
 
 use crate::pairing::{check_and_record_signature, pair_request_rpc, pair_status_rpc};
-use crate::state::{log_line, set_log_prefix_mcp, Shared, LOG_EDIT_HWND};
+use crate::state::{log_line, set_caller_label, set_log_prefix_mcp, Shared, LOG_EDIT_HWND};
 use crate::tools::{call_tool, tools_list};
 
 
@@ -172,6 +172,7 @@ pub fn handle_conn(
     header_cap: usize,
 ) {
     set_log_prefix_mcp(false);
+    set_caller_label("");
     // リクエスト全体の絶対締切 (H-1: Slowloris 対策)。
     // 読み取りタイムアウトは「1 回の read が止まっている時間」
     // しか縛れないため、少しずつ送り続ける接続は接続枠を
@@ -276,6 +277,7 @@ pub fn handle_conn(
         bearer_authed = bearer_ok;
         if bearer_ok {
             set_log_prefix_mcp(true);
+            set_caller_label("Bearer");
         }
         if !gate_ok && !bearer_ok {
             // 拒否のたびにログを出すと、インターネット側の
@@ -427,6 +429,16 @@ pub fn handle_conn(
             log_auth_failure(&format!("{} (key-id {}...)", why, kid_prefix));
             respond(&mut stream, "401 Unauthorized", b"unauthorized", "text/plain");
             return;
+        }
+        {
+            let kid = header("x-key-id");
+            if let Ok(raw) = STANDARD.decode(kid.trim()) {
+                if let Ok(arr) = <[u8; 32]>::try_from(raw.as_slice()) {
+                    if let Some(e) = shared.keys.lock().unwrap().iter().find(|e| e.key.to_bytes() == arr) {
+                        set_caller_label(&e.name);
+                    }
+                }
+            }
         }
         // 署名リプレイ対策: 検証に通っても、同一署名の再送は拒否する
         if !check_and_record_signature(&shared, &header("x-key-id"), &header("x-signature")) {

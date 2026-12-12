@@ -532,6 +532,7 @@ pub(super) unsafe fn begin_region_select() {
 static CALLOUT_HWND: Mutex<Hwnd> = Mutex::new(0);
 static CALLOUT_FRAME_HWND: Mutex<Hwnd> = Mutex::new(0);
 static CALLOUT_TEXT: Mutex<String> = Mutex::new(String::new());
+static CALLOUT_LABEL: Mutex<String> = Mutex::new(String::new());
 
 /// 吹き出し窓の大きさ (テキストは折り返し)
 /// 吹き出しサイズは文字数から自動決定 (短文は小さく)
@@ -569,6 +570,7 @@ pub(super) unsafe fn show_callout(req: CalloutRequest) {
         *CALLOUT_FRAME_HWND.lock().unwrap() = 0;
     }
     *CALLOUT_TEXT.lock().unwrap() = req.text.clone();
+    *CALLOUT_LABEL.lock().unwrap() = req.label.clone();
     // 吹き出しは対象の右下、画面端では左/上へ寄せる簡易配置
     let (cw, ch) = callout_size(&req.text);
     // 仮想画面 (マルチモニタ・負座標対応)
@@ -735,7 +737,8 @@ pub(super) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u32, w: usize
             // 固定ラベル (なりすまし防止)
             SetTextColor(hdc, *shared().callout_color.lock().unwrap());
             let mut lr = win32::Rect { left: px(10), top: px(6), right: rc.right - px(10), bottom: px(24) };
-            let label = wide("myu");
+            let lbl = CALLOUT_LABEL.lock().unwrap().clone();
+            let label = wide(if lbl.is_empty() { "myu" } else { &lbl });
             DrawTextW(hdc, label.as_ptr(), -1, &mut lr, 0);
             SetTextColor(hdc, *shared().callout_text.lock().unwrap());
             let text = CALLOUT_TEXT.lock().unwrap().clone();
