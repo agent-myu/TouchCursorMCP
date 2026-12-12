@@ -973,7 +973,9 @@ pub fn run(shared: Arc<Shared>) {
         child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 88, 98, 64, 22, ID_PUB_PORT_EDIT); // ES_NUMBER | WS_BORDER
         child(hwnd, "STATIC", "", 0, 16, 128, 368, 20, ID_PUB_STATE);
         child(hwnd, "BUTTON", "再起動して反映", 0, 254, 98, 130, 28, ID_PUB_RESTART);
-        child(hwnd, "STATIC", "ゲートトークン: 未発行", 0, 16, 164, 368, 20, ID_PUB_TOKEN_LABEL);
+        // ラベル幅は右端のコピーボタン (x=340) に被らない幅にする。
+        // 被るとラベルの再描画でコピーボタンが塗り潰されて見えなくなる
+        child(hwnd, "STATIC", "ゲートトークン: 未発行", 0, 16, 164, 316, 20, ID_PUB_TOKEN_LABEL);
         child(hwnd, "BUTTON", "発行", 0, 76, 188, 150, 26, ID_PUB_TOKEN_NEW);
         child(hwnd, "BUTTON", "無効化", 0, 234, 188, 150, 26, ID_PUB_TOKEN_REVOKE);
         // 発行したトークンはこの欄に一度だけ出す (ini には

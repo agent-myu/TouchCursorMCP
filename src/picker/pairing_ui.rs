@@ -78,6 +78,8 @@ pub(super) unsafe fn refresh_gate_ui(hwnd: Hwnd) {
         })
         .as_ptr(),
     );
+    // 未発行の間は無効化するものが無いので押せなくする
+    EnableWindow(GetDlgItem(hwnd, ID_PUB_TOKEN_REVOKE), issued as i32);
 }
 
 /// 発行したトークンを表示欄へ出した時刻。平文のトークンが
