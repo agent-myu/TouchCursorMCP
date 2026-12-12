@@ -989,7 +989,9 @@ pub fn run(shared: Arc<Shared>) {
         child(hwnd, "STATIC", "名前付きトークン", 0, 16, 312, 200, 20, ID_NAMED_LABEL);
         child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 334, 260, 64, ID_NAMED_LIST);
         child(hwnd, "BUTTON", "選択を削除", 0, 284, 334, 100, 28, ID_NAMED_DELETE);
-        child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 404, 240, 22, ID_NAMED_NAME);
+        let named_name_edit = child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 404, 240, 22, ID_NAMED_NAME);
+        // EM_SETCUEBANNER: 認証タブの名前欄と同じ薄文字 (こちらは必須)
+        SendMessageW(named_name_edit, 0x1501, 1, wide("名前（必須）").as_ptr() as isize);
         child(hwnd, "BUTTON", "発行", 0, 264, 403, 76, 24, ID_NAMED_ADD);
         let named_copy = child(hwnd, "BUTTON", "\u{e8c8}", 0, 340, 403, 44, 24, 291);
         let icon_font2 = CreateFontW(-px(16), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, wide("Segoe Fluent Icons").as_ptr());
