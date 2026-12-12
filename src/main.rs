@@ -104,6 +104,7 @@ fn main() {
         seen_signatures: Mutex::new(Vec::new()),
         pressed_buttons: Mutex::new(std::collections::HashSet::new()),
         frame_color: Mutex::new(loaded.frame_color),
+        callout_color: Mutex::new(loaded.callout_color),
         frame_width: Mutex::new(loaded.frame_width),
         last_scope: Mutex::new(loaded.last_scope),
         auto_start_scope: Mutex::new(loaded.auto_start_scope),

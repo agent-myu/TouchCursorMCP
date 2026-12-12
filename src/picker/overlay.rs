@@ -684,7 +684,7 @@ pub(super) unsafe extern "system" fn callout_frame_proc(hwnd: Hwnd, msg: u32, w:
             let black = CreateSolidBrush(0);
             FillRect(hdc, &rc, black);
             DeleteObject(black);
-            let accent = CreateSolidBrush(0x00D77800);
+            let accent = CreateSolidBrush(*shared().callout_color.lock().unwrap());
             for i in 0..3 {
                 let r = win32::Rect { left: rc.left + i, top: rc.top + i, right: rc.right - i, bottom: rc.bottom - i };
                 FrameRect(hdc, &r, accent);
@@ -718,7 +718,7 @@ pub(super) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u32, w: usize
             let bg = CreateSolidBrush(0x00282828);
             FillRect(hdc, &rc, bg);
             DeleteObject(bg);
-            let accent = CreateSolidBrush(0x00D77800); // 青系 (BGR)
+            let accent = CreateSolidBrush(*shared().callout_color.lock().unwrap());
             FrameRect(hdc, &rc, accent);
             let rc2 = win32::Rect { left: rc.left + 1, top: rc.top + 1, right: rc.right - 1, bottom: rc.bottom - 1 };
             FrameRect(hdc, &rc2, accent);
@@ -727,7 +727,7 @@ pub(super) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u32, w: usize
             let old_font = if font != 0 { SelectObject(hdc, font) } else { 0 };
             SetBkMode(hdc, 1);
             // 固定ラベル (なりすまし防止)
-            SetTextColor(hdc, 0x00D77800);
+            SetTextColor(hdc, *shared().callout_color.lock().unwrap());
             let mut lr = win32::Rect { left: px(10), top: px(6), right: callout_w() - px(10), bottom: px(24) };
             let label = wide("myu");
             DrawTextW(hdc, label.as_ptr(), -1, &mut lr, 0);

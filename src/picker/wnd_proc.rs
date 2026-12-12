@@ -640,6 +640,9 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     persist_bool_flag("callout_in_capture", on);
                     log_line(&format!("callout in capture: {}", if on { "yes" } else { "no" }));
                 }
+                ID_CALLOUT_COLOR => {
+                    pick_callout_color(hwnd);
+                }
                 ID_KILL_CHANGE => {
                     if *KILL_CAPTURING.lock().unwrap() {
                         // 入力待ち中の再クリックはキャンセル

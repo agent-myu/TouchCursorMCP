@@ -17,6 +17,7 @@ pub struct Config {
     pub keys: Vec<KeyEntry>,
     /// 枠（共有中の実線枠／プレビュー枠）の色 (COLORREF)
     pub frame_color: u32,
+    pub callout_color: u32,
     /// 枠の太さ (物理ピクセル)
     pub frame_width: i32,
     /// 前回共有した範囲 (ピッカーの初期選択と自動開始の対象)
@@ -89,6 +90,8 @@ port=8377
 # editable from the sharing window.
 frame_color=FF0000
 frame_width=4
+# callout_color (RRGGBB hex) is the callout accent colour.
+callout_color=0078D7
 # last_scope* records the scope most recently shared, written by the
 # bridge itself. The picker opens with it pre-selected.
 # auto_start_scope=1 additionally begins sharing with it at launch;
@@ -174,6 +177,7 @@ pub fn load_config() -> Config {
         port: 8377,
         keys: Vec::new(),
         frame_color: frame::DEFAULT_FRAME_COLOR,
+        callout_color: 0x00D77800,
         frame_width: frame::DEFAULT_FRAME_WIDTH,
         last_scope: None,
         auto_start_scope: false,
@@ -214,6 +218,11 @@ pub fn load_config() -> Config {
             "frame_color" => {
                 if let Some(c) = frame::parse_frame_color(v) {
                     cfg.frame_color = c;
+                }
+            }
+            "callout_color" => {
+                if let Some(c) = frame::parse_frame_color(v) {
+                    cfg.callout_color = c;
                 }
             }
             "frame_width" => {
@@ -356,6 +365,10 @@ pub fn persist_auth(keys: &[KeyEntry], gate_token_hash: &str) -> bool {
 }
 
 /// 枠の色と太さを ini に書き戻す (ピッカーでの変更時)
+pub fn persist_callout_color(color: u32) {
+    persist_ini_updates(&[("callout_color", frame::format_frame_color(color))]);
+}
+
 pub fn persist_frame_settings(color: u32, width: i32) {
     persist_ini_updates(&[
         ("frame_color", frame::format_frame_color(color)),
