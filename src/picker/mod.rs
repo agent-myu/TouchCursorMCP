@@ -643,6 +643,7 @@ unsafe fn picker_apply_theme(hwnd: Hwnd) {
         SendMessageW(lv, 0x1026, 0, bg as isize); // LVM_SETTEXTBKCOLOR
         SendMessageW(lv, 0x1024, 0, text as isize); // LVM_SETTEXTCOLOR
     }
+    for id in [ID_PUB_TOKEN_COPY, 291] { let h = GetDlgItem(hwnd, id); if h != 0 { let f = CreateFontW(-px(16), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, wide("Segoe Fluent Icons").as_ptr()); SendMessageW(h, WM_SETFONT, f as usize, 1); } }
     InvalidateRect(hwnd, std::ptr::null(), 1);
 }
 
