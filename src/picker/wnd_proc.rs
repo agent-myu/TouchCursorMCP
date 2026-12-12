@@ -248,15 +248,19 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 // させる (単独モードで登録されているときだけ)
                 tray_sync(hwnd);
                 // 発行トークンの平文表示は 60 秒で自動的に消す。
+                // ゲートと名前付きは別々に期限が来る。
                 // コピーボタン左の残り秒数もここで追随させる
-                let shown_at = *PUB_TOKEN_SHOWN_AT.lock().unwrap();
-                if let Some(t) = shown_at {
-                    if t.elapsed() >= std::time::Duration::from_secs(60) {
-                        clear_pub_token_edit(hwnd);
-                    } else {
-                        refresh_copy_countdown(hwnd);
+                for (shown_at, clear) in [
+                    (&PUB_TOKEN_SHOWN_AT, clear_gate_token_edit as unsafe fn(Hwnd)),
+                    (&NAMED_TOKEN_SHOWN_AT, clear_named_token_edit as unsafe fn(Hwnd)),
+                ] {
+                    if let Some(t) = *shown_at.lock().unwrap() {
+                        if t.elapsed() >= std::time::Duration::from_secs(60) {
+                            clear(hwnd);
+                        }
                     }
                 }
+                refresh_copy_countdown(hwnd);
             }
             0
         }
@@ -731,9 +735,8 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         let hash = netprofile::hash_gate_token(&token);
                         shared().tokens.lock().unwrap().push(touchcursor_mcp::authledger::TokenEntry { name, token_hash: hash, added_at: touchcursor_mcp::authledger::format_added_at(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)) });
                         persist_current_auth();
-                        SetWindowTextW(GetDlgItem(hwnd, ID_PUB_TOKEN_EDIT), wide(&token).as_ptr()); EnableWindow(GetDlgItem(hwnd, 291), 1); EnableWindow(GetDlgItem(hwnd, ID_PUB_TOKEN_COPY), 0);
-                        *PUB_TOKEN_SHOWN_AT.lock().unwrap() = Some(std::time::Instant::now());
-                        *PUB_TOKEN_COPY_ID.lock().unwrap() = 291;
+                        SetWindowTextW(GetDlgItem(hwnd, ID_NAMED_TOKEN_EDIT), wide(&token).as_ptr()); EnableWindow(GetDlgItem(hwnd, 291), 1);
+                        *NAMED_TOKEN_SHOWN_AT.lock().unwrap() = Some(std::time::Instant::now());
                         refresh_copy_countdown(hwnd);
                         refresh_named_list(hwnd); set_status(hwnd, "名前付きトークンを発行しました");
                     }
@@ -841,8 +844,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                             // 平文表示の自動クリア (60 秒) の起点
                             *PUB_TOKEN_SHOWN_AT.lock().unwrap() =
                                 Some(std::time::Instant::now());
-                            *PUB_TOKEN_COPY_ID.lock().unwrap() = ID_PUB_TOKEN_COPY;
-                            refresh_gate_ui(hwnd); EnableWindow(GetDlgItem(hwnd, ID_PUB_TOKEN_COPY), 1); EnableWindow(GetDlgItem(hwnd, 291), 0);
+                            refresh_gate_ui(hwnd); EnableWindow(GetDlgItem(hwnd, ID_PUB_TOKEN_COPY), 1);
                             refresh_copy_countdown(hwnd);
                             log_line("gate token issued"); set_status(hwnd, "ゲートトークンを発行しました");
                         }
@@ -868,13 +870,17 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     }
                     *shared().gate_token_hash.lock().unwrap() = String::new();
                     persist_current_auth();
-                    clear_pub_token_edit(hwnd);
+                    clear_gate_token_edit(hwnd);
                     refresh_gate_ui(hwnd);
                     log_line("gate token revoked"); set_status(hwnd, "ゲートトークンを無効化しました");
                 }
                 ID_PUB_TOKEN_COPY | 291 => {
                     // 表示中のトークンをクリップボードへ
-                    let edit = GetDlgItem(hwnd, ID_PUB_TOKEN_EDIT);
+                    // (ゲートと名前付きで表示欄が別)
+                    let edit = GetDlgItem(
+                        hwnd,
+                        if id == 291 { ID_NAMED_TOKEN_EDIT } else { ID_PUB_TOKEN_EDIT },
+                    );
                     let mut buf = [0u16; 64];
                     let n = GetWindowTextW(edit, buf.as_mut_ptr(), buf.len() as i32);
                     if n > 0 {

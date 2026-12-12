@@ -84,19 +84,16 @@ pub(super) unsafe fn refresh_gate_ui(hwnd: Hwnd) {
 
 /// 発行したトークンを表示欄へ出した時刻。平文のトークンが
 /// 画面に残り続けないよう、表示から 60 秒で自動的に消す
-/// ための記録 (消したら None に戻す)
+/// ための記録 (消したら None に戻す)。ゲートと名前付きは
+/// 別々に持つ (片方を発行しても、もう片方のコピー猶予は
+/// そのまま残る)
 pub(super) static PUB_TOKEN_SHOWN_AT: std::sync::Mutex<Option<std::time::Instant>> =
     std::sync::Mutex::new(None);
+pub(super) static NAMED_TOKEN_SHOWN_AT: std::sync::Mutex<Option<std::time::Instant>> =
+    std::sync::Mutex::new(None);
 
-/// いまコピーできるトークンがどちらのコピーボタンか
-/// (ID_PUB_TOKEN_COPY / 291、無ければ 0)。残り秒数を
-/// そのボタンの左だけに出すための記録
-pub(super) static PUB_TOKEN_COPY_ID: std::sync::Mutex<i32> = std::sync::Mutex::new(0);
-
-/// コピーボタン左の残り秒数表示を現在値に合わせる。
-/// 1 秒タイマーと発行直後に呼ぶ
-pub(super) unsafe fn refresh_copy_countdown(hwnd: Hwnd) {
-    let text = match *PUB_TOKEN_SHOWN_AT.lock().unwrap() {
+fn countdown_text(shown_at: &std::sync::Mutex<Option<std::time::Instant>>) -> String {
+    match *shown_at.lock().unwrap() {
         Some(t) => {
             let remain = 60i64 - t.elapsed().as_secs() as i64;
             if remain > 0 {
@@ -106,29 +103,49 @@ pub(super) unsafe fn refresh_copy_countdown(hwnd: Hwnd) {
             }
         }
         None => String::new(),
-    };
-    let active = *PUB_TOKEN_COPY_ID.lock().unwrap();
-    for (id, copy_id) in [(ID_PUB_COUNTDOWN, ID_PUB_TOKEN_COPY), (ID_NAMED_COUNTDOWN, 291)] {
+    }
+}
+
+/// コピーボタン左の残り秒数表示を現在値に合わせる。
+/// 1 秒タイマーと発行直後に呼ぶ
+pub(super) unsafe fn refresh_copy_countdown(hwnd: Hwnd) {
+    for (id, shown_at) in [
+        (ID_PUB_COUNTDOWN, &PUB_TOKEN_SHOWN_AT),
+        (ID_NAMED_COUNTDOWN, &NAMED_TOKEN_SHOWN_AT),
+    ] {
         let h = GetDlgItem(hwnd, id);
         if h != 0 {
-            SetWindowTextW(
-                h,
-                wide(if active == copy_id { &text } else { "" }).as_ptr(),
-            );
+            SetWindowTextW(h, wide(&countdown_text(shown_at)).as_ptr());
         }
     }
 }
 
-/// 発行トークンの表示欄を消し、表示時刻の記録も落とす。
-/// タブ切替・最小化・非表示・60 秒経過のタイミングで呼ぶ
-pub(super) unsafe fn clear_pub_token_edit(hwnd: Hwnd) {
+/// ゲートトークンの表示欄だけを消す (無効化・60 秒経過)
+pub(super) unsafe fn clear_gate_token_edit(hwnd: Hwnd) {
     *PUB_TOKEN_SHOWN_AT.lock().unwrap() = None;
-    *PUB_TOKEN_COPY_ID.lock().unwrap() = 0;
     let edit = GetDlgItem(hwnd, ID_PUB_TOKEN_EDIT);
     if edit != 0 {
-        SetWindowTextW(edit, wide("").as_ptr()); EnableWindow(GetDlgItem(hwnd, ID_PUB_TOKEN_COPY), 0); EnableWindow(GetDlgItem(hwnd, 291), 0);
+        SetWindowTextW(edit, wide("").as_ptr());
+        EnableWindow(GetDlgItem(hwnd, ID_PUB_TOKEN_COPY), 0);
     }
     refresh_copy_countdown(hwnd);
+}
+
+/// 名前付きトークンの表示欄だけを消す (60 秒経過)
+pub(super) unsafe fn clear_named_token_edit(hwnd: Hwnd) {
+    *NAMED_TOKEN_SHOWN_AT.lock().unwrap() = None;
+    let edit = GetDlgItem(hwnd, ID_NAMED_TOKEN_EDIT);
+    if edit != 0 {
+        SetWindowTextW(edit, wide("").as_ptr());
+        EnableWindow(GetDlgItem(hwnd, 291), 0);
+    }
+    refresh_copy_countdown(hwnd);
+}
+
+/// 両方の表示欄を消す。タブ切替・最小化・非表示で呼ぶ
+pub(super) unsafe fn clear_pub_token_edit(hwnd: Hwnd) {
+    clear_gate_token_edit(hwnd);
+    clear_named_token_edit(hwnd);
 }
 
 /// テキストをクリップボードへ入れる。失敗したら false。

@@ -295,6 +295,7 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         291,
         ID_PUB_COUNTDOWN,
         ID_NAMED_COUNTDOWN,
+        ID_NAMED_TOKEN_EDIT,
     ] {
         ShowWindow(GetDlgItem(hwnd, id), if pub_tab { 5 } else { 0 });
     }
