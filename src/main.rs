@@ -12,6 +12,7 @@ mod pairing;
 mod picker;
 mod rpc;
 mod server;
+mod stdio_proxy;
 mod state;
 mod tools;
 mod trayicon;
@@ -27,6 +28,10 @@ use server::run_server;
 use state::{Shared, UiaViewState};
 
 fn main() {
+    if std::env::args().any(|a| a == "--stdio") {
+        stdio_proxy::run();
+        return;
+    }
     // 窓を作る前に DPI 対応を宣言する (Per-Monitor V2)。スケーリング
     // 環境で座標が仮想化され、キャプチャ矩形が実画面とずれるのを防ぐ
     win32::enable_dpi_awareness();
