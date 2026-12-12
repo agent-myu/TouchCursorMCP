@@ -1,4 +1,4 @@
-//! ペアリング・鍵・公開口・UIA タブ。picker 本体 (mod.rs) から分割 (A1)。
+//! 認証・公開口・UIA タブ。picker 本体 (mod.rs) から分割 (A1)。
 //! 振る舞いは分割前と同一で、共有状態は mod.rs の static 群を使う
 
 use super::*;

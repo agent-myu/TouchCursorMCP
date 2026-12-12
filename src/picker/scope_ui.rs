@@ -238,7 +238,7 @@ pub(super) unsafe fn try_auto_start(hwnd: Hwnd) {
     update_frame();
 }
 
-/// 現在のタブ (0 = 共有 / 1 = ペアリング・鍵 / 2 = UIA /
+/// 現在のタブ (0 = 共有 / 1 = 認証 / 2 = UIA /
 /// 3 = ログ / 4 = 設定)
 pub(super) unsafe fn current_tab(hwnd: Hwnd) -> isize {
     let tab = GetDlgItem(hwnd, ID_TAB);

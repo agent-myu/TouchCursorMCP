@@ -33,7 +33,7 @@ Use this when the user asks myu to look at or operate their Windows PC
 
 The bridge can additionally listen on a public port (default
 `127.0.0.1:8378`) as the target of `tailscale funnel`. It is disabled
-by default; the owner enables it in the picker's "ペアリング・鍵" tab
+by default; the owner enables it in the picker's "認証" tab
 ("公開ポート（Tailscale Funnel 用）" section), and the change takes
 effect after a restart. Funnel itself is toggled with the Tailscale
 CLI, not the bridge.

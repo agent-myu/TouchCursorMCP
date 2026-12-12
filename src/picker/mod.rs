@@ -161,7 +161,7 @@ const ID_UPDATE_RC: i32 = 256;
 /// キルスイッチ表示ラベルと変更ボタン (設定タブ)
 const ID_KILL_LABEL: i32 = 257;
 const ID_KILL_CHANGE: i32 = 258;
-/// 「ペアリング・鍵」タブの公開ポート (Funnel 用) 節
+/// 「認証」タブの公開ポート (Funnel 用) 節
 const ID_PUB_HEADING: i32 = 260;
 /// 公開ポートを有効にするか
 const ID_PUB_ENABLE: i32 = 261;
@@ -784,7 +784,7 @@ pub fn run(shared: Arc<Shared>) {
             std::ptr::null_mut(),
         );
         *PREVIEW_HWND.lock().unwrap() = ph;
-        // 上部のタブで「共有」「ペアリング・鍵」「UIA」「ログ」
+        // 上部のタブで「共有」「認証」「UIA」「ログ」
         // 「設定」を切り替える (鍵まわりを同じ窓に積んだら縦に
         // 収まらなくなったため)。
         // コントロールは全部この窓の子で、タブ切替時は apply_tab が
@@ -800,7 +800,7 @@ pub fn run(shared: Arc<Shared>) {
             dwICC: ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES | ICC_UPDOWN_CLASS,
         });
         let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 34, ID_TAB);
-        for (i, label) in ["共有", "ペアリング・鍵", "UIA", "ログ", "設定"].iter().enumerate() {
+        for (i, label) in ["共有", "認証", "UIA", "ログ", "設定"].iter().enumerate() {
             let mut text = wide(label);
             let item = TcItemW {
                 mask: 0x00000001, // TCIF_TEXT
@@ -883,13 +883,13 @@ pub fn run(shared: Arc<Shared>) {
         SendMessageW(spin, UDM_SETRANGE32, frame::MIN_FRAME_WIDTH as usize, frame::MAX_FRAME_WIDTH as isize);
         SendMessageW(spin, UDM_SETPOS32, 0, cur_width as isize);
         SetWindowTextW(width_edit, wide(&cur_width.to_string()).as_ptr());
-        // --- 「ペアリング・鍵」タブ ---
+        // --- 「認証」タブ ---
         child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 16, 44, 230, 28, ID_PAIR);
         // 登録鍵の管理 (失効): 一覧はフィンガープリント表示で、
         // 選んだ鍵をその場で削除できる
         child(hwnd, "STATIC", "登録済み鍵", 0, 16, 84, 200, 20, ID_KEY_LABEL);
-        child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 108, 368, 68, ID_KEY_LIST);
-        child(hwnd, "BUTTON", "選択した鍵を削除", 0, 204, 80, 180, 26, ID_KEY_DELETE);
+        child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 108, 260, 68, ID_KEY_LIST);
+        child(hwnd, "BUTTON", "選択した鍵を削除", 0x00002000, 284, 108, 100, 68, ID_KEY_DELETE); // BS_MULTILINE
         // 手動登録 (C6): tailnet 外クライアント向け。OpenSSH 行
         // でも生 base64 でも可、名前は任意 (コメントが初期値)
         child(hwnd, "STATIC", "公開鍵を手動で登録（ssh-ed25519 … または base64）", 0, 16, 212, 368, 20, ID_KEY_MANUAL_LABEL);
