@@ -292,6 +292,7 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         ID_NAMED_DELETE,
         ID_NAMED_LABEL,
         290,
+        291,
     ] {
         ShowWindow(GetDlgItem(hwnd, id), if pub_tab { 5 } else { 0 });
     }

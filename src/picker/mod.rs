@@ -986,7 +986,10 @@ pub fn run(shared: Arc<Shared>) {
         child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 334, 260, 64, ID_NAMED_LIST);
         child(hwnd, "BUTTON", "選択を削除", 0, 284, 334, 100, 28, ID_NAMED_DELETE);
         child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 404, 240, 22, ID_NAMED_NAME);
-        child(hwnd, "BUTTON", "名前を付けて発行", 0, 264, 403, 120, 24, ID_NAMED_ADD);
+        child(hwnd, "BUTTON", "名前を付けて発行", 0, 264, 403, 76, 24, ID_NAMED_ADD);
+        let named_copy = child(hwnd, "BUTTON", "\u{e8c8}", 0, 340, 403, 44, 24, 291);
+        let icon_font2 = CreateFontW(-px(16), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, wide("Segoe Fluent Icons").as_ptr());
+        SendMessageW(named_copy, WM_SETFONT, icon_font2 as usize, 1); EnableWindow(named_copy, 0);
         // --- 「UIA」タブ ---
         // UIA の見出し。要素ツリーは画面に見えていない要素も
         // 対象になることを、見出しの注記で伝える。下の 2 つの
