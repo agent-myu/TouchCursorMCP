@@ -614,17 +614,11 @@ unsafe fn picker_apply_theme(hwnd: Hwnd) {
         InvalidateRect(h, std::ptr::null(), 1);
     }
     // ListView は WM_CTLCOLOR* を見ないので色を直接送る。
-    // ヘッダー子窓にもダークテーマを当てる
     let lv = GetDlgItem(hwnd, ID_UIA_TABLE);
     if lv != 0 {
         SendMessageW(lv, 0x1001, 0, bg as isize); // LVM_SETBKCOLOR
         SendMessageW(lv, 0x1026, 0, bg as isize); // LVM_SETTEXTBKCOLOR
         SendMessageW(lv, 0x1024, 0, text as isize); // LVM_SETTEXTCOLOR
-        let header = SendMessageW(lv, 0x101F, 0, 0); // LVM_GETHEADER
-        if header != 0 {
-            let hn = if dark { wide("DarkMode_ItemsView") } else { wide("") };
-            let _ = SetWindowTheme(hwnd_of(header), PCWSTR(hn.as_ptr()), PCWSTR::null());
-        }
     }
     InvalidateRect(hwnd, std::ptr::null(), 1);
 }
