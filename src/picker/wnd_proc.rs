@@ -736,7 +736,18 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 ID_PUB_TOKEN_NEW => {
                     // ゲートトークンの発行 (再発行で旧トークンは
                     // 失効する)。トークンそのものはこの窓の欄に
-                    // 一度出すだけで、保存はハッシュのみ。即反映
+                    // 一度出すだけで、保存はハッシュのみ。即反映。
+                    // 発行済みの再発行は確認を挟む (配布済み
+                    // クライアントが切れるため)
+                    if !shared().gate_token_hash.lock().unwrap().is_empty()
+                        && !win32::confirm_box(
+                            hwnd,
+                            "新しいトークンを発行しますか？\n現在のトークンは無効になり、配布済みのクライアントは接続できなくなります。",
+                            "TouchCursorMCP",
+                        )
+                    {
+                        return 0;
+                    }
                     match netprofile::generate_gate_token() {
                         Some(token) => {
                             let hash = netprofile::hash_gate_token(&token);
