@@ -704,11 +704,12 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 ID_PUB_RESTART => {
                     // 公開ポート設定の反映などに使う自己再起動。
                     // 共有は切断されるので確認を挟む
-                    if win32::confirm_box(
-                        hwnd,
-                        "TouchCursorMCP を再起動しますか？\n共有は切断されます。",
-                        "TouchCursorMCP",
-                    ) {
+                    let msg = if shared().standalone {
+                        "TouchCursorMCP を再起動しますか？\n共有は切断されます。"
+                    } else {
+                        "TouchCursorMCP を再起動しますか？\n共有は切断され、再起動後は単独モードになります（TouchCursor 側は停止として扱います）。"
+                    };
+                    if win32::confirm_box(hwnd, msg, "TouchCursorMCP") {
                         win32::release_single_instance();
                         if let Ok(exe) = std::env::current_exe() {
                             let _ = std::process::Command::new(exe)

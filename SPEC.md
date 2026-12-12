@@ -272,7 +272,7 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
 - 状態確認は `pair_status`（pairing_id を渡す）：
   pending / approved / denied / expired
 
-## ツール (20 個)
+## ツール (21 個)
 - screenshot … 全画面。max_width で縮小、形式は jpeg/png。
   部分キャプチャ {x, y, w, h} (任意) を付けると、キャプチャ可能
   範囲 (scope) の左上を原点とする相対矩形だけを撮る。指定は

@@ -705,7 +705,7 @@ mod win {
                 .DocumentRange()
                 .map_err(|e| format!("DocumentRange failed: {}", e))?;
             range
-                .GetText(max_chars)
+                .GetText(max_chars + 1)
                 .map(|b| b.to_string())
                 .map_err(|e| format!("GetText failed: {}", e))?
         } else if let Ok(p) =
@@ -719,7 +719,7 @@ mod win {
                 "element does not support Text or Value pattern (no readable text)".into(),
             );
         };
-        let truncated = text.chars().count() >= max_chars as usize;
+        let truncated = text.chars().count() > max_chars as usize;
         let text: String = text.chars().take(max_chars as usize).collect();
         Ok(TextOutcome {
             element_name: name,
