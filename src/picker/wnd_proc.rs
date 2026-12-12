@@ -739,7 +739,8 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     // 一度出すだけで、保存はハッシュのみ。即反映。
                     // 発行済みの再発行は確認を挟む (配布済み
                     // クライアントが切れるため)
-                    if !shared().gate_token_hash.lock().unwrap().is_empty()
+                    let issued = !shared().gate_token_hash.lock().unwrap().is_empty();
+                    if issued
                         && !win32::confirm_box(
                             hwnd,
                             "新しいトークンを発行しますか？\n現在のトークンは無効になり、配布済みのクライアントは接続できなくなります。",
