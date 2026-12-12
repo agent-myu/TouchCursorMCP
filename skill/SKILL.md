@@ -129,9 +129,12 @@ add `"secure": true` for secrets),
 and the conversion mode; read-only, never changes the state — see
 the IME notes below),
 `ui_list`, `ui_detail {"title_contains": "...", "name_contains": "..."}`,
-`callout {"x": 100, "y": 100, "w": 80, "h": 40, "text": "...", "duration_ms": 5000}`
+`callout {"x": 100, "y": 100, "w": 80, "h": 40, "text": "..."}`
 (show a pointing speech bubble / 吹き出し on the owner's screen;
-no input injection, click-through, auto-expires, 0 = stays;
+no input injection; duration_ms defaults to 0 = stays until the
+owner closes it with the × button (the bubble is draggable, the
+highlight frame is click-through and stays put), a positive
+duration_ms auto-expires it after 500–30000 ms;
 one per caller, several callers can show at once, labeled with
 the caller's key/token name; excluded from screenshots unless
 enabled in settings. Instead of x/y, `element_name` (with

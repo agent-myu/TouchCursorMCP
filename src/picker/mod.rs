@@ -87,6 +87,7 @@ const WM_SYSKEYDOWN: u32 = 0x0104;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
+const WM_CAPTURECHANGED: u32 = 0x0215;
 const WM_RBUTTONDOWN: u32 = 0x0204;
 const LB_ADDSTRING: usize = 0x0180;
 const LB_GETCURSEL: usize = 0x0188;
@@ -388,6 +389,7 @@ extern "system" {
     fn ReleaseCapture() -> i32;
     fn InvalidateRect(hwnd: Hwnd, rect: *const win32::Rect, erase: i32) -> i32;
     fn GetClientRect(hwnd: Hwnd, rect: *mut win32::Rect) -> i32;
+    fn GetWindowRect(hwnd: Hwnd, rect: *mut win32::Rect) -> i32;
     fn BeginPaint(hwnd: Hwnd, ps: *mut PaintStruct) -> isize;
     fn EndPaint(hwnd: Hwnd, ps: *const PaintStruct) -> i32;
     fn FillRect(hdc: isize, rect: *const win32::Rect, brush: isize) -> i32;
@@ -713,7 +715,9 @@ pub fn run(shared: Arc<Shared>) {
             wnd_extra: 0,
             instance: GetModuleHandleW(std::ptr::null()),
             icon: 0,
-            cursor: 0,
+            // 吹き出し本体はクリックを受ける (× / ドラッグ) ので
+            // 矢印カーソルを明示する (0 だと前窓のまま固まる)
+            cursor: LoadCursorW(0, 32512 as *const u16), // IDC_ARROW
             background: 0,
             menu_name: std::ptr::null(),
             class_name: callout_class_name.as_ptr(),

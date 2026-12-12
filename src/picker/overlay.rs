@@ -533,6 +533,30 @@ static CALLOUTS: std::sync::LazyLock<Mutex<std::collections::HashMap<String, (Hw
     std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 static CALLOUT_DATA: std::sync::LazyLock<Mutex<std::collections::HashMap<Hwnd, (String, String)>>> =
     std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+/// ドラッグ中の吹き出し (hwnd, カーソルと窓左上の差分)
+static CALLOUT_DRAG: Mutex<Option<(Hwnd, i32, i32)>> = Mutex::new(None);
+
+/// × ボタンの矩形 (クライアント座標)。描画と当たり判定で共用
+fn callout_close_rect(rc: &win32::Rect) -> win32::Rect {
+    win32::Rect { left: rc.right - px(24), top: px(4), right: rc.right - px(4), bottom: px(24) }
+}
+
+/// 吹き出しとペアの強調枠を両方閉じる。CALLOUTS から先に
+/// 取り出してロックを離してから DestroyWindow する
+/// (WM_DESTROY が同じロックを取るため再入デッドロック防止)
+unsafe fn close_callout_pair(hwnd: Hwnd) {
+    let pair = {
+        let mut map = CALLOUTS.lock().unwrap();
+        let key = map.iter().find(|(_, e)| e.0 == hwnd || e.1 == hwnd).map(|(k, _)| k.clone());
+        key.and_then(|k| map.remove(&k))
+    };
+    if let Some((h, f)) = pair {
+        if h != 0 { DestroyWindow(h); }
+        if f != 0 { DestroyWindow(f); }
+    } else if hwnd != 0 {
+        DestroyWindow(hwnd);
+    }
+}
 
 /// 吹き出し窓の大きさ (テキストは折り返し)
 /// 吹き出しサイズは文字数から自動決定 (短文は小さく)
@@ -612,8 +636,10 @@ pub(super) unsafe fn show_callout(req: CalloutRequest) {
     bx = bx.clamp(vx, (vx + vw - cw).max(vx));
     by = by.clamp(vy, (vy + vh - ch).max(vy));
     let hwnd = CreateWindowExW(
-        // TOPMOST | LAYERED | TRANSPARENT | NOACTIVATE | TOOLWINDOW
-        0x00000008 | 0x00080000 | 0x00000020 | 0x08000000 | 0x00000080,
+        // TOPMOST | LAYERED | NOACTIVATE | TOOLWINDOW
+        // 本体はクリック透過しない (× で閉じる / ドラッグ移動)。
+        // 強調枠の方は TRANSPARENT のまま対象操作を邪魔しない
+        0x00000008 | 0x00080000 | 0x08000000 | 0x00000080,
         wide("TouchCursorMCPCallout").as_ptr(),
         wide("").as_ptr(),
         0x80000000, // WS_POPUP
@@ -692,7 +718,8 @@ pub(super) unsafe extern "system" fn callout_frame_proc(hwnd: Hwnd, msg: u32, w:
             0
         }
         WM_TIMER => {
-            DestroyWindow(hwnd);
+            // 寿命はペア共通。先に発火した側が両方閉じる
+            close_callout_pair(hwnd);
             0
         }
         WM_DESTROY => {
@@ -726,7 +753,7 @@ pub(super) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u32, w: usize
             SetBkMode(hdc, 1);
             // 呼び出し元の名前ラベル (なりすまし防止。空なら myu)
             SetTextColor(hdc, *shared().callout_color.lock().unwrap());
-            let mut lr = win32::Rect { left: px(10), top: px(6), right: rc.right - px(10), bottom: px(24) };
+            let mut lr = win32::Rect { left: px(10), top: px(6), right: rc.right - px(28), bottom: px(24) };
             let (lbl, _) = CALLOUT_DATA.lock().unwrap().get(&hwnd).cloned().unwrap_or_default();
             let label = wide(if lbl.is_empty() { "myu" } else { &lbl });
             DrawTextW(hdc, label.as_ptr(), -1, &mut lr, 0);
@@ -735,17 +762,75 @@ pub(super) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u32, w: usize
             let mut tr = win32::Rect { left: px(10), top: px(26), right: rc.right - px(10), bottom: rc.bottom - px(8) };
             let wtext = wide(&text);
             DrawTextW(hdc, wtext.as_ptr(), -1, &mut tr, 0x0010); // DT_WORDBREAK
+            // 右上の × (常時表示。クリックでペアごと閉じる)
+            let mut xr = callout_close_rect(&rc);
+            let xtext = wide("×");
+            // DT_CENTER | DT_VCENTER | DT_SINGLELINE
+            DrawTextW(hdc, xtext.as_ptr(), -1, &mut xr, 0x0001 | 0x0004 | 0x0020);
             if old_font != 0 {
                 SelectObject(hdc, old_font);
             }
             EndPaint(hwnd, &ps);
             0
         }
+        WM_LBUTTONDOWN => {
+            let (x, y) = mouse_client(l);
+            let mut rc = win32::Rect::default();
+            GetClientRect(hwnd, &mut rc);
+            let xr = callout_close_rect(&rc);
+            if x >= xr.left && x < xr.right && y >= xr.top && y < xr.bottom {
+                close_callout_pair(hwnd);
+            } else {
+                // ドラッグ開始 (強調枠はターゲット位置に残る)
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                let mut wr = win32::Rect::default();
+                GetWindowRect(hwnd, &mut wr);
+                *CALLOUT_DRAG.lock().unwrap() = Some((hwnd, pt.x - wr.left, pt.y - wr.top));
+                SetCapture(hwnd);
+            }
+            0
+        }
+        WM_MOUSEMOVE => {
+            let drag = *CALLOUT_DRAG.lock().unwrap();
+            if let Some((h, dx, dy)) = drag {
+                if h == hwnd {
+                    let mut pt = POINT::default();
+                    let _ = GetCursorPos(&mut pt);
+                    // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+                    SetWindowPos(hwnd, 0, pt.x - dx, pt.y - dy, 0, 0, 0x0001 | 0x0004 | 0x0010);
+                }
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            let mut drag = CALLOUT_DRAG.lock().unwrap();
+            if drag.map(|(h, _, _)| h) == Some(hwnd) {
+                *drag = None;
+                drop(drag);
+                ReleaseCapture();
+            }
+            0
+        }
+        WM_CAPTURECHANGED => {
+            // キャプチャは既に移っているので ReleaseCapture は
+            // 呼ばず状態だけ落とす (移った先を奪わないため)
+            let mut drag = CALLOUT_DRAG.lock().unwrap();
+            if drag.map(|(h, _, _)| h) == Some(hwnd) {
+                *drag = None;
+            }
+            0
+        }
         WM_TIMER => {
-            DestroyWindow(hwnd);
+            close_callout_pair(hwnd);
             0
         }
         WM_DESTROY => {
+            let mut drag = CALLOUT_DRAG.lock().unwrap();
+            if drag.map(|(h, _, _)| h) == Some(hwnd) {
+                *drag = None;
+            }
+            drop(drag);
             CALLOUT_DATA.lock().unwrap().remove(&hwnd);
             CALLOUTS.lock().unwrap().retain(|_, e| e.0 != hwnd);
             0
