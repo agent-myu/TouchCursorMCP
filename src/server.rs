@@ -547,7 +547,6 @@ fn serve(shared: Arc<Shared>, profile: ListenerProfile, is_main: bool) {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let mut bearer_authed = false;
     if profile.gate_required {
         log_line(&format!(
             "[TouchCursorMCP] listening on {} (public, gated)",
