@@ -150,7 +150,8 @@ one PNG per pin in the same order; "include_images": false
 skips images, "id" fetches one pin, "clear": true removes all
 pins after fetching. Read-only, no operation permission needed.
 Pins vanish when sharing stops or the scope changes, or when
-the owner clicks the pin badge),
+the owner clicks the pin badge; dragging the badge moves
+the pin and re-captures it),
 `ui_text {"name": "..."}` (read one element's text via Text/Value
 pattern; password fields refused; read permission only)
 and `ui_invoke {"name": "...", "action": "invoke"}` (UI Automation —

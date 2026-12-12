@@ -898,6 +898,22 @@ static PIN_MODE: Mutex<bool> = Mutex::new(false);
 static PIN_WINDOWS: std::sync::LazyLock<Mutex<std::collections::HashMap<u32, (Hwnd, Hwnd)>>> =
     std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
+/// バッジのドラッグ移動中状態。5px 以上動いたら移動、
+/// 未満で離したらクリック (削除) として扱う
+#[derive(Clone, Copy)]
+struct PinDrag {
+    id: u32,
+    hwnd: Hwnd,
+    frame: Hwnd,
+    start_cursor: (i32, i32),
+    badge_origin: (i32, i32),
+    pin_origin: (i32, i32),
+    w: i32,
+    h: i32,
+    moved: bool,
+}
+static PIN_DRAG: Mutex<Option<PinDrag>> = Mutex::new(None);
+
 /// ピン配置モードを開始する (共有中のみ)。既存の矩形選択
 /// オーバーレイを兼用し、クリック=点 / ドラッグ=矩形
 pub(super) unsafe fn begin_pin_select(hwnd: Hwnd) {
@@ -922,7 +938,7 @@ pub(super) unsafe fn begin_pin_select(hwnd: Hwnd) {
     }
 }
 
-/// ピン窓を全部閉じ、データも空にして id を 1 に戻す
+/// ピン窓を全部閉じ、データも空にする (id 連番は継続)
 /// (共有停止・範囲変更・全消し・get_pins clear で共用)
 pub(super) unsafe fn clear_all_pins(_hwnd: Hwnd) {
     let all: Vec<(Hwnd, Hwnd)> = PIN_WINDOWS.lock().unwrap().drain().map(|(_, v)| v).collect();
@@ -1017,7 +1033,7 @@ unsafe fn place_pin(start: (i32, i32), cur: (i32, i32)) {
         pinned_at: std::time::Instant::now(),
     });
     show_pin_windows(id, x, y, w, h);
-    set_status(main, &format!("ピン #{} を置きました（バッジをクリックで削除）", id));
+    set_status(main, &format!("ピン #{} を置きました（バッジをクリックで削除、ドラッグで移動）", id));
     log_line(&format!("pin #{} placed: ({}, {}) {}x{}", id, x, y, w, h));
 }
 
@@ -1138,19 +1154,178 @@ pub(super) unsafe extern "system" fn pin_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             0
         }
         WM_LBUTTONDOWN => {
-            let id = PIN_WINDOWS.lock().unwrap().iter()
-                .find(|(_, e)| e.0 == hwnd).map(|(id, _)| *id);
-            if let Some(id) = id {
-                remove_pin(id);
+            // ここでは消さない。5px 未満で離したらクリック削除、
+            // 以上動かしたらドラッグ移動＋再撮影 (WM_LBUTTONUP)
+            let found = PIN_WINDOWS.lock().unwrap().iter()
+                .find(|(_, e)| e.0 == hwnd).map(|(id, e)| (*id, e.1));
+            if let Some((id, frame)) = found {
+                let pin = shared().pins.lock().unwrap().iter()
+                    .find(|pin| pin.id == id).map(|pin| (pin.x, pin.y, pin.w, pin.h));
+                if let Some((x, y, w, h)) = pin {
+                    let mut pt = POINT::default();
+                    let _ = GetCursorPos(&mut pt);
+                    let mut wr = win32::Rect::default();
+                    GetWindowRect(hwnd, &mut wr);
+                    *PIN_DRAG.lock().unwrap() = Some(PinDrag {
+                        id, hwnd, frame,
+                        start_cursor: (pt.x, pt.y),
+                        badge_origin: (wr.left, wr.top),
+                        pin_origin: (x, y),
+                        w, h, moved: false,
+                    });
+                    SetCapture(hwnd);
+                }
+            }
+            0
+        }
+        WM_MOUSEMOVE => {
+            let drag = {
+                let mut guard = PIN_DRAG.lock().unwrap();
+                match guard.as_mut() {
+                    Some(d) if d.hwnd == hwnd => {
+                        let mut pt = POINT::default();
+                        let _ = GetCursorPos(&mut pt);
+                        let (dx, dy) = (pt.x - d.start_cursor.0, pt.y - d.start_cursor.1);
+                        if dx.abs() >= 5 || dy.abs() >= 5 {
+                            d.moved = true;
+                        }
+                        if d.moved { Some((*d, dx, dy)) } else { None }
+                    }
+                    _ => None,
+                }
+            };
+            if let Some((d, dx, dy)) = drag {
+                // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+                SetWindowPos(hwnd, 0, d.badge_origin.0 + dx, d.badge_origin.1 + dy, 0, 0, 0x0001 | 0x0004 | 0x0010);
+                if d.frame != 0 {
+                    SetWindowPos(d.frame, 0, d.pin_origin.0 + dx, d.pin_origin.1 + dy, 0, 0, 0x0001 | 0x0004 | 0x0010);
+                }
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            let drag = {
+                let mut guard = PIN_DRAG.lock().unwrap();
+                if guard.map(|d| d.hwnd) == Some(hwnd) { guard.take() } else { None }
+            };
+            if let Some(d) = drag {
+                ReleaseCapture();
+                if d.moved {
+                    let mut pt = POINT::default();
+                    let _ = GetCursorPos(&mut pt);
+                    finish_pin_drag(d, pt.x - d.start_cursor.0, pt.y - d.start_cursor.1);
+                } else {
+                    remove_pin(d.id);
+                }
+            }
+            0
+        }
+        WM_CAPTURECHANGED => {
+            // キャプチャは既に移っているので ReleaseCapture は
+            // 呼ばず状態だけ落とす (callout_proc と同じ流儀)。
+            // 移動途中のバッジ位置はそのまま残るが、ピンの
+            // データは元のまま (次回ドラッグの起点は実位置)
+            let mut guard = PIN_DRAG.lock().unwrap();
+            if guard.map(|d| d.hwnd) == Some(hwnd) {
+                *guard = None;
             }
             0
         }
         WM_DESTROY => {
+            {
+                let mut guard = PIN_DRAG.lock().unwrap();
+                if guard.map(|d| d.hwnd) == Some(hwnd) {
+                    *guard = None;
+                }
+            }
             for e in PIN_WINDOWS.lock().unwrap().values_mut() {
                 if e.0 == hwnd { e.0 = 0; }
             }
             0
         }
         _ => DefWindowProcW(hwnd, msg, w, l),
+    }
+}
+
+/// バッジのドラッグ移動を確定する (GUI スレッド)。新しい
+/// 位置を共有範囲内へクランプし、切り抜きを撮り直して
+/// ピンのデータを更新する。失敗したら元の位置へ戻す
+unsafe fn finish_pin_drag(d: PinDrag, dx: i32, dy: i32) {
+    let main = *MAIN_HWND.lock().unwrap();
+    let s = shared();
+    let revert = |d: &PinDrag| {
+        SetWindowPos(d.hwnd, 0, d.badge_origin.0, d.badge_origin.1, 0, 0, 0x0001 | 0x0004 | 0x0010);
+        if d.frame != 0 {
+            SetWindowPos(d.frame, 0, d.pin_origin.0, d.pin_origin.1, 0, 0, 0x0001 | 0x0004 | 0x0010);
+        }
+    };
+    if !s.sharing.load(std::sync::atomic::Ordering::Relaxed) {
+        revert(&d);
+        return;
+    }
+    let Some(scope) = s.scope_rect() else {
+        revert(&d);
+        set_status(main, "共有範囲が取得できないためピンを移動できませんでした");
+        return;
+    };
+    // 点は範囲内の 1 点へ、矩形は全体が範囲内に収まる位置へ
+    let nx = (d.pin_origin.0 + dx).clamp(scope.left, (scope.right - d.w.max(1)).max(scope.left));
+    let ny = (d.pin_origin.1 + dy).clamp(scope.top, (scope.bottom - d.h.max(1)).max(scope.top));
+    let (adx, ady) = (nx - d.pin_origin.0, ny - d.pin_origin.1);
+    SetWindowPos(d.hwnd, 0, d.badge_origin.0 + adx, d.badge_origin.1 + ady, 0, 0, 0x0001 | 0x0004 | 0x0010);
+    if d.frame != 0 {
+        SetWindowPos(d.frame, 0, nx, ny, 0, 0, 0x0001 | 0x0004 | 0x0010);
+    }
+    // クロップ範囲は配置時と同じ規則 (点は周囲 320x320、
+    // 矩形は余白 +24px、共有範囲内へクランプ)
+    let want = if d.w == 0 {
+        win32::Rect { left: nx - 160, top: ny - 160, right: nx + 160, bottom: ny + 160 }
+    } else {
+        win32::Rect { left: nx - 24, top: ny - 24, right: nx + d.w + 24, bottom: ny + d.h + 24 }
+    };
+    let Some(clipped) = touchcursor_mcp::capture::clip_subrect(
+        scope.left, scope.top, scope.width(), scope.height(),
+        Some(want.left - scope.left), Some(want.top - scope.top),
+        Some(want.width()), Some(want.height()),
+    ) else {
+        revert(&d);
+        set_status(main, "ピンの切り抜き範囲が取れませんでした");
+        return;
+    };
+    let crop = win32::Rect { left: clipped.left, top: clipped.top, right: clipped.right, bottom: clipped.bottom };
+    // callout_in_capture が ON のときはバッジ/枠が写り込むので
+    // 撮影の間だけ隠す (OFF のときはキャプチャ除外済み)
+    let hide = *s.callout_in_capture.lock().unwrap();
+    if hide {
+        ShowWindow(d.hwnd, 0); // SW_HIDE
+        if d.frame != 0 { ShowWindow(d.frame, 0); }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let captured = win32::capture_rect(crop)
+        .and_then(|(rgb, cw, ch)| crate::tools::encode_capture(rgb, cw, ch, None, "png")
+            .map(|(bytes, _, _, _)| bytes));
+    if hide {
+        ShowWindow(d.hwnd, 4); // SW_SHOWNOACTIVATE
+        if d.frame != 0 { ShowWindow(d.frame, 4); }
+    }
+    match captured {
+        Ok(image_png) => {
+            let mut pins = s.pins.lock().unwrap();
+            if let Some(pin) = pins.iter_mut().find(|pin| pin.id == d.id) {
+                pin.x = nx;
+                pin.y = ny;
+                pin.crop_rect = crop;
+                pin.image_png = image_png;
+                pin.pinned_at = std::time::Instant::now();
+            }
+            drop(pins);
+            set_status(main, &format!("ピン #{} を移動しました（バッジをクリックで削除、ドラッグで移動）", d.id));
+            log_line(&format!("pin #{} moved: ({}, {}) {}x{}", d.id, nx, ny, d.w, d.h));
+        }
+        Err(e) => {
+            revert(&d);
+            set_status(main, "ピンの切り抜きに失敗したため移動を取り消しました");
+            log_line(&format!("pin #{} move capture failed: {}", d.id, e));
+        }
     }
 }
