@@ -69,6 +69,14 @@ pub struct InvokeOutcome {
     pub control_type: String,
 }
 
+/// ui_text の結果 (F5)
+pub struct TextOutcome {
+    pub element_name: String,
+    pub control_type: String,
+    pub text: String,
+    pub truncated: bool,
+}
+
 /// ui_list 用: 窓ごとに UIA の応答を調べ、入力と同じ順で返す。
 /// 期限までに報告の無かった窓は responded = false で埋める
 /// (1 つの窓の無応答で、他の窓の結果まで失わないため、結果は
@@ -172,6 +180,29 @@ pub fn invoke_on_element(
     }
 }
 
+/// ui_text 用 (F5): 対象要素をその場で引き直し、TextPattern
+/// (無ければ ValuePattern) で本文を読む。パスワード欄は拒否。
+/// 門番は UIA 読取のみ (操作チェック不要)
+pub fn read_text_on_element(
+    hwnd: i64,
+    query: &uia::TargetQuery,
+    max_chars: i32,
+    timeout: Duration,
+    region: Option<uia::UiRect>,
+    deadline: Instant,
+    still_allowed: Arc<dyn Fn() -> bool + Send + Sync>,
+) -> Result<TextOutcome, String> {
+    #[cfg(windows)]
+    {
+        win::read_text_on_element(hwnd, query, max_chars, timeout, region, deadline, still_allowed)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd, query, max_chars, timeout, region, deadline, still_allowed);
+        Err("UI Automation is only available on Windows".into())
+    }
+}
+
 #[cfg(windows)]
 mod win {
     use super::*;
@@ -183,9 +214,11 @@ mod win {
     use windows::Win32::UI::Accessibility::{
         IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
         IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
-        IUIAutomationTransformPattern, IUIAutomationTreeWalker, IUIAutomationValuePattern,
+        IUIAutomationTextPattern, IUIAutomationTransformPattern, IUIAutomationTreeWalker,
+        IUIAutomationValuePattern,
         IUIAutomationWindowPattern, CUIAutomation, TreeScope_Descendants,
         UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_SelectionItemPatternId,
+        UIA_TextPatternId,
         UIA_TogglePatternId, UIA_TransformPatternId, UIA_ValuePatternId, UIA_WindowPatternId,
         WindowVisualState_Normal,
     };
@@ -555,6 +588,145 @@ mod win {
                     .into(),
             ),
         }
+    }
+
+
+    pub fn read_text_on_element(
+        hwnd: i64,
+        query: &uia::TargetQuery,
+        max_chars: i32,
+        timeout: Duration,
+        region: Option<uia::UiRect>,
+        deadline: Instant,
+        still_allowed: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<TextOutcome, String> {
+        let Some(guard) = try_acquire_worker() else {
+            return Err(
+                "UI Automation is busy (too many concurrent UIA operations); try again shortly"
+                    .into(),
+            );
+        };
+        let (tx, rx) = mpsc::channel::<Result<TextOutcome, String>>();
+        let query = query.clone();
+        std::thread::spawn(move || {
+            let _guard = guard;
+            let result = unsafe {
+                do_read_text(hwnd, &query, max_chars, region, deadline, &still_allowed)
+            };
+            let _ = tx.send(result);
+        });
+        match rx.recv_timeout(timeout) {
+            Ok(r) => r,
+            Err(_) => Err("ui_text timed out".into()),
+        }
+    }
+
+    unsafe fn do_read_text(
+        hwnd: i64,
+        query: &uia::TargetQuery,
+        max_chars: i32,
+        region: Option<uia::UiRect>,
+        deadline: Instant,
+        still_allowed: &Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<TextOutcome, String> {
+        let cancelled = || Instant::now() >= deadline || !still_allowed();
+        if cancelled() {
+            return Err("ui_text was cancelled (timed out or permission revoked)".into());
+        }
+        let (_com, uia) = new_uia()?;
+        let root = element_from_hwnd(&uia, hwnd)?;
+        let walker = uia
+            .ControlViewWalker()
+            .map_err(|e| format!("UI Automation walker unavailable: {}", e))?;
+        let mut found: Vec<(IUIAutomationElement, String, String)> = Vec::new();
+        let mut visited = 0usize;
+        let mut capped = false;
+        let mut aborted = false;
+        traverse(&walker, &root, SEARCH_MAX_DEPTH, &mut |el, _depth| {
+            visited += 1;
+            if visited > SEARCH_MAX_VISITED {
+                capped = true;
+                return false;
+            }
+            if cancelled() {
+                aborted = true;
+                return false;
+            }
+            let name = el.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+            let ct = uia::control_type_name(el.CurrentControlType().map(|c| c.0).unwrap_or(0));
+            if query.matches(&name, &ct) {
+                if let Some(region) = region {
+                    let in_region = el
+                        .CurrentBoundingRectangle()
+                        .map(|r| {
+                            uia::element_in_region(
+                                uia::UiRect {
+                                    left: r.left,
+                                    top: r.top,
+                                    right: r.right,
+                                    bottom: r.bottom,
+                                },
+                                region,
+                            )
+                        })
+                        .unwrap_or(false);
+                    if !in_region {
+                        return true;
+                    }
+                }
+                found.push((el.clone(), name, ct));
+            }
+            true
+        });
+        if aborted {
+            return Err("ui_text was cancelled (timed out or permission revoked)".into());
+        }
+        let (el, name, ct) = match uia::pick_unique(found) {
+            Ok(p) => p,
+            Err(f) => {
+                let mut msg = f.describe(query);
+                if capped {
+                    msg.push_str(" (the search hit its size cap; narrow the query)");
+                }
+                return Err(msg);
+            }
+        };
+        if el.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false) {
+            return Err("refusing to read a password field".into());
+        }
+        if cancelled() {
+            return Err("ui_text was cancelled (timed out or permission revoked)".into());
+        }
+        // TextPattern 優先、無ければ ValuePattern (単一行入力欄)
+        let text = if let Ok(p) =
+            el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+        {
+            let range = p
+                .DocumentRange()
+                .map_err(|e| format!("DocumentRange failed: {}", e))?;
+            range
+                .GetText(max_chars)
+                .map(|b| b.to_string())
+                .map_err(|e| format!("GetText failed: {}", e))?
+        } else if let Ok(p) =
+            el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+        {
+            p.CurrentValue()
+                .map(|b| b.to_string())
+                .map_err(|e| format!("CurrentValue failed: {}", e))?
+        } else {
+            return Err(
+                "element does not support Text or Value pattern (no readable text)".into(),
+            );
+        };
+        let truncated = text.chars().count() >= max_chars as usize;
+        let text: String = text.chars().take(max_chars as usize).collect();
+        Ok(TextOutcome {
+            element_name: name,
+            control_type: ct,
+            text,
+            truncated,
+        })
     }
 
     unsafe fn do_invoke(

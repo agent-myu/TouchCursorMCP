@@ -128,7 +128,9 @@ add `"secure": true` for secrets),
 `ime_status` (read the foreground window's IME state — open/closed
 and the conversion mode; read-only, never changes the state — see
 the IME notes below),
-`ui_list`, `ui_detail {"title_contains": "...", "name_contains": "..."}`
+`ui_list`, `ui_detail {"title_contains": "...", "name_contains": "..."}`,
+`ui_text {"name": "..."}` (read one element's text via Text/Value
+pattern; password fields refused; read permission only)
 and `ui_invoke {"name": "...", "action": "invoke"}` (UI Automation —
 see the dedicated section below; the client passes these through
 like any other tool).

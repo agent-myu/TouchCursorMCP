@@ -427,6 +427,12 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   要素は「地図」であり、実際の操作は返された矩形を使った
   通常の入力ツールで行う (ピクセル経路の scope・遮蔽の
   意味論を保つため)
+- ui_text … {name} で要素 1 つの本文を読む (F5)。TextPattern の
+  DocumentRange 優先、無ければ ValuePattern (単一行入力欄)。
+  パスワード欄は常に拒否。max_chars 既定 20000・上限 100000、
+  打ち切りは truncated で申告。内容はログに残さず文字数のみ。
+  門番は UIA 読取のみ (操作チェック不要)。対象の窓・要素の
+  照合規則は ui_invoke と同じ
 - ui_invoke … {name, action} で、1 窓の中の要素 1 つを UIA
   パターンで直接操作する。**ピクセル経路を通らない**: 他の
   窓に隠れた要素や画面外 (is_offscreen) の要素にもそのまま
@@ -454,7 +460,7 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   実行直前に確認してパターンを実行しない (H-3)。UIA
   ワーカーの同時稼働には上限 (4) があり、超過時は即
   busy エラーを返す
-- UIA の門番 (ui_list / ui_detail / ui_invoke 共通): 共有中に
+- UIA の門番 (ui_list / ui_detail / ui_text / ui_invoke 共通): 共有中に
   加えて、ピッカーのチェックが要る。チェックは「UIA」タブに
   あり、見出し「UI Automation の使用 (見えていない要素も
   対象になります)」の下に 3 つ並ぶ。読み取りは「読取を有効に

@@ -1212,6 +1212,70 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
                 Err(e) => err_logged(name, e),
             }
         }
+        "ui_text" => {
+            // F5: 1 要素の本文を読む (TextPattern、無ければ
+            // ValuePattern)。門番は UIA 読取のみ。内容はログに
+            // 残さず文字数だけ出す
+            if let Err(e) = uia_gate(shared, &scope) {
+                return err_logged(name, e);
+            }
+            let Some(elem_name) = args.get("name").and_then(|v| v.as_str()) else {
+                return err_logged(name, "name is required".into());
+            };
+            let max_chars = get_i("max_chars").unwrap_or(20_000).clamp(1, 100_000) as i32;
+            let target = match uia_target_window(shared, &scope, args) {
+                Ok(w) => w,
+                Err(e) => return err_logged(name, e),
+            };
+            let query = uia::TargetQuery {
+                name: elem_name.to_string(),
+                contains: args
+                    .get("name_contains")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                control_type: args
+                    .get("control_type")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string()),
+            };
+            let timeout = std::time::Duration::from_secs(6);
+            let still_allowed = {
+                let sharing = shared.sharing.clone();
+                std::sync::Arc::new(move || {
+                    sharing.load(std::sync::atomic::Ordering::SeqCst)
+                })
+            };
+            match uia_client::read_text_on_element(
+                target.hwnd,
+                &query,
+                max_chars,
+                timeout,
+                scope_region(shared, &scope),
+                std::time::Instant::now() + timeout,
+                still_allowed,
+            ) {
+                Ok(out) => {
+                    log_line(&format!(
+                        "ui_text: \"{}\" element \"{}\" ({}) {} chars{}",
+                        target.title,
+                        out.element_name,
+                        out.control_type,
+                        out.text.chars().count(),
+                        if out.truncated { " (truncated)" } else { "" }
+                    ));
+                    tool_text(
+                        serde_json::json!({
+                            "hwnd": target.hwnd, "title": target.title,
+                            "element": out.element_name,
+                            "control_type": out.control_type,
+                            "text": out.text, "truncated": out.truncated
+                        })
+                        .to_string(),
+                    )
+                }
+                Err(e) => err_logged(name, e),
+            }
+        }
         "clipboard_read" => {
             // F4: 持ち主が共有タブで許可したときだけ。内容は
             // ログに残さず文字数だけ出す (秘密情報が入り得る)
@@ -1404,6 +1468,7 @@ pub fn tools_list() -> serde_json::Value {
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name_contains": {"type": "string"}, "control_type": {"type": "string"}, "max_depth": {"type": "integer"}, "max_items": {"type": "integer"}}), serde_json::json!([]))},
             {"name": "ui_invoke", "description": "Act on ONE UI Automation element via its pattern - NOT via pixel input. The element is re-resolved at execution time within one window (hwnd or title_contains; in window scope the shared window is the default and the only target), matched by name (exact match unless name_contains is true) plus optional control_type; the call fails if zero or several elements match. Actions: invoke (Invoke pattern), toggle (Toggle), expand / collapse (ExpandCollapse), select (SelectionItem), set_value (Value; requires \"value\"), move (Transform; requires \"x\" and \"y\" as absolute screen coordinates, optional \"width\" / \"height\" keep the current size when omitted - use it on the window element itself to move a window), restore (Window pattern; un-minimizes the window element itself). This bypasses the pixel path entirely: it can act on covered or off-screen elements. In region scope the target window must overlap the shared region, and only elements whose bounding-rect center lies inside the region can match; in region / monitor scope a move destination is refused unless the moved element's center stays inside the shared scope. In region / monitor scope a minimized window is not a target for reading or operation - except that restore may be used on it when the owner has enabled bringing minimized windows to the front; after a restore the normal scope rules apply to its real rectangle. Requires BOTH UI Automation and UIA operation to be enabled by the owner in the bridge window.",
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name": {"type": "string"}, "name_contains": {"type": "boolean"}, "control_type": {"type": "string"}, "action": {"type": "string", "enum": ["invoke", "toggle", "expand", "collapse", "select", "set_value", "move", "restore"]}, "value": {"type": "string"}, "x": {"type": "integer"}, "y": {"type": "integer"}, "width": {"type": "integer"}, "height": {"type": "integer"}}), serde_json::json!(["name", "action"]))},
+            {"name": "ui_text", "description": "Read the text content of ONE UI Automation element (Text pattern DocumentRange, falling back to Value pattern for single-line fields). Element is resolved like ui_invoke (name exact unless name_contains, optional control_type, within one window); zero or several matches fail. Password fields are always refused. max_chars defaults to 20000, capped at 100000; truncated flag set when cut. Content is never written to the action log (only the character count). Requires UI Automation read enabled by the owner; operation permission is NOT required."},
             {"name": "clipboard_read", "description": "Read the clipboard text (up to 100000 characters, truncated flag set when cut). Returns {text, truncated}; text is null when the clipboard holds no text. The content is never written to the action log (only the character count). Requires the owner to have enabled clipboard reading in the TouchCursorMCP window (Sharing tab); disabled by default.",
              "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},
             {"name": "clipboard_write", "description": "Write text to the clipboard (up to 100000 characters) so it can be pasted with key ctrl+v - much faster and more reliable than type_text for long text. Pass \"secure\": true for secrets: the content is then excluded from clipboard history, cloud sync and monitoring, and the action log records only the character count. Requires the owner to have enabled clipboard writing in the TouchCursorMCP window (Sharing tab); disabled by default.",
