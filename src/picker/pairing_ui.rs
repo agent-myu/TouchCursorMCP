@@ -88,14 +88,47 @@ pub(super) unsafe fn refresh_gate_ui(hwnd: Hwnd) {
 pub(super) static PUB_TOKEN_SHOWN_AT: std::sync::Mutex<Option<std::time::Instant>> =
     std::sync::Mutex::new(None);
 
+/// いまコピーできるトークンがどちらのコピーボタンか
+/// (ID_PUB_TOKEN_COPY / 291、無ければ 0)。残り秒数を
+/// そのボタンの左だけに出すための記録
+pub(super) static PUB_TOKEN_COPY_ID: std::sync::Mutex<i32> = std::sync::Mutex::new(0);
+
+/// コピーボタン左の残り秒数表示を現在値に合わせる。
+/// 1 秒タイマーと発行直後に呼ぶ
+pub(super) unsafe fn refresh_copy_countdown(hwnd: Hwnd) {
+    let text = match *PUB_TOKEN_SHOWN_AT.lock().unwrap() {
+        Some(t) => {
+            let remain = 60i64 - t.elapsed().as_secs() as i64;
+            if remain > 0 {
+                format!("({})", remain)
+            } else {
+                String::new()
+            }
+        }
+        None => String::new(),
+    };
+    let active = *PUB_TOKEN_COPY_ID.lock().unwrap();
+    for (id, copy_id) in [(ID_PUB_COUNTDOWN, ID_PUB_TOKEN_COPY), (ID_NAMED_COUNTDOWN, 291)] {
+        let h = GetDlgItem(hwnd, id);
+        if h != 0 {
+            SetWindowTextW(
+                h,
+                wide(if active == copy_id { &text } else { "" }).as_ptr(),
+            );
+        }
+    }
+}
+
 /// 発行トークンの表示欄を消し、表示時刻の記録も落とす。
 /// タブ切替・最小化・非表示・60 秒経過のタイミングで呼ぶ
 pub(super) unsafe fn clear_pub_token_edit(hwnd: Hwnd) {
     *PUB_TOKEN_SHOWN_AT.lock().unwrap() = None;
+    *PUB_TOKEN_COPY_ID.lock().unwrap() = 0;
     let edit = GetDlgItem(hwnd, ID_PUB_TOKEN_EDIT);
     if edit != 0 {
         SetWindowTextW(edit, wide("").as_ptr()); EnableWindow(GetDlgItem(hwnd, ID_PUB_TOKEN_COPY), 0); EnableWindow(GetDlgItem(hwnd, 291), 0);
     }
+    refresh_copy_countdown(hwnd);
 }
 
 /// テキストをクリップボードへ入れる。失敗したら false。

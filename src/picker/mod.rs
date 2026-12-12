@@ -193,6 +193,9 @@ const ID_PUB_TOKEN_EDIT: i32 = 267;
 const ID_PUB_NOTE: i32 = 268;
 /// 発行したトークンのコピーボタン
 const ID_PUB_TOKEN_COPY: i32 = 269;
+/// コピーボタン左の残り秒数表示 (ゲート / 名前付き)
+const ID_PUB_COUNTDOWN: i32 = 292;
+const ID_NAMED_COUNTDOWN: i32 = 293;
 /// 手動鍵登録 (C6): 公開鍵貼り付け欄・名前欄・登録ボタン
 const ID_KEY_MANUAL_LABEL: i32 = 270;
 const ID_KEY_MANUAL_EDIT: i32 = 271;
@@ -973,9 +976,10 @@ pub fn run(shared: Arc<Shared>) {
         child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 88, 98, 64, 22, ID_PUB_PORT_EDIT); // ES_NUMBER | WS_BORDER
         child(hwnd, "STATIC", "", 0, 16, 128, 368, 20, ID_PUB_STATE);
         child(hwnd, "BUTTON", "再起動して反映", 0, 254, 98, 130, 28, ID_PUB_RESTART);
-        // ラベル幅は右端のコピーボタン (x=340) に被らない幅にする。
-        // 被るとラベルの再描画でコピーボタンが塗り潰されて見えなくなる
-        child(hwnd, "STATIC", "ゲートトークン: 未発行", 0, 16, 164, 316, 20, ID_PUB_TOKEN_LABEL);
+        // ラベル幅は残り秒数 (x=292) とコピーボタン (x=340) に
+        // 被らない幅にする。被るとラベルの再描画で塗り潰される
+        child(hwnd, "STATIC", "ゲートトークン: 未発行", 0, 16, 164, 272, 20, ID_PUB_TOKEN_LABEL);
+        child(hwnd, "STATIC", "", 0x0002, 292, 164, 44, 20, ID_PUB_COUNTDOWN); // SS_RIGHT
         child(hwnd, "BUTTON", "発行", 0, 76, 188, 150, 26, ID_PUB_TOKEN_NEW);
         child(hwnd, "BUTTON", "無効化", 0, 234, 188, 150, 26, ID_PUB_TOKEN_REVOKE);
         // 発行したトークンはこの欄に一度だけ出す (ini には
@@ -989,10 +993,11 @@ pub fn run(shared: Arc<Shared>) {
         child(hwnd, "STATIC", "名前付きトークン", 0, 16, 312, 200, 20, ID_NAMED_LABEL);
         child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 334, 260, 64, ID_NAMED_LIST);
         child(hwnd, "BUTTON", "選択を削除", 0, 284, 334, 100, 28, ID_NAMED_DELETE);
-        let named_name_edit = child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 404, 240, 22, ID_NAMED_NAME);
+        let named_name_edit = child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 404, 232, 22, ID_NAMED_NAME);
         // EM_SETCUEBANNER: 認証タブの名前欄と同じ薄文字 (こちらは必須)
         SendMessageW(named_name_edit, 0x1501, 1, wide("名前（必須）").as_ptr() as isize);
-        child(hwnd, "BUTTON", "発行", 0, 264, 403, 76, 24, ID_NAMED_ADD);
+        child(hwnd, "BUTTON", "発行", 0, 256, 403, 48, 24, ID_NAMED_ADD);
+        child(hwnd, "STATIC", "", 0x0002, 306, 407, 30, 20, ID_NAMED_COUNTDOWN); // SS_RIGHT
         let named_copy = child(hwnd, "BUTTON", "\u{e8c8}", 0, 340, 403, 44, 24, 291);
         let icon_font2 = CreateFontW(-px(16), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, wide("Segoe Fluent Icons").as_ptr());
         SendMessageW(named_copy, WM_SETFONT, icon_font2 as usize, 1); EnableWindow(named_copy, 0);

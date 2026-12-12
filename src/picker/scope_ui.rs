@@ -293,6 +293,8 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         ID_NAMED_LABEL,
         290,
         291,
+        ID_PUB_COUNTDOWN,
+        ID_NAMED_COUNTDOWN,
     ] {
         ShowWindow(GetDlgItem(hwnd, id), if pub_tab { 5 } else { 0 });
     }
