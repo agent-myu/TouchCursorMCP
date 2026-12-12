@@ -1095,10 +1095,10 @@ pub fn run(shared: Arc<Shared>) {
         child(hwnd, "STATIC", "", 0, 16, 98, 196, 42, ID_SET_UPDATE_STATUS);
         child(hwnd, "BUTTON", "アップデートを確認", 0, 220, 100, 164, 28, ID_SET_UPDATE);
         child(hwnd, "BUTTON", "Windows の起動時に自動で立ち上げる", 0x00000003, 16, 152, 330, 22, ID_SET_AUTOSTART); // BS_AUTOCHECKBOX
-        child(hwnd, "BUTTON", "callout をキャプチャに含める", 0x00000003, 16, 182, 330, 22, ID_CALLOUT_CAPTURE); // BS_AUTOCHECKBOX
-        child(hwnd, "BUTTON", "callout 枠色", 0, 16, 212, 116, 28, ID_CALLOUT_COLOR);
-        child(hwnd, "BUTTON", "callout 地色", 0, 140, 212, 116, 28, ID_CALLOUT_BG);
-        child(hwnd, "BUTTON", "callout 文字色", 0, 264, 212, 116, 28, ID_CALLOUT_TEXT);
+        child(hwnd, "BUTTON", "吹き出しをキャプチャに含める", 0x00000003, 16, 182, 330, 22, ID_CALLOUT_CAPTURE); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "吹き出し枠色", 0, 16, 212, 116, 28, ID_CALLOUT_COLOR);
+        child(hwnd, "BUTTON", "吹き出し地色", 0, 140, 212, 116, 28, ID_CALLOUT_BG);
+        child(hwnd, "BUTTON", "吹き出し文字色", 0, 264, 212, 116, 28, ID_CALLOUT_TEXT);
         if autostart_enabled() {
             SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_SETCHECK as u32, 1, 0);
         }
