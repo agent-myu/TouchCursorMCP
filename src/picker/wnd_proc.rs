@@ -35,6 +35,15 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             // ための同方式の拡張)
             let (bg, text) = *THEME_COLORS.lock().unwrap();
             SetTextColor(w as isize, text);
+            // タブページ上のラベル/チェックは背景を透明にして
+            // ページ色に馴染ませる (窓の地色で塗ると白く浮く)。
+            // 状態行 (タブ外) と入力欄/一覧は従来どおり
+            if (msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLORBTN)
+                && GetDlgCtrlID(l) != ID_STATUS
+            {
+                SetBkMode(w as isize, 1); // TRANSPARENT
+                return GetStockObject(5); // NULL_BRUSH
+            }
             SetBkColor(w as isize, bg);
             *THEME_BRUSH.lock().unwrap()
         }

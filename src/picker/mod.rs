@@ -350,6 +350,8 @@ extern "system" {
     fn GetWindowTextW(hwnd: Hwnd, text: *mut u16, max: i32) -> i32;
     fn SetClassLongPtrW(hwnd: Hwnd, index: i32, new_long: isize) -> isize;
     fn GetDlgItem(hwnd: Hwnd, id: i32) -> Hwnd;
+    fn GetDlgCtrlID(hwnd: Hwnd) -> i32;
+    fn GetStockObject(index: i32) -> isize;
     fn EnableWindow(hwnd: Hwnd, enable: i32) -> i32;
     fn PostQuitMessage(code: i32);
     fn DestroyWindow(hwnd: Hwnd) -> i32;
@@ -799,7 +801,7 @@ pub fn run(shared: Arc<Shared>) {
             dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
             dwICC: ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES | ICC_UPDOWN_CLASS,
         });
-        let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 470, ID_TAB);
+        let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 462, ID_TAB);
         for (i, label) in ["共有", "認証", "公開", "UIA", "ログ", "設定"].iter().enumerate() {
             let mut text = wide(label);
             let item = TcItemW {
