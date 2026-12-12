@@ -1278,7 +1278,7 @@ pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde
         }
         "callout" => {
             // F9: 画面上に指差し吹き出しを出す。入力注入は
-            // しないので閲覧のみでも使える。常に最大1個、
+            // しないので閲覧のみでも使える。1人1個・複数人同時可、
             // 自動消滅、キャプチャには映らない
             let (mut x, mut y, mut ew, mut eh) = (get_i("x"), get_i("y"), None, None);
             if let Some(elem) = args.get("element_name").and_then(|v| v.as_str()) {

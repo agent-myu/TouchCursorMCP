@@ -132,7 +132,11 @@ the IME notes below),
 `callout {"x": 100, "y": 100, "w": 80, "h": 40, "text": "...", "duration_ms": 5000}`
 (show a pointing speech bubble / 吹き出し on the owner's screen;
 no input injection, click-through, auto-expires, 0 = stays;
-excluded from screenshots unless enabled in settings)
+one per caller, several callers can show at once, labeled with
+the caller's key/token name; excluded from screenshots unless
+enabled in settings. Instead of x/y, `element_name` (with
+optional `control_type` / `title_contains` / `hwnd`) frames the
+exactly-one matching UIA element — only when UIA read is enabled)
 `ui_text {"name": "..."}` (read one element's text via Text/Value
 pattern; password fields refused; read permission only)
 and `ui_invoke {"name": "...", "action": "invoke"}` (UI Automation —

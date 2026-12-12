@@ -724,7 +724,7 @@ pub(super) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u32, w: usize
             let font = *FONT.lock().unwrap();
             let old_font = if font != 0 { SelectObject(hdc, font) } else { 0 };
             SetBkMode(hdc, 1);
-            // 固定ラベル (なりすまし防止)
+            // 呼び出し元の名前ラベル (なりすまし防止。空なら myu)
             SetTextColor(hdc, *shared().callout_color.lock().unwrap());
             let mut lr = win32::Rect { left: px(10), top: px(6), right: rc.right - px(10), bottom: px(24) };
             let (lbl, _) = CALLOUT_DATA.lock().unwrap().get(&hwnd).cloned().unwrap_or_default();
