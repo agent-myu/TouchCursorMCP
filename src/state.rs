@@ -379,7 +379,7 @@ thread_local! {
 pub fn set_log_prefix_mcp(on: bool) { LOG_PREFIX.with(|c| c.set(on)); }
 
 pub fn log_line(msg: &str) {
-    let msg = if LOG_PREFIX.with(|c| c.get()) { format!("[MCP] {}", msg) } else { msg.to_string() };
+    let msg = if LOG_PREFIX.with(|c| c.get()) { format!("[Bearer] {}", msg) } else { msg.to_string() };
     let msg = &msg;
     let line = format!("[{}] {}", win32::local_time_hms(), msg);
     win32::console_write_line(&line);
