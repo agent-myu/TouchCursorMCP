@@ -299,6 +299,8 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
     }
     for id in [
         ID_UIA_HEADING,
+        283,
+        284,
         ID_UIA_ENABLE,
         ID_UIA_INVOKE,
         ID_UIA_MINIMIZED,
