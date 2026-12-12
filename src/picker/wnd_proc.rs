@@ -41,8 +41,12 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             if (msg == WM_CTLCOLORSTATIC || msg == WM_CTLCOLORBTN)
                 && GetDlgCtrlID(l) != ID_STATUS
             {
-                SetBkMode(w as isize, 1); // TRANSPARENT
-                return GetStockObject(5); // NULL_BRUSH
+                // タブページはダークモードでも明るいまま
+                // (共通コントロールはダーク化しない) ので、
+                // ラベルはページ色 (COLOR_3DFACE) + 黒文字で塗る
+                SetTextColor(w as isize, 0);
+                SetBkColor(w as isize, GetSysColor(15));
+                return page_brush();
             }
             SetBkColor(w as isize, bg);
             *THEME_BRUSH.lock().unwrap()

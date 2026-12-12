@@ -351,7 +351,6 @@ extern "system" {
     fn SetClassLongPtrW(hwnd: Hwnd, index: i32, new_long: isize) -> isize;
     fn GetDlgItem(hwnd: Hwnd, id: i32) -> Hwnd;
     fn GetDlgCtrlID(hwnd: Hwnd) -> i32;
-    fn GetStockObject(index: i32) -> isize;
     fn EnableWindow(hwnd: Hwnd, enable: i32) -> i32;
     fn PostQuitMessage(code: i32);
     fn DestroyWindow(hwnd: Hwnd) -> i32;
@@ -453,6 +452,15 @@ static CUST_COLORS: Mutex<[u32; 16]> = Mutex::new([0; 16]);
 /// WM_CTLCOLOR* がここを参照する (TC の SettingsUi の
 /// bg_brush / bg_color / text_color に相当)
 static THEME_BRUSH: Mutex<isize> = Mutex::new(0);
+/// タブページ色のブラシ (遅延生成、解放しない)
+static PAGE_BRUSH: Mutex<isize> = Mutex::new(0);
+unsafe fn page_brush() -> isize {
+    let mut b = PAGE_BRUSH.lock().unwrap();
+    if *b == 0 {
+        *b = CreateSolidBrush(GetSysColor(15)); // COLOR_3DFACE
+    }
+    *b
+}
 static THEME_COLORS: Mutex<(u32, u32)> = Mutex::new((0, 0));
 static DIALOG_HWND: Mutex<Hwnd> = Mutex::new(0);
 /// ダイアログが表示しているペアリングの id (別の要求に化けたら閉じる)
