@@ -836,7 +836,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 // フォーカス喪失 (CBN_KILLFOCUS=4)、ポート欄は
                 // EN_KILLFOCUS で ini へ保存する。反映は再起動後
                 ID_AUTH_BIND_EDIT if code == 1 || code == 4 => {
-                    let (bind, port_text) = auth_settings_from_ui(hwnd);
+                    let (bind, port_text) = auth_settings_from_ui(hwnd, code == 1);
                     if bind.parse::<std::net::IpAddr>().is_ok() {
                         if let Ok(v) = port_text.parse::<u32>() {
                             if (1..=65535).contains(&v) {
@@ -844,10 +844,10 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                             }
                         }
                     }
-                    refresh_auth_state(hwnd);
+                    refresh_auth_state_from(hwnd, code == 1);
                 }
                 ID_AUTH_PORT_EDIT if code == EN_KILLFOCUS => {
-                    let (bind, port_text) = auth_settings_from_ui(hwnd);
+                    let (bind, port_text) = auth_settings_from_ui(hwnd, false);
                     if bind.parse::<std::net::IpAddr>().is_ok() {
                         if let Ok(v) = port_text.parse::<u32>() {
                             if (1..=65535).contains(&v) {

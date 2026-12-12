@@ -44,12 +44,14 @@ pub(super) unsafe fn refresh_pair_button(hwnd: Hwnd) {
 /// 反映される旨を明示する (チェックを外したのに開いたまま、
 /// という誤解の防止)
 /// 認証タブの待ち受け欄 (IP プルダウン＋ポート) の現在入力。
-/// 選択直後 (CBN_SELCHANGE) は欄の文字列がまだ古いことがあるので、
-/// 選択行があればそちらを優先する
-pub(super) unsafe fn auth_settings_from_ui(hwnd: Hwnd) -> (String, String) {
+/// from_sel は選択直後 (CBN_SELCHANGE) のときだけ true: 欄の
+/// 文字列がまだ古いことがあるので選択行を優先する。手入力中や
+/// フォーカス喪失時は欄の文字列 (GetWindowTextW) が正で、残った
+/// 選択状態を優先すると手入力した IP が無視されてしまう
+pub(super) unsafe fn auth_settings_from_ui(hwnd: Hwnd, from_sel: bool) -> (String, String) {
     let combo = GetDlgItem(hwnd, ID_AUTH_BIND_EDIT);
     // CB_GETCURSEL / CB_GETLBTEXTLEN / CB_GETLBTEXT
-    let sel = SendMessageW(combo, 0x0147, 0, 0);
+    let sel = if from_sel { SendMessageW(combo, 0x0147, 0, 0) } else { -1 };
     let bind = if sel >= 0 {
         let len = SendMessageW(combo, 0x0149, sel as usize, 0);
         if len > 0 {
@@ -74,7 +76,12 @@ pub(super) unsafe fn auth_settings_from_ui(hwnd: Hwnd) -> (String, String) {
 /// 同形)。欄の設定値と起動時に決まった実際の待ち受けが食い違う
 /// ときは、再起動で反映される旨を明示する
 pub(super) unsafe fn refresh_auth_state(hwnd: Hwnd) {
-    let (bind, port_text) = auth_settings_from_ui(hwnd);
+    refresh_auth_state_from(hwnd, false);
+}
+
+/// from_sel は auth_settings_from_ui と同じ意味 (選択直後のみ true)
+pub(super) unsafe fn refresh_auth_state_from(hwnd: Hwnd, from_sel: bool) {
+    let (bind, port_text) = auth_settings_from_ui(hwnd, from_sel);
     let s = shared();
     let same = bind == s.bind && port_text.parse::<u16>().ok() == Some(s.port);
     let text = if same {

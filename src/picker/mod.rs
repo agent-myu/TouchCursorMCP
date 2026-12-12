@@ -1008,9 +1008,11 @@ pub fn run(shared: Arc<Shared>) {
         // ドロップダウンを開いたときの分
         child(hwnd, "COMBOBOX", "", 0x00000002 | 0x00000040 | 0x00200000, 216, 42, 110, 132, ID_AUTH_BIND_EDIT);
         child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 332, 42, 52, 22, ID_AUTH_PORT_EDIT);
-        child(hwnd, "STATIC", "", 0, 16, 72, 230, 20, ID_AUTH_STATE);
-        child(hwnd, "BUTTON", "再起動して反映", 0, 254, 66, 130, 28, ID_AUTH_RESTART);
-        child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 85, 102, 230, 28, ID_PAIR);
+        // 現在状態は公開タブと同じく幅いっぱいの独立行
+        // (IP が長いと 230px では「再起動で反映」が切れる)
+        child(hwnd, "STATIC", "", 0, 16, 72, 368, 20, ID_AUTH_STATE);
+        child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 60, 98, 200, 28, ID_PAIR);
+        child(hwnd, "BUTTON", "再起動して反映", 0, 268, 98, 116, 28, ID_AUTH_RESTART);
         // 登録鍵の管理 (失効): 一覧はフィンガープリント表示で、
         // 選んだ鍵をその場で削除できる
         child(hwnd, "STATIC", "登録済み鍵", 0, 16, 142, 200, 20, ID_KEY_LABEL);
@@ -1270,11 +1272,11 @@ pub fn run(shared: Arc<Shared>) {
             SendMessageW(GetDlgItem(hwnd, ID_AUTH_BIND_EDIT), 0x0143, 0, wide(&cand).as_ptr() as isize);
         }
         SetWindowTextW(GetDlgItem(hwnd, ID_AUTH_BIND_EDIT), wide(&shared.bind).as_ptr());
-        refresh_auth_state(hwnd);
         SetWindowTextW(
             GetDlgItem(hwnd, ID_AUTH_PORT_EDIT),
             wide(&shared.port.to_string()).as_ptr(),
         );
+        refresh_auth_state(hwnd);
         refresh_gate_ui(hwnd);
         // 操作と最小化は読み取りの下位: 読み取りがオフで始まる
         // なら、両方ともチェックを外して無効化した状態にする
