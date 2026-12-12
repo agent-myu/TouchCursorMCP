@@ -171,6 +171,7 @@ pub fn handle_conn(
     timeout_secs: u64,
     header_cap: usize,
 ) {
+    set_log_prefix_mcp(false);
     // リクエスト全体の絶対締切 (H-1: Slowloris 対策)。
     // 読み取りタイムアウトは「1 回の read が止まっている時間」
     // しか縛れないため、少しずつ送り続ける接続は接続枠を
