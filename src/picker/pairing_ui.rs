@@ -66,6 +66,10 @@ pub(super) unsafe fn refresh_pub_state(hwnd: Hwnd) {
 pub(super) unsafe fn refresh_gate_ui(hwnd: Hwnd) {
     let issued = !shared().gate_token_hash.lock().unwrap().is_empty();
     SetWindowTextW(
+        GetDlgItem(hwnd, ID_PUB_TOKEN_NEW),
+        wide(if issued { "再発行" } else { "発行" }).as_ptr(),
+    );
+    SetWindowTextW(
         GetDlgItem(hwnd, ID_PUB_TOKEN_LABEL),
         wide(if issued {
             "ゲートトークン: 発行済み"

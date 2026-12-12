@@ -912,8 +912,8 @@ pub fn run(shared: Arc<Shared>) {
         child(hwnd, "STATIC", "", 0, 16, 128, 368, 20, ID_PUB_STATE);
         child(hwnd, "BUTTON", "再起動して反映", 0, 254, 152, 130, 28, ID_PUB_RESTART);
         child(hwnd, "STATIC", "ゲートトークン: 未発行", 0, 16, 196, 368, 20, ID_PUB_TOKEN_LABEL);
-        child(hwnd, "BUTTON", "トークンを発行", 0, 76, 220, 150, 26, ID_PUB_TOKEN_NEW);
-        child(hwnd, "BUTTON", "トークンを無効化", 0, 234, 220, 150, 26, ID_PUB_TOKEN_REVOKE);
+        child(hwnd, "BUTTON", "発行", 0, 76, 220, 150, 26, ID_PUB_TOKEN_NEW);
+        child(hwnd, "BUTTON", "無効化", 0, 234, 220, 150, 26, ID_PUB_TOKEN_REVOKE);
         // 発行したトークンはこの欄に一度だけ出す (ini には
         // ハッシュしか残らない)。ES_READONLY | WS_BORDER
         child(hwnd, "EDIT", "", 0x00000800 | 0x00800000, 16, 252, 272, 22, ID_PUB_TOKEN_EDIT);
