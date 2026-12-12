@@ -792,17 +792,14 @@ pub fn run(shared: Arc<Shared>) {
         // 収まらなくなったため)。
         // コントロールは全部この窓の子で、タブ切替時は apply_tab が
         // グループごとに表示/非表示する。
-        // タブは TC の設定ウィンドウと同じくツマミの帯だけを
-        // 本物のタブコントロールにし、中身は窓の地の上に直接
-        // 置く (タブのページ色とラベル色がずれて帯になるのを
-        // 避け、背景を窓の単一色で統一するため)。以前はページ
-        // 全面ぶんの高さ (420) があり、その下辺の枠線が枠設定
-        // の行 (y 418〜442) を横切って表示が崩れていた
+        // タブはページ全面ぶんの高さにして枠線を出す。中身の
+        // コントロールは全部この窓の子で、作成後にタブを
+        // 最背面へ送る (枠線がコントロールを横切らないように)
         let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX {
             dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
             dwICC: ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES | ICC_UPDOWN_CLASS,
         });
-        let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 34, ID_TAB);
+        let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 470, ID_TAB);
         for (i, label) in ["共有", "認証", "公開", "UIA", "ログ", "設定"].iter().enumerate() {
             let mut text = wide(label);
             let item = TcItemW {
@@ -913,8 +910,8 @@ pub fn run(shared: Arc<Shared>) {
         child(hwnd, "STATIC", "", 0, 16, 128, 368, 20, ID_PUB_STATE);
         child(hwnd, "BUTTON", "再起動して反映", 0, 254, 152, 130, 28, ID_PUB_RESTART);
         child(hwnd, "STATIC", "ゲートトークン: 未発行", 0, 16, 196, 368, 20, ID_PUB_TOKEN_LABEL);
-        child(hwnd, "BUTTON", "トークンを発行", 0, 16, 220, 150, 26, ID_PUB_TOKEN_NEW);
-        child(hwnd, "BUTTON", "トークンを無効化", 0, 174, 220, 150, 26, ID_PUB_TOKEN_REVOKE);
+        child(hwnd, "BUTTON", "トークンを発行", 0, 76, 220, 150, 26, ID_PUB_TOKEN_NEW);
+        child(hwnd, "BUTTON", "トークンを無効化", 0, 234, 220, 150, 26, ID_PUB_TOKEN_REVOKE);
         // 発行したトークンはこの欄に一度だけ出す (ini には
         // ハッシュしか残らない)。ES_READONLY | WS_BORDER
         child(hwnd, "EDIT", "", 0x00000800 | 0x00800000, 16, 252, 272, 22, ID_PUB_TOKEN_EDIT);
@@ -1064,6 +1061,8 @@ pub fn run(shared: Arc<Shared>) {
         // どちらのタブを見ていても常に読めるよう、apply_tab の
         // 表示/非表示の対象にはしない
         child(hwnd, "STATIC", "待機中", 0, 16, 486, 368, 20, ID_STATUS);
+        // タブを最背面へ (HWND_BOTTOM = 1, SWP_NOMOVE|SWP_NOSIZE)
+        SetWindowPos(GetDlgItem(hwnd, ID_TAB), 1, 0, 0, 0, 0, 0x0002 | 0x0001);
         // 初期選択は画面全体。ただし前回範囲の記憶があれば、
         // preselect_last_scope がそちらへ合わせ直す。
         // 両リストとも、対応するモードを選ぶまで隠しておく
