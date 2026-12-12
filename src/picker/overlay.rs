@@ -574,10 +574,34 @@ pub(super) unsafe fn show_callout(req: CalloutRequest) {
     // 接する形で出す (指したいところに近い位置)
     let fw = if req.w > 0 { req.w } else { 0 };
     let fh = if req.h > 0 { req.h } else { 0 };
-    let cx = req.x + fw / 2;
-    let cy = req.y + fh / 2;
-    let mut bx = if cx < vx + vw / 2 { req.x + fw } else { req.x - cw };
-    let mut by = if cy < vy + vh / 2 { req.y + fh } else { req.y - ch };
+    // 四隅候補を画面中央に近い順に試し、枠に被らず画面内に
+    // 収まる最初のものを選ぶ (被る場合は2番手以降へ)
+    let corners = [
+        (req.x + fw, req.y + fh),
+        (req.x - cw, req.y + fh),
+        (req.x + fw, req.y - ch),
+        (req.x - cw, req.y - ch),
+    ];
+    let (scx, scy) = (vx + vw / 2, vy + vh / 2);
+    let mut order: Vec<usize> = (0..4).collect();
+    order.sort_by_key(|&i| {
+        let (x, y) = corners[i];
+        let dx = (x + cw / 2 - scx) as i64;
+        let dy = (y + ch / 2 - scy) as i64;
+        dx * dx + dy * dy
+    });
+    let overlaps_frame = |x: i32, y: i32| {
+        fw > 0 && fh > 0 && x < req.x + fw && x + cw > req.x && y < req.y + fh && y + ch > req.y
+    };
+    let (mut bx, mut by) = corners[order[0]];
+    for &i in &order {
+        let (x, y) = corners[i];
+        if !overlaps_frame(x, y) && x >= vx && y >= vy && x + cw <= vx + vw && y + ch <= vy + vh {
+            bx = x;
+            by = y;
+            break;
+        }
+    }
     bx = bx.clamp(vx, (vx + vw - cw).max(vx));
     by = by.clamp(vy, (vy + vh - ch).max(vy));
     let hwnd = CreateWindowExW(
