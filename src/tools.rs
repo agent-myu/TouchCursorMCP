@@ -1326,8 +1326,8 @@ fn call_tool_inner(shared: &Shared, name: &str, args: &serde_json::Value) -> ser
                 match pointer_target(shared, &scope, args) {
                     Ok(Some((hwnd, (ox, oy)))) => {
                         anchor_hwnd = Some(hwnd);
-                        x = x.map(|v| v + ox);
-                        y = y.map(|v| v + oy);
+                        x = x.map(|v| v.saturating_add(ox));
+                        y = y.map(|v| v.saturating_add(oy));
                     }
                     Ok(None) => {}
                     Err(e) => return err_logged(name, e),

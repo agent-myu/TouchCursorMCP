@@ -930,10 +930,12 @@ pub(super) unsafe fn sync_callout_anchors() {
         let mut gone: Vec<String> = Vec::new();
         for (key, e) in map.iter_mut() {
             let Some(ah) = e.anchor_hwnd else { continue };
-            if win32::window_rect(ah).is_none() {
+            // 1回だけ引いて使い回す (確認と使用の間で窓が
+            // 閉じると unwrap が panic する TOCTOU 回避)
+            let Some(wr) = win32::window_rect(ah) else {
                 gone.push(key.clone());
                 continue;
-            }
+            };
             if win32::is_iconic(ah) {
                 if !e.hidden {
                     e.hidden = true;
@@ -942,7 +944,6 @@ pub(super) unsafe fn sync_callout_anchors() {
                 }
                 continue;
             }
-            let wr = win32::window_rect(ah).unwrap();
             if e.hidden {
                 e.hidden = false;
                 visibility.push((e.bubble, true));
@@ -1534,11 +1535,12 @@ pub(super) unsafe fn sync_pin_anchors() {
         *PIN_ANCHOR_HIDDEN.lock().unwrap() = false;
         return;
     };
-    if win32::window_rect(ah).is_none() {
+    // 1回だけ引いて使い回す (TOCTOU 回避)
+    let Some(wr) = win32::window_rect(ah) else {
         // 共有窓が消えたらピンも全部消す
         clear_all_pins(*MAIN_HWND.lock().unwrap());
         return;
-    }
+    };
     let windows: Vec<(u32, Hwnd, Hwnd)> = PIN_WINDOWS.lock().unwrap().iter()
         .map(|(id, e)| (*id, e.0, e.1)).collect();
     if win32::is_iconic(ah) {
@@ -1558,7 +1560,6 @@ pub(super) unsafe fn sync_pin_anchors() {
             if *frame != 0 { ShowWindow(*frame, 4); }
         }
     }
-    let wr = win32::window_rect(ah).unwrap();
     let dragging = PIN_DRAG.lock().unwrap().map(|d| d.id);
     // データ側を先に平行移動し、窓移動の材料を集める
     let mut moves: Vec<(u32, i32, i32)> = Vec::new();
