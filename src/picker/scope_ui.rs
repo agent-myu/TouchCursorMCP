@@ -61,7 +61,7 @@ pub(super) unsafe fn set_sharing_ui(hwnd: Hwnd, on: bool) {
     let region_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_REGION), BM_GETCHECK as u32, 0, 0) == 1;
     EnableWindow(GetDlgItem(hwnd, ID_REGION_SELECT), if region_mode { 1 } else { 0 });
     EnableWindow(GetDlgItem(hwnd, ID_STOP), if on { 1 } else { 0 });
-    // 「ピンを追加」(ホットキータブ) と「ピン追加」(共有タブ)
+    // 「ピンを追加」(操作タブ) と「ピン追加」(共有タブ)
     // は共有中のみ
     EnableWindow(GetDlgItem(hwnd, ID_PIN_ADD), if on { 1 } else { 0 });
     EnableWindow(GetDlgItem(hwnd, ID_PIN_ADD_SHARE), if on { 1 } else { 0 });
@@ -271,7 +271,7 @@ pub(super) unsafe fn start_sharing_last(hwnd: Hwnd) {
         None => false,
     };
     if !ok {
-        open_picker_tab(hwnd, 0);
+        open_picker_tab(hwnd, TAB_SHARE);
         if saved.is_none() {
             set_status(hwnd, "前回の範囲がありません。範囲を選んで開始してください");
         }
@@ -320,8 +320,8 @@ pub(super) unsafe fn open_picker_tab(hwnd: Hwnd, tab: usize) {
     apply_tab(hwnd);
 }
 
-/// 現在のタブ (0 = 共有 / 1 = 認証 / 2 = 公開 / 3 = UIA /
-/// 4 = ログ / 5 = 設定)
+/// 現在のタブ (番号は TAB_* 定数: 操作/共有/認証/公開/
+/// UIA/ログ/設定)
 pub(super) unsafe fn current_tab(hwnd: Hwnd) -> isize {
     let tab = GetDlgItem(hwnd, ID_TAB);
     if tab == 0 {
@@ -335,12 +335,13 @@ pub(super) unsafe fn current_tab(hwnd: Hwnd) -> isize {
 /// コントロールは全部この窓の子で、グループごとに表示/非表示する
 pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
     let tab = current_tab(hwnd);
-    let keys_tab = tab == 1;
-    let pub_tab = tab == 2;
-    let uia_tab = tab == 3;
-    let log_tab = tab == 4;
-    let hotkey_tab = tab == 5;
-    let settings_tab = tab == 6;
+    let operation_tab = tab == TAB_OPERATION as isize;
+    let share_tab = tab == TAB_SHARE as isize;
+    let keys_tab = tab == TAB_AUTH as isize;
+    let pub_tab = tab == TAB_PUBLIC as isize;
+    let uia_tab = tab == TAB_UIA as isize;
+    let log_tab = tab == TAB_LOG as isize;
+    let settings_tab = tab == TAB_SETTINGS as isize;
     for id in [
         ID_AUTH_ADDR,
         ID_AUTH_BIND_EDIT,
@@ -410,9 +411,9 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         ShowWindow(GetDlgItem(hwnd, id), if log_tab { 5 } else { 0 });
     }
     for id in HK_ALL_IDS {
-        ShowWindow(GetDlgItem(hwnd, *id), if hotkey_tab { 5 } else { 0 });
+        ShowWindow(GetDlgItem(hwnd, *id), if operation_tab { 5 } else { 0 });
     }
-    if hotkey_tab {
+    if operation_tab {
         sync_operation_ui(hwnd);
     }
     for id in [ID_SET_VERSION, ID_SET_UPDATE, ID_SET_UPDATE_STATUS, ID_SET_AUTOSTART, ID_UPDATE_RC, ID_CLOSE_TO_TRAY] {
@@ -442,15 +443,15 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         ID_WIDTH_EDIT,
         ID_WIDTH_SPIN,
     ] {
-        ShowWindow(GetDlgItem(hwnd, id), if tab == 0 { 5 } else { 0 });
+        ShowWindow(GetDlgItem(hwnd, id), if share_tab { 5 } else { 0 });
     }
     for i in 0..FRAME_PRESETS.len() {
         let sw = GetDlgItem(hwnd, ID_SWATCH_BASE + i as i32);
         if sw != 0 {
-            ShowWindow(sw, if tab == 0 { 5 } else { 0 });
+            ShowWindow(sw, if share_tab { 5 } else { 0 });
         }
     }
-    if tab == 0 {
+    if share_tab {
         sync_list_visibility(hwnd);
     } else {
         ShowWindow(GetDlgItem(hwnd, ID_LIST), 0);

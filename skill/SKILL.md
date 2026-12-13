@@ -162,7 +162,7 @@ the window closes; a bubble the owner dragged stays put)
 `get_pins {}` (fetch pins the owner placed on their screen —
 reverse callout. While sharing, the owner pins a point (click)
 or rectangle (drag) inside the scope via Shift+F2 / tray menu /
-the sharing or hotkey tab; each pin keeps a cropped PNG from placement time.
+the sharing or operation tab; each pin keeps a cropped PNG from placement time.
 Returns {"pins": [{id, x, y, w, h, age_sec, crop_rect}]} text
 (w/h 0 = point pin, absolute screen coordinates) followed by
 one PNG per pin in the same order; "include_images": false

@@ -78,12 +78,12 @@ pub struct Config {
     pub update_include_rc: bool,
     pub callout_in_capture: bool,
     /// トレイメニューに「共有を止める」を出すか (既定オン、
-    /// ホットキータブで切り替え)
+    /// 操作タブで切り替え)
     pub tray_show_stop: bool,
     /// トレイメニューに「ピンを追加」を出すか
-    /// (既定オン、ホットキータブで切り替え)
+    /// (既定オン、操作タブで切り替え)
     pub tray_show_pin: bool,
-    /// 操作盤 (ホットキータブ) の追加ホットキー。
+    /// 操作盤 (操作タブ) の追加ホットキー。
     /// start / clear は既定なし (誤爆回避)、region は
     /// shift+f3、capture は shift+f4、open は shift+f5。空で無効
     pub start_hotkey: String,
@@ -95,7 +95,7 @@ pub struct Config {
     /// ×で閉じたらトレイに常駐するか (既定オフ。
     /// 単独モードでのみ効く)
     pub close_to_tray: bool,
-    /// トレイメニューの項目表示 (ホットキータブ、既定オン)
+    /// トレイメニューの項目表示 (操作タブ、既定オン)
     pub tray_show_start: bool,
     pub tray_show_region: bool,
     pub tray_show_clear: bool,
@@ -210,10 +210,10 @@ update_include_rc=0
 callout_in_capture=0
 # tray_show_stop / tray_show_pin (default 1) control whether
 # the tray menu shows the stop / pin entries. Toggled from
-# the Hotkey tab; the open-settings/exit entries always show.
+# the Operation tab; the open-settings/exit entries always show.
 tray_show_stop=1
 tray_show_pin=1
-# Operation-centre hotkeys (Hotkey tab). start_hotkey and
+# Operation-centre hotkeys (Operation tab). start_hotkey and
 # clear_hotkey default to empty (disabled, to avoid accidental
 # sharing); region_hotkey (re-draw / select-and-start) defaults
 # to shift+f3 and capture_hotkey (toggle callout_in_capture)
@@ -230,7 +230,7 @@ open_hotkey=shift+f5
 # only; exit stays on the tray menu). Default 0.
 close_to_tray=0
 # tray_show_* (default 1) control which entries the tray
-# menu's per-tab submenus show. Toggled from the Hotkey tab.
+# menu's per-tab submenus show. Toggled from the Operation tab.
 tray_show_start=1
 tray_show_region=1
 tray_show_clear=1

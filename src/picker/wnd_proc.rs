@@ -114,7 +114,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 HOTKEY_ID_CAPTURE => toggle_capture_included(hwnd),
                 // 設定窓を前面化 (トレイ常駐で隠れていれば復帰、
                 // 最小化なら復元。bring_to_front が両方やる)
-                HOTKEY_ID_OPEN => win32::bring_to_front(hwnd),
+                HOTKEY_ID_OPEN => open_picker_tab(hwnd, TAB_OPERATION),
                 HOTKEY_ID_CLEAR => {
                     if shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
                         clear_pins_and_callouts(hwnd);
@@ -149,7 +149,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             match mouse {
                 // WM_LBUTTONUP / WM_LBUTTONDBLCLK: ピッカーを前面へ
                 0x0202 | 0x0203 => {
-                    win32::bring_to_front(hwnd);
+                    open_picker_tab(hwnd, TAB_OPERATION);
                 }
                 // WM_RBUTTONUP / WM_CONTEXTMENU: メニューを出す
                 0x0205 | 0x007B => {
@@ -689,7 +689,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     set_console_shown(hwnd, on);
                 }
                 ID_HK_EXEC_OPEN => {
-                    open_picker_tab(hwnd, 0);
+                    open_picker_tab(hwnd, TAB_OPERATION);
                 }
                 ID_HK_EXEC_EXIT => {
                     // トレイの「終了」と同じ (固定行の実行ボタン)

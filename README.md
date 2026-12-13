@@ -52,8 +52,8 @@ starts or stops the other.
    issue a gate token or named token (or let the client run the
    OAuth flow), and forward it with `tailscale serve` if needed.
 
-Settings live in the app's own tabs (sharing, auth, public port,
-UIA, log, hotkeys, settings); the ini next to the exe is its own record and
+Settings live in the app's own tabs (operation, sharing, auth,
+public port, UIA, log, settings); the ini next to the exe is its own record and
 normally never needs editing.
 
 ## Documentation

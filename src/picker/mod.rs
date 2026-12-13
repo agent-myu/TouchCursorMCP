@@ -121,6 +121,15 @@ const ID_KEY_DELETE: i32 = 214;
 const ID_PAIR_OK: i32 = 301;
 const ID_PAIR_NO: i32 = 302;
 const ID_TAB: i32 = 215;
+/// タブ番号 (並び順の単一ソース。apply_tab / open_picker_tab
+/// 呼び出しは必ずこの定数を使う)
+pub(super) const TAB_OPERATION: usize = 0;
+pub(super) const TAB_SHARE: usize = 1;
+pub(super) const TAB_AUTH: usize = 2;
+pub(super) const TAB_PUBLIC: usize = 3;
+pub(super) const TAB_UIA: usize = 4;
+pub(super) const TAB_LOG: usize = 5;
+pub(super) const TAB_SETTINGS: usize = 6;
 const ID_SCOPE_LABEL: i32 = 216;
 const ID_KEY_LABEL: i32 = 217;
 const ID_FRAME_LABEL: i32 = 218;
@@ -182,15 +191,15 @@ const ID_AUTH_PORT_EDIT: i32 = 282;
 /// 認証タブ: 待ち受けの現在状態表示と再起動ボタン (公開タブと同形)
 const ID_AUTH_STATE: i32 = 298;
 const ID_AUTH_RESTART: i32 = 299;
-/// キルスイッチ表示ラベルと変更ボタン (ホットキータブ)
+/// キルスイッチ表示ラベルと変更ボタン (操作タブ)
 const ID_KILL_LABEL: i32 = 257;
 const ID_KILL_CHANGE: i32 = 258;
-/// ピン留めホットキー表示ラベルと変更ボタン (ホットキータブ)
+/// ピン留めホットキー表示ラベルと変更ボタン (操作タブ)
 const ID_PIN_LABEL: i32 = 295;
 const ID_PIN_CHANGE: i32 = 296;
-/// 「ピンを追加」ボタン (ホットキータブ、共有中のみ有効)
+/// 「ピンを追加」ボタン (操作タブ、共有中のみ有効)
 const ID_PIN_ADD: i32 = 297;
-/// 「ホットキー」タブ: 見出しと各行 (アクション名・トレイ表示)
+/// 「操作」タブ: 見出しと各行 (アクション名・トレイ表示)
 const ID_HK_HEADING: i32 = 310;
 const ID_HK_TRAY_STOP: i32 = 311;
 const ID_HK_TRAY_PIN: i32 = 312;
@@ -205,14 +214,14 @@ const ID_HK_NOTE: i32 = 319;
 const ID_COLOR_SETTINGS: i32 = 320;
 const ID_COLOR_OK: i32 = 321;
 const ID_COLOR_CANCEL: i32 = 322;
-/// 共有タブ「ピン追加」ボタン (ホットキータブの ID_PIN_ADD と同機能)
+/// 共有タブ「ピン追加」ボタン (操作タブの ID_PIN_ADD と同機能)
 const ID_PIN_ADD_SHARE: i32 = 323;
 const ID_COLOR_WIDTH_LABEL: i32 = 324;
 const ID_COLOR_WIDTH_EDIT: i32 = 325;
 const ID_COLOR_WIDTH_SPIN: i32 = 326;
 /// 設定タブ「×で閉じたらトレイに常駐する」チェック
 const ID_CLOSE_TO_TRAY: i32 = 327;
-/// ホットキータブ (操作盤) の節見出しと各行。
+/// 操作タブ (操作盤) の節見出しと各行。
 /// 行は (名前, 実行, トレイ表示, ホットキー表示, 変更) の組
 const ID_HK_SEC_SHARE: i32 = 500;
 const ID_HK_SEC_UIA: i32 = 503;
@@ -255,7 +264,7 @@ const ID_HK_EXEC_OPEN: i32 = 631;
 const ID_HK_EXEC_EXIT: i32 = 632;
 const ID_OPEN_LABEL: i32 = 633;
 const ID_OPEN_CHANGE: i32 = 634;
-/// ホットキータブの全コントロール (apply_tab の表示切替用)
+/// 操作タブの全コントロール (apply_tab の表示切替用)
 const HK_ALL_IDS: &[i32] = &[
     ID_HK_HEADING,
     ID_HK_SEC_SHARE, ID_HK_SEC_UIA, ID_HK_SEC_LOG,
@@ -1034,7 +1043,7 @@ pub fn run(shared: Arc<Shared>) {
             dwICC: ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES | ICC_UPDOWN_CLASS,
         });
         let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 34, ID_TAB);
-        for (i, label) in ["共有", "認証", "公開", "UIA", "ログ", "ホットキー", "設定"].iter().enumerate() {
+        for (i, label) in ["操作", "共有", "認証", "公開", "UIA", "ログ", "設定"].iter().enumerate() {
             let mut text = wide(label);
             let item = TcItemW {
                 mask: 0x00000001, // TCIF_TEXT
@@ -1279,7 +1288,7 @@ pub fn run(shared: Arc<Shared>) {
                 log_line("[TouchCursorMCP] standalone mode: not started by TouchCursor, resident in the tray.");
             }
         }
-        // --- 「ホットキー」タブ (操作盤) ---
+        // --- 「操作」タブ (操作盤) ---
         // タブ毎の節に分け、各行に実行ボタン・トレイ表示
         // チェック・ホットキー (共有節と設定を開く行) を並べる。
         // トレイメニューはタブ別サブメニューでこの写し。
@@ -1448,7 +1457,7 @@ pub fn run(shared: Arc<Shared>) {
         }
         refresh_pair_button(hwnd);
         refresh_key_list(hwnd);
-        apply_tab(hwnd); // 初期タブは「共有」: 鍵グループを隠す
+        apply_tab(hwnd); // 初期タブは「操作」(タブ番号0が既定選択)
         preselect_last_scope(hwnd); // 前回範囲を初期選択にする
         picker_apply_theme(hwnd); // OS テーマを地・タイトルバー・全コントロールへ
         SetTimer(hwnd, 1, 1000, 0);

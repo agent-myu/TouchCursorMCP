@@ -190,7 +190,7 @@ pub(super) unsafe fn tray_remove(hwnd: Hwnd) {
 
 // ---------- 操作盤の行定義 (単一ソース) ----------
 
-/// 操作盤 (ホットキータブ) の 1 行。トレイメニューの
+/// 操作盤 (操作タブ) の 1 行。トレイメニューの
 /// タブ別サブメニューもこの定義から生成するので、並び順・
 /// 文言・トレイ表示キー・ホットキーが両者でズレない
 pub(super) struct OpRow {
@@ -665,7 +665,7 @@ pub(super) unsafe fn stop_sharing(hwnd: Hwnd) {
 // ---------- トレイメニュー (タブ別サブメニュー) ----------
 
 /// トレイの右クリックメニュー。タブ名▶サブメニュー構成で、
-/// 項目はホットキータブのトレイ表示チェックに従う。
+/// 項目は操作タブのトレイ表示チェックに従う。
 /// 全項目オフのタブは▶自体を出さない。共有の設定を開く／
 /// 終了はトップレベル固定。選択は TrackPopupMenu の戻り値で
 /// 受け、その場で実行する (合成クリックでは発火しない制約)
@@ -747,7 +747,7 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
     DestroyMenu(menu);
     match cmd as i32 {
         ID_TRAY_OPEN => {
-            win32::bring_to_front(hwnd);
+            open_picker_tab(hwnd, TAB_OPERATION);
         }
         ID_TRAY_START => start_sharing_last(hwnd),
         ID_TRAY_STOP => {

@@ -283,7 +283,7 @@ pub(super) unsafe fn update_preview() {
     let s = shared();
     let main = *MAIN_HWND.lock().unwrap();
     let target: Option<win32::Rect> = if main == 0
-        || current_tab(main) != 0
+        || current_tab(main) != TAB_SHARE as isize
         || s.sharing.load(std::sync::atomic::Ordering::Relaxed)
         || *REGION_HWND.lock().unwrap() != 0
     {
