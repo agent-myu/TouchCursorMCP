@@ -217,7 +217,6 @@ const ID_CLOSE_TO_TRAY: i32 = 327;
 const ID_HK_SEC_SHARE: i32 = 500;
 const ID_HK_SEC_UIA: i32 = 503;
 const ID_HK_SEC_LOG: i32 = 504;
-const ID_HK_SEC_SETTINGS: i32 = 505;
 const ID_HK_ROW_START: i32 = 510;
 const ID_HK_EXEC_START: i32 = 511;
 const ID_HK_TRAY_START: i32 = 512;
@@ -251,12 +250,6 @@ const ID_HK_TRAY_UIA_MIN: i32 = 592;
 const ID_HK_ROW_LOG: i32 = 600;
 const ID_HK_EXEC_LOG: i32 = 601;
 const ID_HK_TRAY_LOG: i32 = 602;
-const ID_HK_ROW_RC: i32 = 610;
-const ID_HK_EXEC_RC: i32 = 611;
-const ID_HK_TRAY_RC: i32 = 612;
-const ID_HK_ROW_CLOSE: i32 = 620;
-const ID_HK_EXEC_CLOSE: i32 = 621;
-const ID_HK_TRAY_CLOSE: i32 = 622;
 /// 固定行 (共有の設定を開く／終了) の実行ボタン
 const ID_HK_EXEC_OPEN: i32 = 631;
 const ID_HK_EXEC_EXIT: i32 = 632;
@@ -265,7 +258,7 @@ const ID_OPEN_CHANGE: i32 = 634;
 /// ホットキータブの全コントロール (apply_tab の表示切替用)
 const HK_ALL_IDS: &[i32] = &[
     ID_HK_HEADING,
-    ID_HK_SEC_SHARE, ID_HK_SEC_UIA, ID_HK_SEC_LOG, ID_HK_SEC_SETTINGS,
+    ID_HK_SEC_SHARE, ID_HK_SEC_UIA, ID_HK_SEC_LOG,
     ID_HK_ROW_START, ID_HK_EXEC_START, ID_HK_TRAY_START, ID_START_LABEL, ID_START_CHANGE,
     ID_HK_ROW_STOP, ID_HK_EXEC_STOP, ID_HK_TRAY_STOP, ID_KILL_LABEL, ID_KILL_CHANGE,
     ID_HK_ROW_REGION, ID_HK_EXEC_REGION, ID_HK_TRAY_REGION, ID_REGION_HK_LABEL, ID_REGION_CHANGE,
@@ -276,8 +269,6 @@ const HK_ALL_IDS: &[i32] = &[
     ID_HK_ROW_UIA_INVOKE, ID_HK_EXEC_UIA_INVOKE, ID_HK_TRAY_UIA_INVOKE,
     ID_HK_ROW_UIA_MIN, ID_HK_EXEC_UIA_MIN, ID_HK_TRAY_UIA_MIN,
     ID_HK_ROW_LOG, ID_HK_EXEC_LOG, ID_HK_TRAY_LOG,
-    ID_HK_ROW_RC, ID_HK_EXEC_RC, ID_HK_TRAY_RC,
-    ID_HK_ROW_CLOSE, ID_HK_EXEC_CLOSE, ID_HK_TRAY_CLOSE,
     ID_HK_ROW_OPEN, ID_HK_EXEC_OPEN, ID_HK_TRAY_OPEN, ID_OPEN_LABEL, ID_OPEN_CHANGE,
     ID_HK_ROW_EXIT, ID_HK_EXEC_EXIT, ID_HK_TRAY_EXIT, ID_HK_NOTE,
 ];
@@ -329,8 +320,6 @@ const ID_TRAY_UIA_READ: i32 = 416;
 const ID_TRAY_UIA_INVOKE: i32 = 417;
 const ID_TRAY_UIA_MIN: i32 = 418;
 const ID_TRAY_CONSOLE: i32 = 419;
-const ID_TRAY_RC: i32 = 420;
-const ID_TRAY_CLOSE_TO_TRAY: i32 = 421;
 /// トレイアイコンからのコールバック (WM_APP + 20)
 const WM_APP_TRAY: u32 = 0x8000 + 20;
 /// 更新ワーカー → 窓への完了通知 (WM_APP + 21)。wparam:
@@ -1302,8 +1291,8 @@ pub fn run(shared: Arc<Shared>) {
             // が単一ソース (トレイメニューも同じ定義から作る)
             let mut y = 60;
             for (sec_id, sec_name, rows) in OP_SECTIONS {
-                child(hwnd, "STATIC", sec_name, 0, 16, y, 368, 17, *sec_id);
-                y += 17;
+                child(hwnd, "STATIC", sec_name, 0, 16, y, 368, 20, *sec_id);
+                y += 20;
                 for row in *rows {
                     child(hwnd, "STATIC", row.name, 0, 16, y + 2, 150, 17, row.row_id);
                     child(hwnd, "BUTTON", &op_exec_text(row.exec_id), 0, 170, y, 44, 20, row.exec_id);
@@ -1316,7 +1305,7 @@ pub fn run(shared: Arc<Shared>) {
                         child(hwnd, "STATIC", &touchcursor_mcp::hotkey::display_hotkey(&hotkey_spec(row.hotkey_id)), 0, 272, y + 2, 62, 17, def.3);
                         child(hwnd, "BUTTON", "変更", 0, 338, y, 46, 20, def.4);
                     }
-                    y += 21;
+                    y += 26;
                 }
             }
             // 固定行 (トレイ表示は切り替え不可、実行は押せる)
@@ -1331,7 +1320,7 @@ pub fn run(shared: Arc<Shared>) {
                     child(hwnd, "STATIC", &touchcursor_mcp::hotkey::display_hotkey(&hotkey_spec(row.hotkey_id)), 0, 272, y + 2, 62, 17, def.3);
                     child(hwnd, "BUTTON", "変更", 0, 338, y, 46, 20, def.4);
                 }
-                y += 21;
+                y += 26;
             }
             child(
                 hwnd,

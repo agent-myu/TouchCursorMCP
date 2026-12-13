@@ -104,8 +104,6 @@ pub struct Config {
     pub tray_show_uia_invoke: bool,
     pub tray_show_uia_minimized: bool,
     pub tray_show_log: bool,
-    pub tray_show_rc: bool,
-    pub tray_show_close_to_tray: bool,
 }
 
 pub fn exe_dir() -> std::path::PathBuf {
@@ -241,8 +239,6 @@ tray_show_uia_read=1
 tray_show_uia_invoke=1
 tray_show_uia_minimized=1
 tray_show_log=1
-tray_show_rc=1
-tray_show_close_to_tray=1
 ";
 
 pub fn load_config() -> Config {
@@ -296,8 +292,6 @@ pub fn load_config() -> Config {
         tray_show_uia_invoke: true,
         tray_show_uia_minimized: true,
         tray_show_log: true,
-        tray_show_rc: true,
-        tray_show_close_to_tray: true,
     };
     // 前回範囲は複数行に分かれているので、生の値を集めてから
     // 最後に組み立てる (組み立て規則は lib の scope が担う)
@@ -389,8 +383,6 @@ pub fn load_config() -> Config {
             "tray_show_uia_invoke" => cfg.tray_show_uia_invoke = v.trim() != "0",
             "tray_show_uia_minimized" => cfg.tray_show_uia_minimized = v.trim() != "0",
             "tray_show_log" => cfg.tray_show_log = v.trim() != "0",
-            "tray_show_rc" => cfg.tray_show_rc = v.trim() != "0",
-            "tray_show_close_to_tray" => cfg.tray_show_close_to_tray = v.trim() != "0",
             _ => {}
         }
     }

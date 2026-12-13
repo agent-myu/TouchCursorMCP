@@ -224,10 +224,6 @@ pub(super) const OP_SECTIONS: &[(i32, &str, &[OpRow])] = &[
     (ID_HK_SEC_LOG, "ログ", &[
         OpRow { name: "コンソールを表示する", row_id: ID_HK_ROW_LOG, exec_id: ID_HK_EXEC_LOG, tray_id: ID_HK_TRAY_LOG, tray_key: "tray_show_log", hotkey_id: 0, tray_cmd: ID_TRAY_CONSOLE },
     ]),
-    (ID_HK_SEC_SETTINGS, "設定", &[
-        OpRow { name: "RC 版も更新対象にする", row_id: ID_HK_ROW_RC, exec_id: ID_HK_EXEC_RC, tray_id: ID_HK_TRAY_RC, tray_key: "tray_show_rc", hotkey_id: 0, tray_cmd: ID_TRAY_RC },
-        OpRow { name: "×で閉じたらトレイに常駐する", row_id: ID_HK_ROW_CLOSE, exec_id: ID_HK_EXEC_CLOSE, tray_id: ID_HK_TRAY_CLOSE, tray_key: "tray_show_close_to_tray", hotkey_id: 0, tray_cmd: ID_TRAY_CLOSE_TO_TRAY },
-    ]),
 ];
 
 /// トレイ固定表示の行 (操作盤では実行ボタンも押せる)
@@ -245,8 +241,6 @@ fn op_toggle_value(exec_id: i32) -> Option<bool> {
         ID_HK_EXEC_UIA_INVOKE => s.uia_invoke_enabled.load(std::sync::atomic::Ordering::SeqCst),
         ID_HK_EXEC_UIA_MIN => *s.uia_include_minimized.lock().unwrap(),
         ID_HK_EXEC_LOG => *s.show_console.lock().unwrap(),
-        ID_HK_EXEC_RC => *s.update_include_rc.lock().unwrap(),
-        ID_HK_EXEC_CLOSE => *s.close_to_tray.lock().unwrap(),
         _ => return None,
     })
 }
@@ -450,8 +444,6 @@ pub(super) fn tray_show_value(key: &str) -> bool {
         "tray_show_uia_invoke" => *s.tray_show_uia_invoke.lock().unwrap(),
         "tray_show_uia_minimized" => *s.tray_show_uia_minimized.lock().unwrap(),
         "tray_show_log" => *s.tray_show_log.lock().unwrap(),
-        "tray_show_rc" => *s.tray_show_rc.lock().unwrap(),
-        "tray_show_close_to_tray" => *s.tray_show_close_to_tray.lock().unwrap(),
         _ => true,
     }
 }
@@ -469,8 +461,6 @@ fn set_tray_show_value(key: &str, on: bool) {
         "tray_show_uia_invoke" => *s.tray_show_uia_invoke.lock().unwrap() = on,
         "tray_show_uia_minimized" => *s.tray_show_uia_minimized.lock().unwrap() = on,
         "tray_show_log" => *s.tray_show_log.lock().unwrap() = on,
-        "tray_show_rc" => *s.tray_show_rc.lock().unwrap() = on,
-        "tray_show_close_to_tray" => *s.tray_show_close_to_tray.lock().unwrap() = on,
         _ => {}
     }
 }
@@ -488,8 +478,6 @@ pub(super) fn tray_show_key_for_control(control_id: i32) -> Option<&'static str>
         ID_HK_TRAY_UIA_INVOKE => "tray_show_uia_invoke",
         ID_HK_TRAY_UIA_MIN => "tray_show_uia_minimized",
         ID_HK_TRAY_LOG => "tray_show_log",
-        ID_HK_TRAY_RC => "tray_show_rc",
-        ID_HK_TRAY_CLOSE => "tray_show_close_to_tray",
         _ => return None,
     })
 }
@@ -727,8 +715,6 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
                         | grayed(*s.uia_enabled.lock().unwrap())
                 }
                 ID_TRAY_CONSOLE => checked(*s.show_console.lock().unwrap()),
-                ID_TRAY_RC => checked(*s.update_include_rc.lock().unwrap()),
-                ID_TRAY_CLOSE_TO_TRAY => checked(*s.close_to_tray.lock().unwrap()),
                 _ => 0,
             };
             let mut label = row.name.to_string();
@@ -789,14 +775,6 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
         ID_TRAY_CONSOLE => {
             let on = !*shared().show_console.lock().unwrap();
             set_console_shown(hwnd, on);
-        }
-        ID_TRAY_RC => {
-            let on = !*shared().update_include_rc.lock().unwrap();
-            set_update_rc(hwnd, on);
-        }
-        ID_TRAY_CLOSE_TO_TRAY => {
-            let on = !*shared().close_to_tray.lock().unwrap();
-            set_close_to_tray(hwnd, on);
         }
         ID_TRAY_EXIT => {
             shared().sharing.store(false, std::sync::atomic::Ordering::SeqCst);

@@ -151,8 +151,6 @@ fn main() {
         tray_show_uia_invoke: Mutex::new(loaded.tray_show_uia_invoke),
         tray_show_uia_minimized: Mutex::new(loaded.tray_show_uia_minimized),
         tray_show_log: Mutex::new(loaded.tray_show_log),
-        tray_show_rc: Mutex::new(loaded.tray_show_rc),
-        tray_show_close_to_tray: Mutex::new(loaded.tray_show_close_to_tray),
         uia_view: Mutex::new(UiaViewState {
             seq: 0,
             snapshot: None,

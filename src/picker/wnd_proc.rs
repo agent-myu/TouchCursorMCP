@@ -688,14 +688,6 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     let on = !*shared().show_console.lock().unwrap();
                     set_console_shown(hwnd, on);
                 }
-                ID_HK_EXEC_RC => {
-                    let on = !*shared().update_include_rc.lock().unwrap();
-                    set_update_rc(hwnd, on);
-                }
-                ID_HK_EXEC_CLOSE => {
-                    let on = !*shared().close_to_tray.lock().unwrap();
-                    set_close_to_tray(hwnd, on);
-                }
                 ID_HK_EXEC_OPEN => {
                     open_picker_tab(hwnd, 0);
                 }

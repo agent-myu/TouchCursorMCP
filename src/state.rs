@@ -196,8 +196,6 @@ pub struct Shared {
     pub tray_show_uia_invoke: Mutex<bool>,
     pub tray_show_uia_minimized: Mutex<bool>,
     pub tray_show_log: Mutex<bool>,
-    pub tray_show_rc: Mutex<bool>,
-    pub tray_show_close_to_tray: Mutex<bool>,
 }
 
 /// ピンの上限。これを超えたら追加せず状態行で通知する
