@@ -80,9 +80,32 @@ pub struct Config {
     /// トレイメニューに「共有を止める」を出すか (既定オン、
     /// ホットキータブで切り替え)
     pub tray_show_stop: bool,
-    /// トレイメニューに「ピンを追加／すべて消す」を出すか
+    /// トレイメニューに「ピンを追加」を出すか
     /// (既定オン、ホットキータブで切り替え)
     pub tray_show_pin: bool,
+    /// 操作盤 (ホットキータブ) の追加ホットキー。
+    /// start / clear は既定なし (誤爆回避)、region は
+    /// shift+f3、capture は shift+f4。空で無効
+    pub start_hotkey: String,
+    pub region_hotkey: String,
+    pub capture_hotkey: String,
+    pub clear_hotkey: String,
+    /// ×で閉じたらトレイに常駐するか (既定オフ。
+    /// 単独モードでのみ効く)
+    pub close_to_tray: bool,
+    /// トレイメニューの項目表示 (ホットキータブ、既定オン)
+    pub tray_show_start: bool,
+    pub tray_show_region: bool,
+    pub tray_show_clear: bool,
+    pub tray_show_capture: bool,
+    pub tray_show_auth: bool,
+    pub tray_show_public: bool,
+    pub tray_show_uia_read: bool,
+    pub tray_show_uia_invoke: bool,
+    pub tray_show_uia_minimized: bool,
+    pub tray_show_log: bool,
+    pub tray_show_rc: bool,
+    pub tray_show_close_to_tray: bool,
 }
 
 pub fn exe_dir() -> std::path::PathBuf {
@@ -169,14 +192,14 @@ public_port=8378
 # the content from clipboard history and cloud sync.
 clipboard_read_enabled=0
 clipboard_write_enabled=0
-# kill_hotkey is the owner's emergency stop: while sharing,
-# pressing it stops sharing immediately (held buttons are
+# kill_hotkey is the owner's emergency stop: registered at
+# all times; pressing it while sharing stops sharing immediately (held buttons are
 # released, in-flight typing aborts). Default shift+f1;
 # set e.g. kill_hotkey=ctrl+alt+pause, or leave it empty
 # to disable. Applied at startup.
 kill_hotkey=shift+f1
 # pin_hotkey starts pin placement (reverse callout) while
-# sharing: click a point or drag a rectangle inside the shared
+# sharing (registered at all times, inert otherwise): click a point or drag a rectangle inside the shared
 # scope and it is pinned for the operator to fetch with
 # get_pins. Default shift+f2; empty disables.
 pin_hotkey=shift+f2
@@ -189,9 +212,37 @@ update_include_rc=0
 callout_in_capture=0
 # tray_show_stop / tray_show_pin (default 1) control whether
 # the tray menu shows the stop / pin entries. Toggled from
-# the Hotkey tab; the settings/exit entries always show.
+# the Hotkey tab; the open-settings/exit entries always show.
 tray_show_stop=1
 tray_show_pin=1
+# Operation-centre hotkeys (Hotkey tab). start_hotkey and
+# clear_hotkey default to empty (disabled, to avoid accidental
+# sharing); region_hotkey (re-draw / select-and-start) defaults
+# to shift+f3 and capture_hotkey (toggle callout_in_capture)
+# to shift+f4. All are registered at all times, not only while
+# sharing. Empty disables.
+start_hotkey=
+region_hotkey=shift+f3
+capture_hotkey=shift+f4
+clear_hotkey=
+# close_to_tray=1 makes the window close button hide the
+# picker to the tray instead of exiting (standalone mode
+# only; exit stays on the tray menu). Default 0.
+close_to_tray=0
+# tray_show_* (default 1) control which entries the tray
+# menu's per-tab submenus show. Toggled from the Hotkey tab.
+tray_show_start=1
+tray_show_region=1
+tray_show_clear=1
+tray_show_capture=1
+tray_show_auth=1
+tray_show_public=1
+tray_show_uia_read=1
+tray_show_uia_invoke=1
+tray_show_uia_minimized=1
+tray_show_log=1
+tray_show_rc=1
+tray_show_close_to_tray=1
 ";
 
 pub fn load_config() -> Config {
@@ -231,6 +282,23 @@ pub fn load_config() -> Config {
         callout_in_capture: false,
         tray_show_stop: true,
         tray_show_pin: true,
+        start_hotkey: String::new(),
+        region_hotkey: hotkey::DEFAULT_REGION_HOTKEY.to_string(),
+        capture_hotkey: hotkey::DEFAULT_CAPTURE_HOTKEY.to_string(),
+        clear_hotkey: String::new(),
+        close_to_tray: false,
+        tray_show_start: true,
+        tray_show_region: true,
+        tray_show_clear: true,
+        tray_show_capture: true,
+        tray_show_auth: true,
+        tray_show_public: true,
+        tray_show_uia_read: true,
+        tray_show_uia_invoke: true,
+        tray_show_uia_minimized: true,
+        tray_show_log: true,
+        tray_show_rc: true,
+        tray_show_close_to_tray: true,
     };
     // 前回範囲は複数行に分かれているので、生の値を集めてから
     // 最後に組み立てる (組み立て規則は lib の scope が担う)
@@ -308,6 +376,23 @@ pub fn load_config() -> Config {
             // 既定オン: 明示的な 0 のときだけオフ (旧 ini 互換)
             "tray_show_stop" => cfg.tray_show_stop = v.trim() != "0",
             "tray_show_pin" => cfg.tray_show_pin = v.trim() != "0",
+            "start_hotkey" => cfg.start_hotkey = v.trim().to_string(),
+            "region_hotkey" => cfg.region_hotkey = v.trim().to_string(),
+            "capture_hotkey" => cfg.capture_hotkey = v.trim().to_string(),
+            "clear_hotkey" => cfg.clear_hotkey = v.trim().to_string(),
+            "close_to_tray" => cfg.close_to_tray = uia::parse_uia_flag(v),
+            "tray_show_start" => cfg.tray_show_start = v.trim() != "0",
+            "tray_show_region" => cfg.tray_show_region = v.trim() != "0",
+            "tray_show_clear" => cfg.tray_show_clear = v.trim() != "0",
+            "tray_show_capture" => cfg.tray_show_capture = v.trim() != "0",
+            "tray_show_auth" => cfg.tray_show_auth = v.trim() != "0",
+            "tray_show_public" => cfg.tray_show_public = v.trim() != "0",
+            "tray_show_uia_read" => cfg.tray_show_uia_read = v.trim() != "0",
+            "tray_show_uia_invoke" => cfg.tray_show_uia_invoke = v.trim() != "0",
+            "tray_show_uia_minimized" => cfg.tray_show_uia_minimized = v.trim() != "0",
+            "tray_show_log" => cfg.tray_show_log = v.trim() != "0",
+            "tray_show_rc" => cfg.tray_show_rc = v.trim() != "0",
+            "tray_show_close_to_tray" => cfg.tray_show_close_to_tray = v.trim() != "0",
             _ => {}
         }
     }
@@ -485,16 +570,10 @@ pub fn persist_public_settings(enabled: bool, port: u16) {
     ]);
 }
 
-/// キルスイッチのホットキーを ini に書き戻す (キー設定 UI)。
+/// 操作盤ホットキー 1 件を ini に書き戻す (キー設定 UI)。
 /// 空文字列は無効
-pub fn persist_kill_hotkey(spec: &str) {
-    persist_ini_updates(&[("kill_hotkey", spec.to_string())]);
-}
-
-/// ピン留めのホットキーを ini に書き戻す (キー設定 UI)。
-/// 空文字列は無効
-pub fn persist_pin_hotkey(spec: &str) {
-    persist_ini_updates(&[("pin_hotkey", spec.to_string())]);
+pub fn persist_hotkey(key: &str, spec: &str) {
+    persist_ini_updates(&[(key, spec.to_string())]);
 }
 
 /// 有効/無効フラグ 1 行を ini に書き戻す (ピッカーでのチェック

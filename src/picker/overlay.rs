@@ -516,6 +516,7 @@ pub(super) unsafe extern "system" fn region_proc(hwnd: Hwnd, msg: u32, w: usize,
         }
         WM_RBUTTONDOWN => {
             // 右クリックはキャンセル (選択は変えない)
+            *REGION_THEN_START.lock().unwrap() = false;
             *PIN_MODE.lock().unwrap() = false;
             *DRAG_ON.lock().unwrap() = false;
             DestroyWindow(hwnd);
@@ -524,6 +525,7 @@ pub(super) unsafe extern "system" fn region_proc(hwnd: Hwnd, msg: u32, w: usize,
         WM_KEYDOWN => {
             if w == 0x1B {
                 // Esc はキャンセル (選択は変えない)
+                *REGION_THEN_START.lock().unwrap() = false;
                 *PIN_MODE.lock().unwrap() = false;
                 *DRAG_ON.lock().unwrap() = false;
                 DestroyWindow(hwnd);
@@ -532,7 +534,9 @@ pub(super) unsafe extern "system" fn region_proc(hwnd: Hwnd, msg: u32, w: usize,
         }
         WM_DESTROY => {
             // Alt+F4 等で幕が閉じられてもピン配置モードを
-            // 残さない (次の範囲選択がピン配置に化けるため)
+            // 残さない (次の範囲選択がピン配置に化けるため)。
+            // REGION_THEN_START は確定投稿 (WM_APP_REGION) が
+            // 破棄後に届くのでここでは消さない
             *PIN_MODE.lock().unwrap() = false;
             *REGION_HWND.lock().unwrap() = 0;
             0

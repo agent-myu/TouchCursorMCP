@@ -176,6 +176,29 @@ pub struct Shared {
     /// 既定オン)。設定を開く／終了は常に出す
     pub tray_show_stop: Mutex<bool>,
     pub tray_show_pin: Mutex<bool>,
+    /// 操作盤の追加ホットキー文字列 (常時登録)
+    pub start_hotkey: Mutex<String>,
+    pub region_hotkey: Mutex<String>,
+    pub capture_hotkey: Mutex<String>,
+    pub clear_hotkey: Mutex<String>,
+    /// ×でトレイ常駐するか (単独モードのみ)
+    pub close_to_tray: Mutex<bool>,
+    /// 公開口有効の設定値 (ini 側)。public_enabled は起動時の
+    /// 実効値で、こちらはピッカー／トレイでの切替を保持する
+    /// (反映は再起動後)
+    pub public_enabled_setting: Mutex<bool>,
+    pub tray_show_start: Mutex<bool>,
+    pub tray_show_region: Mutex<bool>,
+    pub tray_show_clear: Mutex<bool>,
+    pub tray_show_capture: Mutex<bool>,
+    pub tray_show_auth: Mutex<bool>,
+    pub tray_show_public: Mutex<bool>,
+    pub tray_show_uia_read: Mutex<bool>,
+    pub tray_show_uia_invoke: Mutex<bool>,
+    pub tray_show_uia_minimized: Mutex<bool>,
+    pub tray_show_log: Mutex<bool>,
+    pub tray_show_rc: Mutex<bool>,
+    pub tray_show_close_to_tray: Mutex<bool>,
 }
 
 /// ピンの上限。これを超えたら追加せず状態行で通知する

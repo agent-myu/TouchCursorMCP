@@ -65,6 +65,8 @@ pub(super) unsafe fn set_sharing_ui(hwnd: Hwnd, on: bool) {
     // は共有中のみ
     EnableWindow(GetDlgItem(hwnd, ID_PIN_ADD), if on { 1 } else { 0 });
     EnableWindow(GetDlgItem(hwnd, ID_PIN_ADD_SHARE), if on { 1 } else { 0 });
+    // 操作盤の開始／止める実行ボタンも共有状態に合わせる
+    sync_operation_ui(hwnd);
 }
 
 /// 共有タブの窓/モニタリストの出し分け (同じ場所に重ねてあり、
@@ -171,6 +173,17 @@ pub(super) unsafe fn try_auto_start(hwnd: Hwnd) {
     let Some(saved) = s.last_scope.lock().unwrap().clone() else {
         return;
     };
+    start_with_saved(hwnd, &saved, true);
+}
+
+/// 前回範囲で共有を開始する (自動開始と操作盤の「共有を
+/// 開始」で共用)。対象の窓/モニタが今は無ければ開始せず
+/// false を返す (黙って別の範囲を共有することはしない)
+pub(super) unsafe fn start_with_saved(hwnd: Hwnd, saved: &scope::SavedScope, auto: bool) -> bool {
+    let s = shared();
+    if s.sharing.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
     let label = match saved.kind.as_str() {
         "screen" => {
             *s.scope.lock().unwrap() = "screen".to_string();
@@ -186,18 +199,18 @@ pub(super) unsafe fn try_auto_start(hwnd: Hwnd) {
                     "ウィンドウのみ"
                 }
                 None => {
-                    set_status(hwnd, "前回の共有窓が見つからないため、自動開始しませんでした");
+                    set_status(hwnd, "前回の共有窓が見つからないため、開始しませんでした");
                     log_line(&format!(
-                        "auto-start skipped: previous window \"{}\" not found",
+                        "start skipped: previous window \"{}\" not found",
                         saved.window_title
                     ));
-                    return;
+                    return false;
                 }
             }
         }
         "region" => {
             let Some((l, t, r, b)) = saved.rect else {
-                return;
+                return false;
             };
             *s.shared_region.lock().unwrap() =
                 Some(win32::Rect { left: l, top: t, right: r, bottom: b });
@@ -206,9 +219,6 @@ pub(super) unsafe fn try_auto_start(hwnd: Hwnd) {
             "範囲選択"
         }
         "monitor" => {
-            // モニタは番号で現在の列挙を引き直し、今の矩形を
-            // 使う (保存時点の矩形は、ディスプレイ構成が
-            // 変わっていると別の場所を指しかねないため)
             let monitors = win32::list_monitors();
             match monitors.iter().find(|m| m.index == saved.monitor_index) {
                 Some(m) => {
@@ -219,30 +229,95 @@ pub(super) unsafe fn try_auto_start(hwnd: Hwnd) {
                     "モニタ"
                 }
                 None => {
-                    set_status(hwnd, "前回の共有モニタが見つからないため、自動開始しませんでした");
+                    set_status(hwnd, "前回の共有モニタが見つからないため、開始しませんでした");
                     log_line(&format!(
-                        "auto-start skipped: previous monitor {} not found",
+                        "start skipped: previous monitor {} not found",
                         saved.monitor_index
                     ));
-                    return;
+                    return false;
                 }
             }
         }
-        _ => return,
+        _ => return false,
     };
     clear_all_pins(hwnd);
+    close_callout();
     s.sharing.store(true, std::sync::atomic::Ordering::SeqCst);
     s.scope_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let kill_ok = register_kill_hotkey(hwnd);
-    let pin_ok = register_pin_hotkey(hwnd);
     set_sharing_ui(hwnd, true);
-    if kill_ok && pin_ok {
+    // 共有タブのラジオ・一覧も実態へ合わせる
+    preselect_last_scope(hwnd);
+    if auto {
         set_status(hwnd, &format!("共有中： {}（前回の範囲で自動開始）", label));
+        log_line(&format!("sharing started: {} (auto-start)", saved.kind));
     } else {
-        set_status(hwnd, &format!("共有中： {}（前回の範囲で自動開始、ホットキー登録失敗）", label));
+        set_status(hwnd, &format!("共有中： {}（前回の範囲）", label));
+        log_line(&format!("sharing started: {} (previous scope)", saved.kind));
     }
-    log_line(&format!("sharing started: {} (auto-start)", saved.kind));
     update_frame();
+    true
+}
+
+/// 操作盤／ホットキー／トレイの「共有を開始」: 前回範囲で
+/// 開始し、開始できなければ設定窓の共有タブを開く
+pub(super) unsafe fn start_sharing_last(hwnd: Hwnd) {
+    let s = shared();
+    if s.sharing.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let saved = s.last_scope.lock().unwrap().clone();
+    let ok = match &saved {
+        Some(saved) => start_with_saved(hwnd, saved, false),
+        None => false,
+    };
+    if !ok {
+        open_picker_tab(hwnd, 0);
+        if saved.is_none() {
+            set_status(hwnd, "前回の範囲がありません。範囲を選んで開始してください");
+        }
+    }
+}
+
+/// 範囲選択の確定でその範囲の共有を開始する (未共有時) /
+/// 範囲を差し替える (共有中)。操作盤経由の範囲選択用
+pub(super) unsafe fn start_region_sharing(hwnd: Hwnd) {
+    let s = shared();
+    let Some(r) = *s.shared_region.lock().unwrap() else {
+        return;
+    };
+    let was_sharing = s.sharing.load(std::sync::atomic::Ordering::Relaxed);
+    clear_all_pins(hwnd);
+    close_callout();
+    *s.scope.lock().unwrap() = "region".to_string();
+    *s.shared_hwnd.lock().unwrap() = None;
+    s.sharing.store(true, std::sync::atomic::Ordering::SeqCst);
+    s.scope_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let saved = scope::SavedScope {
+        kind: "region".to_string(),
+        window_title: String::new(),
+        rect: Some((r.left, r.top, r.right, r.bottom)),
+        monitor_index: 0,
+    };
+    *s.last_scope.lock().unwrap() = Some(saved.clone());
+    persist_scope_settings(Some(&saved), *s.auto_start_scope.lock().unwrap());
+    set_sharing_ui(hwnd, true);
+    preselect_last_scope(hwnd);
+    if was_sharing {
+        set_status(hwnd, "共有中： 範囲選択（範囲を変更しました）");
+        log_line(&format!("sharing region changed: ({}, {}) {}x{}", r.left, r.top, r.width(), r.height()));
+    } else {
+        set_status(hwnd, "共有中： 範囲選択");
+        log_line(&format!("sharing started: region ({}, {}) {}x{}", r.left, r.top, r.width(), r.height()));
+    }
+    update_frame();
+}
+
+/// ピッカー窓を前面に出して指定タブを開く
+pub(super) unsafe fn open_picker_tab(hwnd: Hwnd, tab: usize) {
+    win32::bring_to_front(hwnd);
+    // TCM_SETCURSEL
+    SendMessageW(GetDlgItem(hwnd, ID_TAB), 0x130C, tab, 0);
+    apply_tab(hwnd);
 }
 
 /// 現在のタブ (0 = 共有 / 1 = 認証 / 2 = 公開 / 3 = UIA /
@@ -334,10 +409,13 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
     for id in [ID_CONSOLE, ID_LOG_EDIT] {
         ShowWindow(GetDlgItem(hwnd, id), if log_tab { 5 } else { 0 });
     }
-    for id in [ID_HK_HEADING, ID_HK_ROW_STOP, ID_HK_TRAY_STOP, ID_KILL_LABEL, ID_KILL_CHANGE, ID_HK_ROW_PIN, ID_HK_TRAY_PIN, ID_PIN_LABEL, ID_PIN_CHANGE, ID_PIN_ADD, ID_HK_ROW_OPEN, ID_HK_TRAY_OPEN, ID_HK_ROW_EXIT, ID_HK_TRAY_EXIT, ID_HK_NOTE] {
-        ShowWindow(GetDlgItem(hwnd, id), if hotkey_tab { 5 } else { 0 });
+    for id in HK_ALL_IDS {
+        ShowWindow(GetDlgItem(hwnd, *id), if hotkey_tab { 5 } else { 0 });
     }
-    for id in [ID_SET_VERSION, ID_SET_UPDATE, ID_SET_UPDATE_STATUS, ID_SET_AUTOSTART, ID_UPDATE_RC] {
+    if hotkey_tab {
+        sync_operation_ui(hwnd);
+    }
+    for id in [ID_SET_VERSION, ID_SET_UPDATE, ID_SET_UPDATE_STATUS, ID_SET_AUTOSTART, ID_UPDATE_RC, ID_CLOSE_TO_TRAY] {
         ShowWindow(GetDlgItem(hwnd, id), if settings_tab { 5 } else { 0 });
     }
     // 状態行 (ID_STATUS) はタブの外 (窓の下部固定) にあるので、

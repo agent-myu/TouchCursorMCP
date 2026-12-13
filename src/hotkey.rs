@@ -25,6 +25,14 @@ pub const DEFAULT_KILL_HOTKEY: &str = "shift+f1";
 /// ini で変えられる (空にすれば無効)
 pub const DEFAULT_PIN_HOTKEY: &str = "shift+f2";
 
+/// 既定の範囲選択ホットキー。キルスイッチ／ピンの隣
+/// (Shift+F3)。共有中は囲い直し、未共有時は選択して開始
+pub const DEFAULT_REGION_HOTKEY: &str = "shift+f3";
+
+/// 既定の「吹き出しをキャプチャに含める」切替ホットキー
+/// (Shift+F4)
+pub const DEFAULT_CAPTURE_HOTKEY: &str = "shift+f4";
+
 /// "shift+f1" 形式を (modifiers, vk) へ。空文字列は
 /// None (無効)。修飾キーなしの単独キーや未知のキー名も
 /// None (誤爆防止のため、最低 1 つの修飾キーを要求する)
@@ -191,6 +199,30 @@ mod tests {
             parse_hotkey(DEFAULT_PIN_HOTKEY),
             Some((MOD_NOREPEAT | MOD_SHIFT, 0x71))
         );
+        assert_eq!(
+            parse_hotkey(DEFAULT_REGION_HOTKEY),
+            Some((MOD_NOREPEAT | MOD_SHIFT, 0x72))
+        );
+        assert_eq!(
+            parse_hotkey(DEFAULT_CAPTURE_HOTKEY),
+            Some((MOD_NOREPEAT | MOD_SHIFT, 0x73))
+        );
+    }
+
+    #[test]
+    fn operation_center_defaults_are_distinct() {
+        // 操作盤の既定キー (F1〜F4) は互いに競合しない
+        let specs = [
+            DEFAULT_KILL_HOTKEY,
+            DEFAULT_PIN_HOTKEY,
+            DEFAULT_REGION_HOTKEY,
+            DEFAULT_CAPTURE_HOTKEY,
+        ];
+        for (i, a) in specs.iter().enumerate() {
+            for b in &specs[i + 1..] {
+                assert_ne!(parse_hotkey(a), parse_hotkey(b));
+            }
+        }
     }
 
     #[test]

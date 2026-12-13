@@ -11,7 +11,7 @@ use touchcursor_mcp::uia;
 
 use touchcursor_mcp::update;
 
-use crate::config::{persist_auth, persist_bool_flag, persist_bind_port, persist_callout_colors, persist_frame_settings, persist_kill_hotkey, persist_pin_hotkey, persist_public_settings, persist_scope_settings};
+use crate::config::{persist_auth, persist_bool_flag, persist_bind_port, persist_callout_colors, persist_frame_settings, persist_hotkey, persist_public_settings, persist_scope_settings};
 use crate::pairing::begin_pairing_cooldown;
 use crate::state::{
     drain_log_queue, log_line, register_log_edit, register_log_wake, trim_log_edit,
@@ -78,6 +78,11 @@ const WM_HOTKEY: u32 = 0x0312;
 const HOTKEY_ID_KILL: i32 = 1;
 /// ピン留め (逆コールアウト) のホットキー登録 ID
 const HOTKEY_ID_PIN: i32 = 2;
+/// 操作盤の追加ホットキー登録 ID (常時登録)
+const HOTKEY_ID_START: i32 = 3;
+const HOTKEY_ID_REGION: i32 = 4;
+const HOTKEY_ID_CAPTURE: i32 = 5;
+const HOTKEY_ID_CLEAR: i32 = 6;
 const WM_SETFONT: u32 = 0x0030;
 /// サーバスレッド → 窓への「ペアリング要求が来た」通知 (WM_APP + 10)
 const WM_APP_PAIRING: u32 = 0x8000 + 10;
@@ -204,6 +209,84 @@ const ID_PIN_ADD_SHARE: i32 = 323;
 const ID_COLOR_WIDTH_LABEL: i32 = 324;
 const ID_COLOR_WIDTH_EDIT: i32 = 325;
 const ID_COLOR_WIDTH_SPIN: i32 = 326;
+/// 設定タブ「×で閉じたらトレイに常駐する」チェック
+const ID_CLOSE_TO_TRAY: i32 = 327;
+/// ホットキータブ (操作盤) の節見出しと各行。
+/// 行は (名前, 実行, トレイ表示, ホットキー表示, 変更) の組
+const ID_HK_SEC_SHARE: i32 = 500;
+const ID_HK_SEC_AUTH: i32 = 501;
+const ID_HK_SEC_PUBLIC: i32 = 502;
+const ID_HK_SEC_UIA: i32 = 503;
+const ID_HK_SEC_LOG: i32 = 504;
+const ID_HK_SEC_SETTINGS: i32 = 505;
+const ID_HK_ROW_START: i32 = 510;
+const ID_HK_EXEC_START: i32 = 511;
+const ID_HK_TRAY_START: i32 = 512;
+const ID_START_LABEL: i32 = 513;
+const ID_START_CHANGE: i32 = 514;
+const ID_HK_EXEC_STOP: i32 = 515;
+const ID_HK_ROW_REGION: i32 = 520;
+const ID_HK_EXEC_REGION: i32 = 521;
+const ID_HK_TRAY_REGION: i32 = 522;
+const ID_REGION_HK_LABEL: i32 = 523;
+const ID_REGION_CHANGE: i32 = 524;
+const ID_HK_ROW_CLEAR: i32 = 530;
+const ID_HK_EXEC_CLEAR: i32 = 531;
+const ID_HK_TRAY_CLEAR: i32 = 532;
+const ID_CLEAR_LABEL: i32 = 533;
+const ID_CLEAR_CHANGE: i32 = 534;
+const ID_HK_ROW_CAPTURE: i32 = 540;
+const ID_HK_EXEC_CAPTURE: i32 = 541;
+const ID_HK_TRAY_CAPTURE: i32 = 542;
+const ID_CAPTURE_LABEL: i32 = 543;
+const ID_CAPTURE_CHANGE: i32 = 544;
+const ID_HK_ROW_AUTH: i32 = 550;
+const ID_HK_EXEC_AUTH: i32 = 551;
+const ID_HK_TRAY_AUTH: i32 = 552;
+const ID_HK_ROW_PUBLIC: i32 = 560;
+const ID_HK_EXEC_PUBLIC: i32 = 561;
+const ID_HK_TRAY_PUBLIC: i32 = 562;
+const ID_HK_ROW_UIA_READ: i32 = 570;
+const ID_HK_EXEC_UIA_READ: i32 = 571;
+const ID_HK_TRAY_UIA_READ: i32 = 572;
+const ID_HK_ROW_UIA_INVOKE: i32 = 580;
+const ID_HK_EXEC_UIA_INVOKE: i32 = 581;
+const ID_HK_TRAY_UIA_INVOKE: i32 = 582;
+const ID_HK_ROW_UIA_MIN: i32 = 590;
+const ID_HK_EXEC_UIA_MIN: i32 = 591;
+const ID_HK_TRAY_UIA_MIN: i32 = 592;
+const ID_HK_ROW_LOG: i32 = 600;
+const ID_HK_EXEC_LOG: i32 = 601;
+const ID_HK_TRAY_LOG: i32 = 602;
+const ID_HK_ROW_RC: i32 = 610;
+const ID_HK_EXEC_RC: i32 = 611;
+const ID_HK_TRAY_RC: i32 = 612;
+const ID_HK_ROW_CLOSE: i32 = 620;
+const ID_HK_EXEC_CLOSE: i32 = 621;
+const ID_HK_TRAY_CLOSE: i32 = 622;
+/// 固定行 (共有の設定を開く／終了) の実行ボタン
+const ID_HK_EXEC_OPEN: i32 = 631;
+const ID_HK_EXEC_EXIT: i32 = 632;
+/// ホットキータブの全コントロール (apply_tab の表示切替用)
+const HK_ALL_IDS: &[i32] = &[
+    ID_HK_HEADING,
+    ID_HK_SEC_SHARE, ID_HK_SEC_AUTH, ID_HK_SEC_PUBLIC, ID_HK_SEC_UIA, ID_HK_SEC_LOG, ID_HK_SEC_SETTINGS,
+    ID_HK_ROW_START, ID_HK_EXEC_START, ID_HK_TRAY_START, ID_START_LABEL, ID_START_CHANGE,
+    ID_HK_ROW_STOP, ID_HK_EXEC_STOP, ID_HK_TRAY_STOP, ID_KILL_LABEL, ID_KILL_CHANGE,
+    ID_HK_ROW_REGION, ID_HK_EXEC_REGION, ID_HK_TRAY_REGION, ID_REGION_HK_LABEL, ID_REGION_CHANGE,
+    ID_HK_ROW_PIN, ID_PIN_ADD, ID_HK_TRAY_PIN, ID_PIN_LABEL, ID_PIN_CHANGE,
+    ID_HK_ROW_CLEAR, ID_HK_EXEC_CLEAR, ID_HK_TRAY_CLEAR, ID_CLEAR_LABEL, ID_CLEAR_CHANGE,
+    ID_HK_ROW_CAPTURE, ID_HK_EXEC_CAPTURE, ID_HK_TRAY_CAPTURE, ID_CAPTURE_LABEL, ID_CAPTURE_CHANGE,
+    ID_HK_ROW_AUTH, ID_HK_EXEC_AUTH, ID_HK_TRAY_AUTH,
+    ID_HK_ROW_PUBLIC, ID_HK_EXEC_PUBLIC, ID_HK_TRAY_PUBLIC,
+    ID_HK_ROW_UIA_READ, ID_HK_EXEC_UIA_READ, ID_HK_TRAY_UIA_READ,
+    ID_HK_ROW_UIA_INVOKE, ID_HK_EXEC_UIA_INVOKE, ID_HK_TRAY_UIA_INVOKE,
+    ID_HK_ROW_UIA_MIN, ID_HK_EXEC_UIA_MIN, ID_HK_TRAY_UIA_MIN,
+    ID_HK_ROW_LOG, ID_HK_EXEC_LOG, ID_HK_TRAY_LOG,
+    ID_HK_ROW_RC, ID_HK_EXEC_RC, ID_HK_TRAY_RC,
+    ID_HK_ROW_CLOSE, ID_HK_EXEC_CLOSE, ID_HK_TRAY_CLOSE,
+    ID_HK_ROW_OPEN, ID_HK_EXEC_OPEN, ID_HK_TRAY_OPEN, ID_HK_ROW_EXIT, ID_HK_EXEC_EXIT, ID_HK_TRAY_EXIT, ID_HK_NOTE,
+];
 /// 「認証」タブの公開ポート（標準MCPクライアント用）節
 const ID_PUB_HEADING: i32 = 260;
 /// 公開ポートを有効にするか
@@ -243,6 +326,19 @@ const ID_TRAY_STOP: i32 = 402;
 const ID_TRAY_EXIT: i32 = 403;
 const ID_TRAY_PIN_ADD: i32 = 404;
 const ID_TRAY_PIN_CLEAR: i32 = 405;
+/// トレイのタブ別サブメニュー項目
+const ID_TRAY_START: i32 = 410;
+const ID_TRAY_REGION: i32 = 411;
+const ID_TRAY_CLEAR: i32 = 412;
+const ID_TRAY_CAPTURE: i32 = 413;
+const ID_TRAY_AUTH_OPEN: i32 = 414;
+const ID_TRAY_PUBLIC: i32 = 415;
+const ID_TRAY_UIA_READ: i32 = 416;
+const ID_TRAY_UIA_INVOKE: i32 = 417;
+const ID_TRAY_UIA_MIN: i32 = 418;
+const ID_TRAY_CONSOLE: i32 = 419;
+const ID_TRAY_RC: i32 = 420;
+const ID_TRAY_CLOSE_TO_TRAY: i32 = 421;
 /// トレイアイコンからのコールバック (WM_APP + 20)
 const WM_APP_TRAY: u32 = 0x8000 + 20;
 /// 更新ワーカー → 窓への完了通知 (WM_APP + 21)。wparam:
@@ -498,14 +594,14 @@ static FLASH_LAST_CAPTURE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 static FLASH_LAST_REFUSAL: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 /// カシャッのフェード開始時刻 (Some の間、白→枠色へ補間する)
 static FLASH_FADE_START: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-/// 物理キルスイッチ (F2) を登録済みかどうか (GUI スレッド専用)
-static KILL_HOTKEY_REGISTERED: Mutex<bool> = Mutex::new(false);
-/// キルスイッチのキー入力待ち中かどうか (GUI スレッド専用)
-static KILL_CAPTURING: Mutex<bool> = Mutex::new(false);
-/// ピン留めホットキーを登録済みかどうか (GUI スレッド専用)
-static PIN_HOTKEY_REGISTERED: Mutex<bool> = Mutex::new(false);
-/// ピン留めのキー入力待ち中かどうか (GUI スレッド専用)
-static PIN_CAPTURING: Mutex<bool> = Mutex::new(false);
+/// ホットキーを登録済みかどうか (HOTKEY_ID_* で引く。
+/// GUI スレッド専用)。常時登録なので共有状態では外さない
+static HOTKEY_REGISTERED: Mutex<[bool; 7]> = Mutex::new([false; 7]);
+/// キー入力待ち中のホットキー ID (GUI スレッド専用)
+static HOTKEY_CAPTURING: Mutex<Option<i32>> = Mutex::new(None);
+/// 操作盤／ホットキー／トレイから範囲選択を始めた印。
+/// 確定したらその範囲で共有開始 (共有中は範囲差し替え)
+static REGION_THEN_START: Mutex<bool> = Mutex::new(false);
 /// 色選択ダイアログのカスタム色パレット (ChooseColorW に渡す)
 static CUST_COLORS: Mutex<[u32; 16]> = Mutex::new([0; 16]);
 /// テーマの背景ブラシと (背景色, 文字色)。picker_apply_theme が
@@ -1202,61 +1298,51 @@ pub fn run(shared: Arc<Shared>) {
                 log_line("[TouchCursorMCP] standalone mode: not started by TouchCursor, resident in the tray.");
             }
         }
-        // --- 「ホットキー」タブ ---
-        // アクションごとに「トレイに出すか」とホットキーを
-        // 並べる器 (F13)。設定を開く／終了はトレイから消せると
-        // 戻る導線が無くなるので固定オン。ホットキーは共有中
-        // だけ登録される (現行どおり)
-        child(hwnd, "STATIC", "アクション　　　　　トレイ　　ホットキー", 0, 16, 48, 368, 20, ID_HK_HEADING);
-        child(hwnd, "STATIC", "共有を止める", 0, 16, 80, 170, 20, ID_HK_ROW_STOP);
-        child(hwnd, "BUTTON", "表示", 0x00000003, 196, 78, 54, 22, ID_HK_TRAY_STOP); // BS_AUTOCHECKBOX
-        child(
-            hwnd,
-            "STATIC",
-            &touchcursor_mcp::hotkey::display_hotkey(&shared.kill_hotkey.lock().unwrap()),
-            0,
-            258,
-            80,
-            70,
-            20,
-            ID_KILL_LABEL,
-        );
-        child(hwnd, "BUTTON", "変更", 0, 332, 76, 52, 28, ID_KILL_CHANGE);
-        child(hwnd, "STATIC", "ピンを追加", 0, 16, 120, 170, 20, ID_HK_ROW_PIN);
-        child(hwnd, "BUTTON", "表示", 0x00000003, 196, 118, 54, 22, ID_HK_TRAY_PIN); // BS_AUTOCHECKBOX
-        child(
-            hwnd,
-            "STATIC",
-            &touchcursor_mcp::hotkey::display_hotkey(&shared.pin_hotkey.lock().unwrap()),
-            0,
-            258,
-            120,
-            70,
-            20,
-            ID_PIN_LABEL,
-        );
-        child(hwnd, "BUTTON", "変更", 0, 332, 116, 52, 28, ID_PIN_CHANGE);
-        let pin_add = child(hwnd, "BUTTON", "ピンを追加", 0, 258, 152, 126, 28, ID_PIN_ADD);
-        EnableWindow(pin_add, 0);
-        child(hwnd, "STATIC", "共有の設定を開く", 0, 16, 200, 170, 20, ID_HK_ROW_OPEN);
-        let hk_open = child(hwnd, "BUTTON", "表示", 0x00000003, 196, 198, 54, 22, ID_HK_TRAY_OPEN); // BS_AUTOCHECKBOX
-        SendMessageW(hk_open, BM_SETCHECK as u32, 1, 0);
-        EnableWindow(hk_open, 0);
-        child(hwnd, "STATIC", "終了", 0, 16, 240, 170, 20, ID_HK_ROW_EXIT);
-        let hk_exit = child(hwnd, "BUTTON", "表示", 0x00000003, 196, 238, 54, 22, ID_HK_TRAY_EXIT); // BS_AUTOCHECKBOX
-        SendMessageW(hk_exit, BM_SETCHECK as u32, 1, 0);
-        EnableWindow(hk_exit, 0);
-        child(
-            hwnd,
-            "STATIC",
-            "トレイ表示は単独モードのトレイメニューに即反映されます。ピンの表示を切ると「ピンをすべて消す」も出なくなります。ホットキーは共有中だけ有効で、変更は「変更」を押してキーを入力（Esc でキャンセル、Backspace で無効化）。",
-            0,
-            16,
-            286,
-            368,
-            66,
-            ID_HK_NOTE,
-        );
+        // --- 「ホットキー」タブ (操作盤) ---
+        // タブ毎の節に分け、各行に実行ボタン・トレイ表示
+        // チェック・(共有節のみ) ホットキーを並べる。
+        // トレイメニューはタブ別サブメニューでこの写し。
+        // 認証・公開はホットキーなし。設定を開く／終了は
+        // トレイから消せると戻る導線が無くなるので固定オン
+        child(hwnd, "STATIC", "アクション　　　　　実行　トレイ　ホットキー", 0, 16, 44, 368, 15, ID_HK_HEADING);
+        {
+            // 行定義は tray.rs の OP_SECTIONS / OP_FIXED_ROWS
+            // が単一ソース (トレイメニューも同じ定義から作る)
+            let mut y = 60;
+            for (sec_id, sec_name, rows) in OP_SECTIONS {
+                child(hwnd, "STATIC", sec_name, 0, 16, y, 368, 15, *sec_id);
+                y += 15;
+                for row in *rows {
+                    child(hwnd, "STATIC", row.name, 0, 16, y + 1, 150, 17, row.row_id);
+                    child(hwnd, "BUTTON", &op_exec_text(row.exec_id), 0, 170, y, 44, 18, row.exec_id);
+                    let tray_check = child(hwnd, "BUTTON", "表示", 0x00000003, 218, y, 50, 18, row.tray_id); // BS_AUTOCHECKBOX
+                    if tray_show_value(row.tray_key) {
+                        SendMessageW(tray_check, BM_SETCHECK as u32, 1, 0);
+                    }
+                    if row.hotkey_id != 0 {
+                        let def = HOTKEY_DEFS.iter().find(|d| d.0 == row.hotkey_id).unwrap();
+                        child(hwnd, "STATIC", &touchcursor_mcp::hotkey::display_hotkey(&hotkey_spec(row.hotkey_id)), 0, 272, y + 1, 62, 17, def.3);
+                        child(hwnd, "BUTTON", "変更", 0, 338, y, 46, 18, def.4);
+                    }
+                    y += 18;
+                }
+            }
+            // 固定行 (トレイ表示は切り替え不可、実行は押せる)
+            for row in OP_FIXED_ROWS {
+                child(hwnd, "STATIC", row.name, 0, 16, y + 1, 150, 17, row.row_id);
+                child(hwnd, "BUTTON", &op_exec_text(row.exec_id), 0, 170, y, 44, 18, row.exec_id);
+                let c = child(hwnd, "BUTTON", "表示", 0x00000003, 218, y, 50, 18, row.tray_id);
+                SendMessageW(c, BM_SETCHECK as u32, 1, 0);
+                EnableWindow(c, 0);
+                y += 18;
+            }
+            child(
+                hwnd,
+                "STATIC",
+                "トレイ表示は単独モードのトレイメニュー（タブ別サブメニュー）に即反映。ホットキーは常時有効。変更は「変更」を押してキー入力（Esc でキャンセル、Backspace で無効化）。",
+                0, 16, y + 2, 368, 30, ID_HK_NOTE,
+            );
+        }
         // --- 「設定」タブ ---
         // 単独常駐まわりの設定の集約先。バージョンと現在の
         // モードの表示、更新確認、自動起動の切り替えを置く。
@@ -1284,6 +1370,9 @@ pub fn run(shared: Arc<Shared>) {
         child(hwnd, "STATIC", "", 0, 16, 98, 196, 42, ID_SET_UPDATE_STATUS);
         child(hwnd, "BUTTON", "アップデートを確認", 0, 220, 100, 164, 28, ID_SET_UPDATE);
         child(hwnd, "BUTTON", "Windows の起動時に自動で立ち上げる", 0x00000003, 16, 152, 330, 22, ID_SET_AUTOSTART); // BS_AUTOCHECKBOX
+        // ×でトレイ常駐 (単独モードのみ効く。お供モードでは
+        // トレイが無いので現行どおり終了)
+        child(hwnd, "BUTTON", "×で閉じたらトレイに常駐する", 0x00000003, 16, 178, 330, 22, ID_CLOSE_TO_TRAY); // BS_AUTOCHECKBOX
         if autostart_enabled() {
             SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_SETCHECK as u32, 1, 0);
         }
@@ -1364,12 +1453,10 @@ pub fn run(shared: Arc<Shared>) {
         if *shared.callout_in_capture.lock().unwrap() {
             SendMessageW(GetDlgItem(hwnd, ID_CALLOUT_CAPTURE), BM_SETCHECK as u32, 1, 0);
         }
-        if *shared.tray_show_stop.lock().unwrap() {
-            SendMessageW(GetDlgItem(hwnd, ID_HK_TRAY_STOP), BM_SETCHECK as u32, 1, 0);
+        if *shared.close_to_tray.lock().unwrap() {
+            SendMessageW(GetDlgItem(hwnd, ID_CLOSE_TO_TRAY), BM_SETCHECK as u32, 1, 0);
         }
-        if *shared.tray_show_pin.lock().unwrap() {
-            SendMessageW(GetDlgItem(hwnd, ID_HK_TRAY_PIN), BM_SETCHECK as u32, 1, 0);
-        }
+        sync_operation_ui(hwnd);
         if *shared.show_console.lock().unwrap() {
             SendMessageW(GetDlgItem(hwnd, ID_CONSOLE), BM_SETCHECK as u32, 1, 0);
         }
@@ -1388,6 +1475,9 @@ pub fn run(shared: Arc<Shared>) {
         if shared.standalone {
             tray_add(hwnd);
         }
+        // ホットキーは常時登録 (開始・範囲選択・キャプチャ
+        // 切替は未共有時にも効く必要があるため)
+        register_all_hotkeys(hwnd);
         // チェックが入っている場合だけ、前回範囲で共有を
         // 自動開始する (対象が無ければ開始せず状態行に出す)
         try_auto_start(hwnd);

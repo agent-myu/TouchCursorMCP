@@ -95,18 +95,25 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             0
         }
         WM_HOTKEY => {
-            // 物理キルスイッチ (F2): 共有中なら即座に止める。
-            // ボタン解放・type_text 中断・ui_invoke 中断は
-            // stop_sharing 経由で連動する
-            if w == HOTKEY_ID_KILL as usize
-                && shared().sharing.load(std::sync::atomic::Ordering::Relaxed)
-            {
-                log_line("kill hotkey pressed");
-                stop_sharing(hwnd);
-            } else if w == HOTKEY_ID_PIN as usize
-                && shared().sharing.load(std::sync::atomic::Ordering::Relaxed)
-            {
-                begin_pin_select(hwnd);
+            // 操作盤ホットキー (常時登録)。共有してなければ
+            // 止める／ピンは何もしない
+            match w as i32 {
+                HOTKEY_ID_KILL => {
+                    if shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
+                        log_line("kill hotkey pressed");
+                        stop_sharing(hwnd);
+                    }
+                }
+                HOTKEY_ID_PIN => {
+                    if shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
+                        begin_pin_select(hwnd);
+                    }
+                }
+                HOTKEY_ID_START => start_sharing_last(hwnd),
+                HOTKEY_ID_REGION => region_select_action(hwnd),
+                HOTKEY_ID_CAPTURE => toggle_capture_included(hwnd),
+                HOTKEY_ID_CLEAR => clear_pins_and_callouts(hwnd),
+                _ => {}
             }
             0
         }
@@ -213,7 +220,14 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             // 座標の前提が変わるので epoch を進め、ピンと吹き出し
             // は全消しする。キャンセル/小さすぎ (w=0) は何もしない
             let s = shared();
-            if w == 1
+            if w == 0 {
+                *REGION_THEN_START.lock().unwrap() = false;
+            }
+            if w == 1 && *REGION_THEN_START.lock().unwrap() {
+                // 操作盤経由: 確定した範囲で開始／差し替え
+                *REGION_THEN_START.lock().unwrap() = false;
+                start_region_sharing(hwnd);
+            } else if w == 1
                 && s.sharing.load(std::sync::atomic::Ordering::Relaxed)
                 && s.scope.lock().unwrap().as_str() == "region"
             {
@@ -327,15 +341,11 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             // 移ったら自動キャンセル (待ち状態で残らないように)。
             // ただし変更ボタン自身への移動は除く (再クリック
             // キャンセルが WM_COMMAND 側で効くように)
-            if *KILL_CAPTURING.lock().unwrap()
-                && (w as Hwnd) != GetDlgItem(hwnd, ID_KILL_CHANGE)
-            {
-                end_kill_capture(hwnd, None);
-            }
-            if *PIN_CAPTURING.lock().unwrap()
-                && (w as Hwnd) != GetDlgItem(hwnd, ID_PIN_CHANGE)
-            {
-                end_pin_capture(hwnd, None);
+            if let Some(id) = *HOTKEY_CAPTURING.lock().unwrap() {
+                let change_id = hotkey_def_change_id(id);
+                if (w as Hwnd) != GetDlgItem(hwnd, change_id) {
+                    end_hotkey_capture(hwnd, None);
+                }
             }
             DefWindowProcW(hwnd, msg, w, l)
         }
@@ -343,11 +353,8 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             // タブの選択変更: 表示するグループを切り替える
             let hdr = &*(l as *const NmHdr);
             if hdr.id == ID_TAB as usize && hdr.code == TCN_SELCHANGE {
-                if *KILL_CAPTURING.lock().unwrap() {
-                    end_kill_capture(hwnd, None);
-                }
-                if *PIN_CAPTURING.lock().unwrap() {
-                    end_pin_capture(hwnd, None);
+                if HOTKEY_CAPTURING.lock().unwrap().is_some() {
+                    end_hotkey_capture(hwnd, None);
                 }
                 apply_tab(hwnd);
             }
@@ -364,7 +371,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             }
             1
         }
-        WM_KEYDOWN | WM_SYSKEYDOWN if *KILL_CAPTURING.lock().unwrap() || *PIN_CAPTURING.lock().unwrap() => {
+        WM_KEYDOWN | WM_SYSKEYDOWN if HOTKEY_CAPTURING.lock().unwrap().is_some() => {
             // キルスイッチのキー設定中: 押された組み合わせを拾う。
             // 修飾キー単体は待ち続け、Esc 単体でキャンセル、
             // Backspace / Delete 単体で無効化
@@ -385,9 +392,8 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             }
             let is_modifier_key = matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5);
             if !is_modifier_key {
-                let pin = *PIN_CAPTURING.lock().unwrap();
                 let end = |spec: Option<String>| unsafe {
-                    if pin { end_pin_capture(hwnd, spec) } else { end_kill_capture(hwnd, spec) }
+                    end_hotkey_capture(hwnd, spec)
                 };
                 if vk == 0x1B && modifiers == 0 {
                     end(None);
@@ -468,8 +474,6 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     clear_all_pins(hwnd);
                     s.sharing.store(true, std::sync::atomic::Ordering::SeqCst);
                     s.scope_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    let kill_ok = register_kill_hotkey(hwnd);
-                    let pin_ok = register_pin_hotkey(hwnd);
                     set_sharing_ui(hwnd, true);
                     let label = if window_mode {
                         "共有中： ウィンドウのみ".to_string()
@@ -480,11 +484,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     } else {
                         "共有中： 画面全体".to_string()
                     };
-                    if kill_ok && pin_ok {
-                        set_status(hwnd, &label);
-                    } else {
-                        set_status(hwnd, &format!("{}（ホットキー登録失敗）", label));
-                    }
+                    set_status(hwnd, &label);
                     if window_mode {
                         let title = s
                             .shared_hwnd
@@ -609,66 +609,16 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     ));
                 }
                 ID_UIA_ENABLE => {
-                    // UIA の読み取り (ui_list / ui_detail) の
-                    // 切り替え。状態はその場で ini に保存し、
-                    // ツールの門番へ即反映される (共有中でも
-                    // 切り替えられる)
-                    let s = shared();
                     let on = SendMessageW(GetDlgItem(hwnd, ID_UIA_ENABLE), BM_GETCHECK as u32, 0, 0) == 1;
-                    *s.uia_enabled.lock().unwrap() = on;
-                    persist_bool_flag("uia_enabled", on);
-                    log_line(&format!(
-                        "UI Automation (read): {}",
-                        if on { "enabled" } else { "disabled" }
-                    ));
-                    // 操作と最小化は読み取りの下位: 読み取りを
-                    // 切ったら両方とも外して無効化する。読み取り
-                    // を入れ直しても自動では戻らない (チェック
-                    // し直すのが明示の許可になる)
-                    let invoke_h = GetDlgItem(hwnd, ID_UIA_INVOKE);
-                    if !on && s.uia_invoke_enabled.load(std::sync::atomic::Ordering::SeqCst) {
-                        SendMessageW(invoke_h, BM_SETCHECK as u32, 0, 0);
-                        s.uia_invoke_enabled.store(false, std::sync::atomic::Ordering::SeqCst);
-                        persist_bool_flag("uia_invoke_enabled", false);
-                        log_line("UI Automation (operate): disabled");
-                    }
-                    EnableWindow(invoke_h, if on { 1 } else { 0 });
-                    let minimized_h = GetDlgItem(hwnd, ID_UIA_MINIMIZED);
-                    if !on && *s.uia_include_minimized.lock().unwrap() {
-                        SendMessageW(minimized_h, BM_SETCHECK as u32, 0, 0);
-                        *s.uia_include_minimized.lock().unwrap() = false;
-                        persist_bool_flag("uia_include_minimized", false);
-                        log_line("UI Automation (include minimized): disabled");
-                    }
-                    EnableWindow(minimized_h, if on { 1 } else { 0 });
+                    set_uia_read(hwnd, on);
                 }
                 ID_UIA_INVOKE => {
-                    // UIA の操作 (ui_invoke) の切り替え。その場で
-                    // ini に保存し門番へ即反映される。読み取りが
-                    // オフの間はこのチェック自体が無効化されて
-                    // いるので、ここに来るのは読み取りがオンの
-                    // ときだけ
-                    let s = shared();
                     let on = SendMessageW(GetDlgItem(hwnd, ID_UIA_INVOKE), BM_GETCHECK as u32, 0, 0) == 1;
-                    s.uia_invoke_enabled.store(on, std::sync::atomic::Ordering::SeqCst);
-                    persist_bool_flag("uia_invoke_enabled", on);
-                    log_line(&format!(
-                        "UI Automation (operate): {}",
-                        if on { "enabled" } else { "disabled" }
-                    ));
+                    set_uia_invoke(hwnd, on);
                 }
                 ID_UIA_MINIMIZED => {
-                    // 最小化中の窓を前面に移動可能にするかの切り替え。
-                    // 操作と同じく読み取りの下位で、その場で
-                    // ini に保存し門番へ即反映される
-                    let s = shared();
                     let on = SendMessageW(GetDlgItem(hwnd, ID_UIA_MINIMIZED), BM_GETCHECK as u32, 0, 0) == 1;
-                    *s.uia_include_minimized.lock().unwrap() = on;
-                    persist_bool_flag("uia_include_minimized", on);
-                    log_line(&format!(
-                        "UI Automation (include minimized): {}",
-                        if on { "enabled" } else { "disabled" }
-                    ));
+                    set_uia_minimized(hwnd, on);
                 }
                 ID_CLIP_READ => {
                     // クリップボード読み取りの許可切り替え (F4)
@@ -693,93 +643,80 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     ));
                 }
                 ID_UPDATE_RC => {
-                    let s = shared();
                     let on = SendMessageW(GetDlgItem(hwnd, ID_UPDATE_RC), BM_GETCHECK as u32, 0, 0) == 1;
-                    *s.update_include_rc.lock().unwrap() = on;
-                    persist_bool_flag("update_include_rc", on);
-                    log_line(&format!(
-                        "update check includes RC: {}",
-                        if on { "yes" } else { "no" }
-                    ));
+                    set_update_rc(hwnd, on);
+                }
+                ID_CLOSE_TO_TRAY => {
+                    let on = SendMessageW(GetDlgItem(hwnd, ID_CLOSE_TO_TRAY), BM_GETCHECK as u32, 0, 0) == 1;
+                    set_close_to_tray(hwnd, on);
                 }
                 ID_CALLOUT_CAPTURE => {
-                    let s = shared();
                     let on = SendMessageW(GetDlgItem(hwnd, ID_CALLOUT_CAPTURE), BM_GETCHECK as u32, 0, 0) == 1;
-                    *s.callout_in_capture.lock().unwrap() = on;
-                    persist_bool_flag("callout_in_capture", on);
-                    // 表示中の吹き出し/ピンバッジにも即反映する
-                    apply_capture_affinity(on);
-                    log_line(&format!("callout in capture: {}", if on { "yes" } else { "no" }));
+                    set_capture_included(hwnd, on);
                 }
                 ID_COLOR_SETTINGS => open_color_dialog(hwnd),
-                ID_HK_TRAY_STOP => {
-                    let s = shared();
-                    let on = SendMessageW(GetDlgItem(hwnd, ID_HK_TRAY_STOP), BM_GETCHECK as u32, 0, 0) == 1;
-                    *s.tray_show_stop.lock().unwrap() = on;
-                    persist_bool_flag("tray_show_stop", on);
-                    log_line(&format!("tray stop entry: {}", if on { "shown" } else { "hidden" }));
-                }
-                ID_HK_TRAY_PIN => {
-                    let s = shared();
-                    let on = SendMessageW(GetDlgItem(hwnd, ID_HK_TRAY_PIN), BM_GETCHECK as u32, 0, 0) == 1;
-                    *s.tray_show_pin.lock().unwrap() = on;
-                    persist_bool_flag("tray_show_pin", on);
-                    log_line(&format!("tray pin entries: {}", if on { "shown" } else { "hidden" }));
-                }
-                ID_KILL_CHANGE => {
-                    if *KILL_CAPTURING.lock().unwrap() {
-                        // 入力待ち中の再クリックはキャンセル
-                        end_kill_capture(hwnd, None);
-                    } else {
-                        *KILL_CAPTURING.lock().unwrap() = true;
-                        // 入力待ち中に現在のホットキーを押して
-                        // 共有が止まらないよう、一時的に登録を外す
-                        // (ピン側も、入力待ち中の誤発火防止に外す)
-                        unregister_kill_hotkey(hwnd);
-                        unregister_pin_hotkey(hwnd);
-                        SetWindowTextW(
-                            GetDlgItem(hwnd, ID_KILL_CHANGE),
-                            wide("キー入力待ち…").as_ptr(),
-                        );
-                        set_status(hwnd, "キルスイッチに使うキーを押してください（Esc でキャンセル、Backspace で無効化）");
-                        SetFocus(hwnd);
+                // 操作盤の実行ボタン
+                ID_HK_EXEC_START => start_sharing_last(hwnd),
+                ID_HK_EXEC_STOP => {
+                    if shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
+                        stop_sharing(hwnd);
                     }
+                }
+                ID_HK_EXEC_REGION => region_select_action(hwnd),
+                ID_HK_EXEC_CLEAR => clear_pins_and_callouts(hwnd),
+                ID_HK_EXEC_CAPTURE => toggle_capture_included(hwnd),
+                ID_HK_EXEC_AUTH => open_picker_tab(hwnd, 1),
+                ID_HK_EXEC_PUBLIC => {
+                    let on = !*shared().public_enabled_setting.lock().unwrap();
+                    set_public_enabled_setting(hwnd, on);
+                }
+                ID_HK_EXEC_UIA_READ => {
+                    let on = !*shared().uia_enabled.lock().unwrap();
+                    set_uia_read(hwnd, on);
+                }
+                ID_HK_EXEC_UIA_INVOKE => {
+                    let on = !shared().uia_invoke_enabled.load(std::sync::atomic::Ordering::SeqCst);
+                    set_uia_invoke(hwnd, on);
+                }
+                ID_HK_EXEC_UIA_MIN => {
+                    let on = !*shared().uia_include_minimized.lock().unwrap();
+                    set_uia_minimized(hwnd, on);
+                }
+                ID_HK_EXEC_LOG => {
+                    let on = !*shared().show_console.lock().unwrap();
+                    set_console_shown(hwnd, on);
+                }
+                ID_HK_EXEC_RC => {
+                    let on = !*shared().update_include_rc.lock().unwrap();
+                    set_update_rc(hwnd, on);
+                }
+                ID_HK_EXEC_CLOSE => {
+                    let on = !*shared().close_to_tray.lock().unwrap();
+                    set_close_to_tray(hwnd, on);
+                }
+                ID_HK_EXEC_OPEN => {
+                    win32::bring_to_front(hwnd);
+                }
+                ID_HK_EXEC_EXIT => {
+                    // トレイの「終了」と同じ (固定行の実行ボタン)
+                    shared().sharing.store(false, std::sync::atomic::Ordering::SeqCst);
+                    tray_remove(hwnd);
+                    DestroyWindow(hwnd);
+                }
+                // トレイ表示チェック (操作盤の各行)
+                _ if tray_show_key_for_control(id).is_some() => {
+                    on_tray_show_check(hwnd, id);
+                }
+                // ホットキー変更ボタン (共有節の各行)
+                _ if hotkey_id_for_change_button(id).is_some() => {
+                    begin_hotkey_capture(hwnd, hotkey_id_for_change_button(id).unwrap());
                 }
                 ID_PIN_ADD | ID_PIN_ADD_SHARE => {
                     begin_pin_select(hwnd);
                 }
-                ID_PIN_CHANGE => {
-                    if *PIN_CAPTURING.lock().unwrap() {
-                        end_pin_capture(hwnd, None);
-                    } else {
-                        *PIN_CAPTURING.lock().unwrap() = true;
-                        unregister_kill_hotkey(hwnd);
-                        unregister_pin_hotkey(hwnd);
-                        SetWindowTextW(
-                            GetDlgItem(hwnd, ID_PIN_CHANGE),
-                            wide("キー入力待ち…").as_ptr(),
-                        );
-                        set_status(hwnd, "ピン留めに使うキーを押してください（Esc でキャンセル、Backspace で無効化）");
-                        SetFocus(hwnd);
-                    }
-                }
                 ID_CONSOLE => {
-                    // コンソール窓 (アクションログの表示先) の
-                    // 表示切り替え。表示は AllocConsole (履歴は
-                    // リングバッファから再送される)、非表示は
-                    // FreeConsole でコンソール自体を解放する
-                    // (ログはバッファと「ログ」タブに流れ続ける)。
-                    // 状態はその場で ini に保存し、次回起動時は
-                    // main が最初から適用する
-                    let s = shared();
                     let on = SendMessageW(GetDlgItem(hwnd, ID_CONSOLE), BM_GETCHECK as u32, 0, 0) == 1;
-                    *s.show_console.lock().unwrap() = on;
-                    persist_bool_flag("show_console", on);
-                    win32::set_console_visible(on);
-                    log_line(&format!(
-                        "console window: {}",
-                        if on { "shown" } else { "hidden" }
-                    ));
+                    set_console_shown(hwnd, on);
                 }
                 ID_UIA_FETCH_LIST => {
                     // 「UIA」タブの手動取得 (窓一覧)。制約は
@@ -847,16 +784,8 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     add_manual_key(hwnd);
                 }
                 ID_PUB_ENABLE => {
-                    // 公開ポートの有効/無効。ini に保存し、反映は
-                    // 再起動後 (待ち受けは起動時に決まるため)
-                    let (on, port) = public_settings_from_ui(hwnd);
-                    persist_public_settings(on, port);
-                    log_line(&format!(
-                        "public port (standard MCP clients): {} (port {}, applies at restart)",
-                        if on { "enabled" } else { "disabled" },
-                        port
-                    ));
-                    refresh_pub_state(hwnd);
+                    let on = SendMessageW(GetDlgItem(hwnd, ID_PUB_ENABLE), BM_GETCHECK as u32, 0, 0) == 1;
+                    set_public_enabled_setting(hwnd, on);
                 }
                 ID_PUB_RESTART | ID_AUTH_RESTART => {
                     // 公開ポート設定の反映などに使う自己再起動。
@@ -1034,12 +963,19 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             0
         }
         WM_CLOSE => {
-            DestroyWindow(hwnd);
+            // ×でトレイ常駐 (設定オンかつ単独モード) のときは
+            // 窓を隠すだけ。復帰はトレイから、終了もトレイから。
+            // お供モードはトレイが無いので現行どおり終了
+            if shared().standalone && *shared().close_to_tray.lock().unwrap() {
+                clear_pub_token_edit(hwnd);
+                ShowWindow(hwnd, 0); // SW_HIDE
+            } else {
+                DestroyWindow(hwnd);
+            }
             0
         }
         WM_DESTROY => {
-            unregister_kill_hotkey(hwnd);
-            unregister_pin_hotkey(hwnd);
+            unregister_all_hotkeys(hwnd);
             shared().sharing.store(false, std::sync::atomic::Ordering::SeqCst);
             // 終了時も押下中のボタンを残さない (M-3)
             let _ = shared().release_pressed_buttons();
