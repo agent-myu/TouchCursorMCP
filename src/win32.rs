@@ -52,7 +52,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MF_BYCOMMAND, MONITORINFOF_PRIMARY, SC_CLOSE, SMTO_ABORTIFHUNG, SM_CXVIRTUALSCREEN,
     SM_CXSCREEN, SM_CYVIRTUALSCREEN, SM_CYSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
     SW_RESTORE, SW_SHOW, WHEEL_DELTA, WINDOWPLACEMENT, WM_GETTEXTLENGTH, WM_IME_CONTROL,
-    WS_EX_TOOLWINDOW,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 pub type Hwnd = isize;
@@ -527,6 +527,13 @@ pub fn type_text(
     note: &dyn Fn(&str),
     still_allowed: &dyn Fn() -> bool,
 ) -> Result<(), String> {
+    // 自窓ガード (F14): 呼び出し側の確定チェック後に承認
+    // ダイアログ等が前面へ出た場合も、自分の GUI へは打たない
+    if is_own_window(foreground_window()) {
+        return Err(
+            "the foreground window is the TouchCursorMCP window itself; no input was sent".into(),
+        );
+    }
     // --- IME を一時的に閉じる ---
     let ime_wnd = foreground_ime_wnd();
     let mut closed_by_us = false;
@@ -568,6 +575,15 @@ pub fn type_text(
         if !still_allowed() {
             result = Err(format!(
                 "type_text aborted: sharing stopped ({} of {} chars typed)",
+                typed, total
+            ));
+            break;
+        }
+        // 入力中に自窓が前面へ出たら、残りを自分の GUI へ
+        // 打ち込まないよう即中断する (F14)
+        if is_own_window(foreground_window()) {
+            result = Err(format!(
+                "type_text aborted: the TouchCursorMCP window came to the foreground ({} of {} chars typed)",
                 typed, total
             ));
             break;
@@ -620,6 +636,13 @@ fn scan_code_of(vk: u16) -> u16 {
 
 /// "ctrl+l" "enter" "alt+tab" のような指定を押す
 pub fn key_combo(spec: &str) -> Result<(), String> {
+    // 自窓ガード (F14): 確定チェック後に自窓が前面へ出た
+    // 場合も、自分の GUI へはキーを送らない
+    if is_own_window(foreground_window()) {
+        return Err(
+            "the foreground window is the TouchCursorMCP window itself; no input was sent".into(),
+        );
+    }
     let parts: Vec<&str> = spec.split('+').map(|p| p.trim()).collect();
     let (mods, main) = parts.split_at(parts.len().saturating_sub(1));
     let mut vks: Vec<u16> = Vec::new();
@@ -1075,6 +1098,56 @@ pub fn window_process_id(hwnd: i64) -> Option<u32> {
             Some(pid)
         }
     }
+}
+
+/// hwnd が自プロセス (TouchCursorMCP) の窓かどうか (F14)
+pub fn is_own_window(hwnd: i64) -> bool {
+    hwnd != 0 && window_process_id(hwnd) == Some(std::process::id())
+}
+
+extern "system" fn point_hit_cb(hwnd: HWND, param: LPARAM) -> BOOL {
+    unsafe {
+        let candidates = &mut *(param.0 as *mut Vec<touchcursor_mcp::selfguard::HitCandidate>);
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err() {
+            return BOOL(1);
+        }
+        let mut cloaked: u32 = 0;
+        let cloaked = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut c_void,
+            4,
+        )
+        .is_ok()
+            && cloaked != 0;
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        candidates.push(touchcursor_mcp::selfguard::HitCandidate {
+            process_id: pid,
+            rect: (rect.left, rect.top, rect.right, rect.bottom),
+            visible: IsWindowVisible(hwnd).as_bool(),
+            minimized: IsIconic(hwnd).as_bool(),
+            cloaked,
+            click_through: GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0,
+        });
+        BOOL(1)
+    }
+}
+
+/// 点 (x, y) へのポインタ入力が自プロセスの窓に当たるかどうか
+/// (F14)。EnumWindows は Z オーダー順 (手前から) に列挙するので、
+/// その順のまま純粋ロジックへ渡し、最前面の受け手で判定する。
+/// 共有枠・強調枠のようなクリック透過の自窓は受け手に数えない
+pub fn point_hits_own_window(x: i32, y: i32) -> bool {
+    let mut candidates: Vec<touchcursor_mcp::selfguard::HitCandidate> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(
+            Some(point_hit_cb),
+            LPARAM(&mut candidates as *mut _ as isize),
+        );
+    }
+    touchcursor_mcp::selfguard::point_hits_own_window(&candidates, std::process::id(), x, y)
 }
 
 pub fn list_windows() -> Vec<WindowInfo> {

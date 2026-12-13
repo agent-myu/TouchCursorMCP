@@ -112,6 +112,25 @@ pub fn check_point_scope(shared: &Shared, x: i32, y: i32) -> Result<(), String> 
     }
 }
 
+/// ポインタ入力 (click / mouse_move / scroll / mouse_down /
+/// mouse_up / drag) の点チェック。scope 内であることに加え、
+/// 点の最前面の受け手が TouchCursorMCP 自身の窓でないことを
+/// 全 scope 共通で確認する (F14)。画面全体共有でも設定窓や
+/// 承認ダイアログをリモート操作できると、持ち主が許可を握る
+/// 前提が崩れるため。callout のような入力を伴わない表示は
+/// check_point_scope のみでよい
+pub fn check_point_input_target(shared: &Shared, x: i32, y: i32) -> Result<(), String> {
+    check_point_scope(shared, x, y)?;
+    if win32::point_hits_own_window(x, y) {
+        let scope = shared.scope.lock().unwrap().clone();
+        return Err(format!(
+            "scope={}: point is on the TouchCursorMCP window itself; remote input cannot operate the owner's control window",
+            scope
+        ));
+    }
+    Ok(())
+}
+
 /// screenshot / screenshot_window の部分キャプチャ指定 {x, y, w, h} を、
 /// 基準矩形 (画面上の絶対座標) に対して解決する。{x, y} は基準矩形の
 /// 左上を原点とする相対座標。指定が全く無ければ基準矩形そのまま、
@@ -255,6 +274,9 @@ pub fn pointer_origin_unchecked(args: &serde_json::Value) -> Option<(i32, i32)> 
 ///   フォアグラウンド窓が scope 内であることを確認する。
 ///   範囲外なら勝手に前面化せずエラー (持ち主が今使っている
 ///   窓へ入力を送らないため)
+/// - 全 scope 共通で、フォアグラウンドが TouchCursorMCP 自身の
+///   窓なら拒否する (F14。画面全体共有でも設定窓・承認
+///   ダイアログをリモート操作させない)
 pub fn prepare_key_target(
     shared: &Shared,
     scope: &str,
@@ -263,6 +285,15 @@ pub fn prepare_key_target(
     let hwnd_arg = args.get("hwnd").and_then(|v| v.as_i64());
     let title_arg = args.get("title_contains").and_then(|v| v.as_str());
     if hwnd_arg.is_none() && title_arg.is_none() {
+        // 自窓ガード (F14): 画面全体共有でも、ピッカーや承認
+        // ダイアログがフォーカスを持っている間はキー入力を
+        // 受け付けない (list_windows の自プロセス除外と揃える)
+        if win32::is_own_window(win32::foreground_window()) {
+            return Err(format!(
+                "scope={}: the foreground window is the TouchCursorMCP window itself; pass hwnd/title_contains to target another window",
+                scope
+            ));
+        }
         // 窓指定なし: 現在のフォアグラウンド窓が scope 内かだけ見る
         return match scope {
             "window" => {
@@ -282,17 +313,6 @@ pub fn prepare_key_target(
                     return Err(format!("scope={}: no {} selected", scope, scope));
                 };
                 let fg = win32::foreground_window();
-                // 自分 (TouchCursorMCP) の窓は対象にしない:
-                // ピッカーが共有範囲と重なってフォーカスを
-                // 持っていると、リモート入力で自分の GUI を
-                // 操作できてしまう (list_windows の自プロセス
-                // 除外と揃える)
-                if fg != 0 && win32::window_process_id(fg) == Some(std::process::id()) {
-                    return Err(format!(
-                        "scope={}: the foreground window is the TouchCursorMCP window itself; pass hwnd/title_contains to target a window inside the shared {}",
-                        scope, scope
-                    ));
-                }
                 match win32::window_rect(fg) {
                     Some(r) if fg != 0 && r.intersect(&region).is_some() => Ok(()),
                     _ => Err(format!(
@@ -377,6 +397,14 @@ pub fn prepare_key_target(
             }
         }
     }
+    // 前面化の直後に承認ダイアログ等の自窓が前面へ出ていたら、
+    // 対象窓への入力にはならないので送らない (F14)
+    if win32::is_own_window(win32::foreground_window()) {
+        return Err(format!(
+            "scope={}: the TouchCursorMCP window came to the foreground; no input was sent",
+            scope
+        ));
+    }
     Ok(())
 }
 
@@ -442,7 +470,7 @@ fn call_tool_inner(shared: &Shared, name: &str, args: &serde_json::Value) -> ser
             // 共有停止後・範囲外では現在位置で離すだけにする
             // (M-3: 例外経路を範囲外へのカーソル移動に使わせない)
             let in_scope = shared.sharing.load(std::sync::atomic::Ordering::SeqCst)
-                && check_point_scope(shared, x, y).is_ok();
+                && check_point_input_target(shared, x, y).is_ok();
             let result = if in_scope {
                 win32::mouse_up(x, y, button)
             } else {
@@ -721,7 +749,7 @@ fn call_tool_inner(shared: &Shared, name: &str, args: &serde_json::Value) -> ser
                 Err(e) => return err_logged(name, e),
             };
             let (x, y) = resolve_point(origin, x, y);
-            if let Err(e) = check_point_scope(shared, x, y) {
+            if let Err(e) = check_point_input_target(shared, x, y) {
                 return err_logged(name, e);
             }
             let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
@@ -747,7 +775,7 @@ fn call_tool_inner(shared: &Shared, name: &str, args: &serde_json::Value) -> ser
             // する (窓モードで窓自身を掴んで現在矩形の外へ動かせる
             // ように)。押していないときは従来どおりチェックする
             if !shared.any_pressed() {
-                if let Err(e) = check_point_scope(shared, x, y) {
+                if let Err(e) = check_point_input_target(shared, x, y) {
                     return err_logged(name, e);
                 }
             }
@@ -768,7 +796,7 @@ fn call_tool_inner(shared: &Shared, name: &str, args: &serde_json::Value) -> ser
                 Err(e) => return err_logged(name, e),
             };
             let (x, y) = resolve_point(origin, x, y);
-            if let Err(e) = check_point_scope(shared, x, y) {
+            if let Err(e) = check_point_input_target(shared, x, y) {
                 return err_logged(name, e);
             }
             let notches = get_i("notches").unwrap_or(-3);
@@ -789,7 +817,7 @@ fn call_tool_inner(shared: &Shared, name: &str, args: &serde_json::Value) -> ser
                 Err(e) => return err_logged(name, e),
             };
             let (x, y) = resolve_point(origin, x, y);
-            if let Err(e) = check_point_scope(shared, x, y) {
+            if let Err(e) = check_point_input_target(shared, x, y) {
                 return err_logged(name, e);
             }
             let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
@@ -811,7 +839,7 @@ fn call_tool_inner(shared: &Shared, name: &str, args: &serde_json::Value) -> ser
                 Err(e) => return err_logged(name, e),
             };
             let (x, y) = resolve_point(origin, x, y);
-            if let Err(e) = check_point_scope(shared, x, y) {
+            if let Err(e) = check_point_input_target(shared, x, y) {
                 return err_logged(name, e);
             }
             let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
@@ -844,10 +872,10 @@ fn call_tool_inner(shared: &Shared, name: &str, args: &serde_json::Value) -> ser
             let (fx, fy) = resolve_point(origin, fx, fy);
             let (tx, ty) = resolve_point(origin, tx, ty);
             // 両端とも共有範囲の中だけを許可する
-            if let Err(e) = check_point_scope(shared, fx, fy) {
+            if let Err(e) = check_point_input_target(shared, fx, fy) {
                 return err_logged(name, e);
             }
-            if let Err(e) = check_point_scope(shared, tx, ty) {
+            if let Err(e) = check_point_input_target(shared, tx, ty) {
                 return err_logged(name, e);
             }
             let button = args.get("button").and_then(|v| v.as_str()).unwrap_or("left");
