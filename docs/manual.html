@@ -131,16 +131,6 @@
   }
   figure.narrow img { max-width: min(100%, 560px); }
   figcaption { color: var(--muted); font-size: .92rem; margin-top: 10px; text-align: left; }
-  .capture-slot {
-    border: 2px dashed var(--border);
-    border-radius: 16px;
-    color: var(--muted);
-    padding: 28px 18px;
-    margin: 22px 0;
-    text-align: center;
-    background: color-mix(in srgb, var(--surface-2) 55%, transparent);
-  }
-  .capture-slot strong { display: block; color: var(--text); margin-bottom: 4px; }
   table { width: 100%; border-collapse: collapse; margin: 18px 0; }
   th, td { border: 1px solid var(--border); padding: 10px 12px; vertical-align: top; text-align: left; }
   th { background: var(--surface-2); }
@@ -176,7 +166,6 @@
     <a href="#log-settings">ログ・設定・トレイ</a>
     <a href="#tools">エージェント側のツール</a>
     <a href="#troubleshooting">困ったとき</a>
-    <a href="#capture-checklist">画面例の撮影メモ</a>
   </nav>
 
   <main>
@@ -417,24 +406,6 @@
       </div>
     </section>
 
-    <section id="capture-checklist">
-      <h2>画面例の撮影メモ</h2>
-      <p class="muted">この節はマニュアル作成用の作業メモです。画面例がそろったら削除します。撮影時は、鍵のフィンガープリント、接続元IP、トークン名、ログの入力内容、窓の題名に私的な情報が含まれていないか確認してください。</p>
-      <ul class="checklist">
-        <li>操作タブ（撮影済み）</li>
-        <li>共有タブ（撮影済み）</li>
-        <li>認証タブ（撮影済み・ダミー表示）</li>
-        <li>ペアリング承認ダイアログ（撮影済み・実データはダミー）</li>
-        <li>公開タブ（撮影済み）</li>
-        <li>OAuth承認ダイアログ（撮影済み・名前とリダイレクト先は例）</li>
-        <li>UIAタブ（撮影済み）</li>
-        <li>ログタブ（撮影済み）</li>
-        <li>設定タブ（撮影済み・版表示は正式版例）</li>
-        <li>トレイメニュー（共有中・サブメニュー撮影済み）</li>
-        <li>吹き出しとピン（撮影済み・名前は例）</li>
-        <li>TouchCursor側のMCPタブ</li>
-      </ul>
-    </section>
   </main>
 </div>
 <footer>TouchCursorMCP manual — 設計の詳細は SPEC.md、エージェント向けの運用は FOR-AI.md を参照してください。</footer>
