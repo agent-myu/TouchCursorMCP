@@ -711,9 +711,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     apply_capture_affinity(on);
                     log_line(&format!("callout in capture: {}", if on { "yes" } else { "no" }));
                 }
-                ID_CALLOUT_COLOR => pick_callout_color(hwnd, 0),
-                ID_CALLOUT_BG => pick_callout_color(hwnd, 1),
-                ID_CALLOUT_TEXT => pick_callout_color(hwnd, 2),
+                ID_COLOR_SETTINGS => open_color_dialog(hwnd),
                 ID_HK_TRAY_STOP => {
                     let s = shared();
                     let on = SendMessageW(GetDlgItem(hwnd, ID_HK_TRAY_STOP), BM_GETCHECK as u32, 0, 0) == 1;

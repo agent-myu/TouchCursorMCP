@@ -1010,6 +1010,17 @@ fn pin_badge_placement(x: i32, y: i32, bw: i32, bh: i32) -> (i32, i32, bool, boo
 }
 
 /// 枠色が変わったときに表示中のピンバッジ/枠を描き直させる
+/// 表示中の吹き出し/強調枠を描き直させる (色変更の反映用)
+pub(super) unsafe fn invalidate_callout_windows() {
+    let hwnds: Vec<Hwnd> = CALLOUTS.lock().unwrap().values()
+        .flat_map(|e| [e.bubble, e.frame]).collect();
+    for h in hwnds {
+        if h != 0 {
+            InvalidateRect(h, std::ptr::null(), 1);
+        }
+    }
+}
+
 pub(super) unsafe fn invalidate_pin_windows() {
     let hwnds: Vec<Hwnd> = PIN_WINDOWS.lock().unwrap().values()
         .flat_map(|e| [e.0, e.1]).collect();

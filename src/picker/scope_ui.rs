@@ -354,9 +354,7 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         ID_CLIP_READ,
         ID_CLIP_WRITE,
         ID_CALLOUT_CAPTURE,
-        ID_CALLOUT_COLOR,
-        ID_CALLOUT_BG,
-        ID_CALLOUT_TEXT,
+        ID_COLOR_SETTINGS,
         ID_FRAME_LABEL,
         ID_FRAME_CUSTOM,
         ID_WIDTH_LABEL,
@@ -435,22 +433,18 @@ pub(super) unsafe fn apply_frame_settings(hwnd: Hwnd) {
     tray_refresh(hwnd);
 }
 
-/// 「カスタム色」: Windows の色選択ダイアログを開き、選ばれた
-/// 色を枠色にする。キャンセルされたら何もしない
-pub(super) unsafe fn pick_callout_color(hwnd: Hwnd, which: i32) {
+/// Windows の色選択ダイアログを開き、選ばれた色を返す
+/// (キャンセルは None)
+unsafe fn choose_color(owner: Hwnd, initial: u32) -> Option<u32> {
     let cust_ptr = {
         let mut g = CUST_COLORS.lock().unwrap();
         g.as_mut_ptr()
     };
     let mut cc = CHOOSECOLORW {
         lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
-        hwndOwner: hwnd_of(hwnd),
+        hwndOwner: hwnd_of(owner),
         hInstance: HWND::default(),
-        rgbResult: COLORREF(match which {
-            1 => *shared().callout_bg.lock().unwrap(),
-            2 => *shared().callout_text.lock().unwrap(),
-            _ => *shared().callout_color.lock().unwrap(),
-        }),
+        rgbResult: COLORREF(initial),
         lpCustColors: cust_ptr as *mut COLORREF,
         Flags: CC_RGBINIT | CC_ANYCOLOR,
         lCustData: LPARAM(0),
@@ -458,17 +452,188 @@ pub(super) unsafe fn pick_callout_color(hwnd: Hwnd, which: i32) {
         lpTemplateName: PCWSTR::null(),
     };
     if ChooseColorW(&mut cc).as_bool() {
-        match which {
-            1 => *shared().callout_bg.lock().unwrap() = cc.rgbResult.0,
-            2 => *shared().callout_text.lock().unwrap() = cc.rgbResult.0,
-            _ => *shared().callout_color.lock().unwrap() = cc.rgbResult.0,
+        Some(cc.rgbResult.0)
+    } else {
+        None
+    }
+}
+
+/// 色の設定ウィンドウを開く (A10)。プレビューを見ながら
+/// 枠色/地色/文字色を変え、プレビューは即時描画。実設定と
+/// ini への保存は OK のときだけ (キャンセル/X は破棄)。
+/// OK で閉じたら表示中の吹き出し/ピンバッジも新色で描き直す
+pub(super) unsafe fn open_color_dialog(owner: Hwnd) {
+    let existing = *COLOR_HWND.lock().unwrap();
+    if existing != 0 {
+        SetForegroundWindow(existing);
+        return;
+    }
+    let s = shared();
+    *COLOR_TEMP.lock().unwrap() = (
+        *s.callout_color.lock().unwrap(),
+        *s.callout_bg.lock().unwrap(),
+        *s.callout_text.lock().unwrap(),
+    );
+    let mut want = win32::Rect { left: 0, top: 0, right: px(360), bottom: px(292) };
+    AdjustWindowRectEx(&mut want, 0x00C80000, 0, 0);
+    let dlg = CreateWindowExW(
+        0,
+        wide("TouchCursorMCPColorDlg").as_ptr(),
+        wide("TouchCursorMCP - 吹き出しの色").as_ptr(),
+        0x00C80000, // WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU
+        180,
+        180,
+        want.right - want.left,
+        want.bottom - want.top,
+        owner,
+        0,
+        GetModuleHandleW(std::ptr::null()),
+        std::ptr::null_mut(),
+    );
+    if dlg == 0 {
+        return;
+    }
+    *COLOR_HWND.lock().unwrap() = dlg;
+    set_dark_titlebar(dlg, system_dark_mode());
+    child(dlg, "BUTTON", "枠色", 0, 16, 186, 104, 28, ID_CALLOUT_COLOR);
+    child(dlg, "BUTTON", "地色", 0, 128, 186, 104, 28, ID_CALLOUT_BG);
+    child(dlg, "BUTTON", "文字色", 0, 240, 186, 104, 28, ID_CALLOUT_TEXT);
+    child(dlg, "BUTTON", "OK", 0, 148, 240, 92, 30, ID_COLOR_OK);
+    child(dlg, "BUTTON", "キャンセル", 0, 252, 240, 92, 30, ID_COLOR_CANCEL);
+    // 子コントロールのテーマは親の列挙でまとめて合わせる
+    // (背景ブラシ等はピッカーと共用。picker_apply_theme は
+    // ID_UIA_TABLE 等が無い窓でも素通りする)
+    picker_apply_theme(dlg);
+    ShowWindow(dlg, 5);
+    UpdateWindow(dlg);
+}
+
+/// 色の設定ウィンドウのプレビュー描画。強調枠・吹き出し・
+/// ピンバッジのダミーを編集中の色 (COLOR_TEMP) で描く
+unsafe fn paint_color_preview(hwnd: Hwnd, hdc: isize) {
+    let (accent, bg, text) = *COLOR_TEMP.lock().unwrap();
+    let font = *FONT.lock().unwrap();
+    let old_font = if font != 0 { SelectObject(hdc, font) } else { 0 };
+    SetBkMode(hdc, 1); // TRANSPARENT
+    // 強調枠 (指差し先の矩形)
+    let accent_brush = CreateSolidBrush(accent);
+    let frame = win32::Rect { left: px(24), top: px(20), right: px(190), bottom: px(112) };
+    for i in 0..3 {
+        let r = win32::Rect { left: frame.left + i, top: frame.top + i, right: frame.right - i, bottom: frame.bottom - i };
+        FrameRect(hdc, &r, accent_brush);
+    }
+    // 吹き出し本体
+    let bubble = win32::Rect { left: px(124), top: px(76), right: px(344), bottom: px(162) };
+    let bg_brush = CreateSolidBrush(bg);
+    FillRect(hdc, &bubble, bg_brush);
+    DeleteObject(bg_brush);
+    FrameRect(hdc, &bubble, accent_brush);
+    let inner = win32::Rect { left: bubble.left + 1, top: bubble.top + 1, right: bubble.right - 1, bottom: bubble.bottom - 1 };
+    FrameRect(hdc, &inner, accent_brush);
+    SetTextColor(hdc, accent);
+    let mut lr = win32::Rect { left: bubble.left + px(10), top: bubble.top + px(6), right: bubble.right - px(28), bottom: bubble.top + px(24) };
+    DrawTextW(hdc, wide("agent").as_ptr(), -1, &mut lr, 0);
+    SetTextColor(hdc, text);
+    let mut tr = win32::Rect { left: bubble.left + px(10), top: bubble.top + px(26), right: bubble.right - px(10), bottom: bubble.bottom - px(8) };
+    DrawTextW(hdc, wide("ここを見てほしい").as_ptr(), -1, &mut tr, 0x0010); // DT_WORDBREAK
+    let mut xr = win32::Rect { left: bubble.right - px(24), top: bubble.top + px(4), right: bubble.right - px(4), bottom: bubble.top + px(24) };
+    DrawTextW(hdc, wide("×").as_ptr(), -1, &mut xr, 0x0001 | 0x0004 | 0x0020);
+    // ピンバッジ (地色/文字色を流用、枠と三角は共有枠色の
+    // 代わりにここでは枠色で代用表示)
+    let badge = win32::Rect { left: px(24), top: px(132), right: px(84), bottom: px(160) };
+    let badge_bg = CreateSolidBrush(bg);
+    FillRect(hdc, &badge, badge_bg);
+    DeleteObject(badge_bg);
+    FrameRect(hdc, &badge, accent_brush);
+    let mut br = win32::Rect { left: badge.left + px(16), top: badge.top + px(4), right: badge.right - px(4), bottom: badge.bottom - px(4) };
+    DrawTextW(hdc, wide("#1").as_ptr(), -1, &mut br, 0);
+    DeleteObject(accent_brush);
+    if old_font != 0 {
+        SelectObject(hdc, old_font);
+    }
+    let _ = hwnd;
+}
+
+pub(super) unsafe extern "system" fn color_dialog_proc(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize {
+    match msg {
+        WM_ERASEBKGND => {
+            let brush = *THEME_BRUSH.lock().unwrap();
+            if brush != 0 {
+                let mut rc = win32::Rect::default();
+                GetClientRect(hwnd, &mut rc);
+                FillRect(w as isize, &rc, brush);
+                1
+            } else {
+                DefWindowProcW(hwnd, msg, w, l)
+            }
         }
-        persist_callout_colors(
-            *shared().callout_color.lock().unwrap(),
-            *shared().callout_bg.lock().unwrap(),
-            *shared().callout_text.lock().unwrap(),
-        );
-        log_line("callout colour updated");
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+            let (bg, text) = *THEME_COLORS.lock().unwrap();
+            SetTextColor(w as isize, text);
+            SetBkColor(w as isize, bg);
+            *THEME_BRUSH.lock().unwrap()
+        }
+        WM_PAINT => {
+            let mut ps = PaintStruct::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            paint_color_preview(hwnd, hdc);
+            EndPaint(hwnd, &ps);
+            0
+        }
+        WM_COMMAND => {
+            let id = (w & 0xFFFF) as i32;
+            match id {
+                ID_CALLOUT_COLOR | ID_CALLOUT_BG | ID_CALLOUT_TEXT => {
+                    let which = match id {
+                        ID_CALLOUT_BG => 1,
+                        ID_CALLOUT_TEXT => 2,
+                        _ => 0,
+                    };
+                    let cur = {
+                        let t = *COLOR_TEMP.lock().unwrap();
+                        [t.0, t.1, t.2][which]
+                    };
+                    if let Some(c) = choose_color(hwnd, cur) {
+                        let mut t = COLOR_TEMP.lock().unwrap();
+                        match which {
+                            1 => t.1 = c,
+                            2 => t.2 = c,
+                            _ => t.0 = c,
+                        }
+                        drop(t);
+                        // プレビューは即時描画 (実設定には触らない)
+                        InvalidateRect(hwnd, std::ptr::null(), 1);
+                    }
+                }
+                ID_COLOR_OK => {
+                    let (accent, bg, text) = *COLOR_TEMP.lock().unwrap();
+                    let s = shared();
+                    *s.callout_color.lock().unwrap() = accent;
+                    *s.callout_bg.lock().unwrap() = bg;
+                    *s.callout_text.lock().unwrap() = text;
+                    persist_callout_colors(accent, bg, text);
+                    log_line("callout colour updated");
+                    DestroyWindow(hwnd);
+                    // 閉じたら表示中の本物も新色で描き直す
+                    invalidate_callout_windows();
+                    invalidate_pin_windows();
+                }
+                ID_COLOR_CANCEL => {
+                    DestroyWindow(hwnd);
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_CLOSE => {
+            DestroyWindow(hwnd);
+            0
+        }
+        WM_DESTROY => {
+            *COLOR_HWND.lock().unwrap() = 0;
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, w, l),
     }
 }
 

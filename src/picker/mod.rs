@@ -195,6 +195,10 @@ const ID_HK_ROW_PIN: i32 = 316;
 const ID_HK_ROW_OPEN: i32 = 317;
 const ID_HK_ROW_EXIT: i32 = 318;
 const ID_HK_NOTE: i32 = 319;
+/// 共有タブ「色の設定」ボタンと、色の設定ウィンドウの OK/キャンセル
+const ID_COLOR_SETTINGS: i32 = 320;
+const ID_COLOR_OK: i32 = 321;
+const ID_COLOR_CANCEL: i32 = 322;
 /// 「認証」タブの公開ポート（標準MCPクライアント用）節
 const ID_PUB_HEADING: i32 = 260;
 /// 公開ポートを有効にするか
@@ -506,6 +510,10 @@ static CUST_COLORS: Mutex<[u32; 16]> = Mutex::new([0; 16]);
 static THEME_BRUSH: Mutex<isize> = Mutex::new(0);
 static THEME_COLORS: Mutex<(u32, u32)> = Mutex::new((0, 0));
 static DIALOG_HWND: Mutex<Hwnd> = Mutex::new(0);
+/// 色の設定ウィンドウ (開いている間だけ) と編集中の色
+/// (枠色, 地色, 文字色)。OK するまで実設定・ini には触らない
+static COLOR_HWND: Mutex<Hwnd> = Mutex::new(0);
+static COLOR_TEMP: Mutex<(u32, u32, u32)> = Mutex::new((0, 0, 0));
 /// ダイアログが表示しているペアリングの id (別の要求に化けたら閉じる)
 static DIALOG_PAIRING_ID: Mutex<String> = Mutex::new(String::new());
 /// トレイアイコンを登録済みかどうかと、表示済みの状態
@@ -722,6 +730,20 @@ pub fn run(shared: Arc<Shared>) {
             class_name: dlg_class_name.as_ptr(),
         };
         RegisterClassW(&dlg_cls);
+        let color_class_name = wide("TouchCursorMCPColorDlg");
+        let color_cls = WndClassW {
+            style: 0,
+            wnd_proc: color_dialog_proc as *const () as usize,
+            cls_extra: 0,
+            wnd_extra: 0,
+            instance: GetModuleHandleW(std::ptr::null()),
+            icon: trayicon::window_icon(32),
+            cursor: LoadCursorW(0, 32512 as *const u16),
+            background: 0, // 地は WM_ERASEBKGND でテーマ色を塗る
+            menu_name: std::ptr::null(),
+            class_name: color_class_name.as_ptr(),
+        };
+        RegisterClassW(&color_cls);
         let region_class_name = wide("TouchCursorMCPRegion");
         let region_cls = WndClassW {
             style: 0,
@@ -968,31 +990,29 @@ pub fn run(shared: Arc<Shared>) {
         // その場で ini に保存され門番へ即反映される
         child(hwnd, "BUTTON", "クリップボードの読み取りを許可する", 0x00000003, 16, 302, 368, 22, ID_CLIP_READ); // BS_AUTOCHECKBOX
         child(hwnd, "BUTTON", "クリップボードへの書き込みを許可する", 0x00000003, 16, 326, 368, 22, ID_CLIP_WRITE); // BS_AUTOCHECKBOX
-        // 吹き出しのキャプチャ含める/色 (設定タブから移動。
-        // 共有中に見ながら変えるものなので共有タブに置く)
-        child(hwnd, "BUTTON", "吹き出しをキャプチャに含める", 0x00000003, 16, 356, 330, 22, ID_CALLOUT_CAPTURE); // BS_AUTOCHECKBOX
-        child(hwnd, "BUTTON", "吹き出し枠色", 0, 16, 382, 116, 28, ID_CALLOUT_COLOR);
-        child(hwnd, "BUTTON", "吹き出し地色", 0, 140, 382, 116, 28, ID_CALLOUT_BG);
-        child(hwnd, "BUTTON", "吹き出し文字色", 0, 264, 382, 116, 28, ID_CALLOUT_TEXT);
+        // 吹き出しのキャプチャ含める/色の設定 (色はプレビュー
+        // 付きの別ウィンドウで変える。A10)
+        child(hwnd, "BUTTON", "吹き出しをキャプチャに含める", 0x00000003, 16, 356, 236, 22, ID_CALLOUT_CAPTURE); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "色の設定", 0, 264, 352, 120, 28, ID_COLOR_SETTINGS);
         // --- 枠 (プレビュー/共有中) の色と太さ。両枠で共通の
         // 設定で、変更はプレビューへ即反映され ini にも残る。
         // 共有中でも変えられるよう、set_sharing_ui の無効化
         // 対象には入れない
-        child(hwnd, "STATIC", "枠の色", 0, 16, 422, 44, 20, ID_FRAME_LABEL);
+        child(hwnd, "STATIC", "枠の色", 0, 16, 394, 44, 20, ID_FRAME_LABEL);
         for i in 0..FRAME_PRESETS.len() {
             // BS_OWNERDRAW: 中身は draw_swatch が描く
-            child(hwnd, "BUTTON", "", 0x0000000B, 62 + i as i32 * 24, 418, 20, 20, ID_SWATCH_BASE + i as i32);
+            child(hwnd, "BUTTON", "", 0x0000000B, 62 + i as i32 * 24, 390, 20, 20, ID_SWATCH_BASE + i as i32);
         }
-        child(hwnd, "BUTTON", "カスタム", 0, 232, 416, 62, 24, ID_FRAME_CUSTOM);
-        child(hwnd, "STATIC", "太さ", 0, 300, 422, 26, 20, ID_WIDTH_LABEL);
-        let width_edit = child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 328, 418, 40, 22, ID_WIDTH_EDIT); // ES_NUMBER | WS_BORDER
+        child(hwnd, "BUTTON", "カスタム", 0, 232, 388, 62, 24, ID_FRAME_CUSTOM);
+        child(hwnd, "STATIC", "太さ", 0, 300, 394, 26, 20, ID_WIDTH_LABEL);
+        let width_edit = child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 328, 390, 40, 22, ID_WIDTH_EDIT); // ES_NUMBER | WS_BORDER
         let spin = child(
             hwnd,
             "msctls_updown32",
             "",
             0x0002 | 0x0004 | 0x0020 | 0x0080, // UDS_SETBUDDYINT | ALIGNRIGHT | ARROWKEYS | NOTHOUSANDS
             328,
-            418,
+            390,
             16,
             22,
             ID_WIDTH_SPIN,
