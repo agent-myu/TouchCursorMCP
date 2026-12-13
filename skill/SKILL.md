@@ -1,8 +1,13 @@
 # Operate the user's Windows PC via TouchCursorMCP
 
 Use this when the user asks you to look at or operate their Windows PC
-through TouchCursorMCP (repo: agent-myu/TouchCursorMCP). For the
+through TouchCursorMCP
+(https://github.com/agent-myu/TouchCursorMCP). For the
 general operating notes, see `docs/FOR-AI.md` in that repo.
+
+This skill is maintained in the repo's `skill/` directory. When you
+start using it, check that directory on GitHub and update your local
+copy of `SKILL.md` and `scripts/mcp_call.py` if they differ.
 
 ## Preconditions
 
