@@ -313,7 +313,8 @@ pub fn handle_conn(
         bearer_authed = token_name.is_some();
         if let Some(name) = &token_name {
             set_log_prefix_mcp(true);
-            set_caller_label(name);
+            // 台帳の手編集等で名前が空でも無名ラベルにしない保険
+            set_caller_label(if name.trim().is_empty() { "Bearer" } else { name });
         }
         if !bearer_authed && !path_only.starts_with("/oauth/") {
             // 拒否のたびにログを出すと、インターネット側の
@@ -431,7 +432,7 @@ pub fn handle_conn(
         use crate::oauth::*;
         if method == "POST" && path_only == "/oauth/register" {
             let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or(serde_json::json!({}));
-            let name: String = v.get("client_name").and_then(|x| x.as_str()).unwrap_or("client").chars().filter(|c| !c.is_control()).take(40).collect();
+            let name = normalize_client_name(v.get("client_name").and_then(|x| x.as_str()));
             let redirects: Vec<String> = v.get("redirect_uris").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
             if redirects.is_empty() || !redirects.iter().all(|u| valid_redirect(u)) {
                 respond_cors(&mut stream, "400 Bad Request", b"{\"error\":\"invalid_redirect_uri\"}", "application/json"); return;
@@ -466,7 +467,7 @@ pub fn handle_conn(
                 log_line(&format!("oauth authorize refused: cooldown ({} from {})", client_name, peer));
                 respond_cors(&mut stream, "429 Too Many Requests", b"cooldown", "text/plain"); return;
             }
-            if AUTHORIZE_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) { respond_cors(&mut stream, "429 Too Many Requests", b"busy", "text/plain"); return; }
+            let Some(busy_guard) = AuthorizeBusyGuard::try_acquire() else { respond_cors(&mut stream, "429 Too Many Requests", b"busy", "text/plain"); return; };
             // 名前は自己申告なので、リダイレクト先と接続元も
             // 見せて判断材料にする (serve 経由では接続元は
             // 127.0.0.1 になる)
@@ -474,7 +475,7 @@ pub fn handle_conn(
             let approved = crate::win32::confirm_box(0, &format!(
                 "「{}」が接続を要求しています。許可しますか？\n\n名前は自己申告です。\nリダイレクト先: {}\n接続元: {}\n\n許可すると、この名前でトークンが発行されます。",
                 client_name, redirect, peer_disp), "TouchCursorMCP");
-            AUTHORIZE_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+            drop(busy_guard);
             if !approved {
                 begin_authorize_cooldown();
                 log_line(&format!("oauth authorize denied: cooldown {}s ({} from {})", AUTHORIZE_COOLDOWN_SECS, client_name, peer));
