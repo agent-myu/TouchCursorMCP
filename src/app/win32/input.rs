@@ -319,10 +319,13 @@ pub fn type_text(
     text: &str,
     note: &dyn Fn(&str),
     still_allowed: &dyn Fn() -> bool,
+    own_foreground_allowed: &dyn Fn(i64) -> bool,
 ) -> Result<(), String> {
     // 自窓ガード (F14): 呼び出し側の確定チェック後に承認
-    // ダイアログ等が前面へ出た場合も、自分の GUI へは打たない
-    if is_own_window(foreground_window()) {
+    // ダイアログ等が前面へ出た場合も、自分の GUI へは打たない。
+    // F15 の許可対象 (設定窓等) が前景のときだけ例外
+    let fg = foreground_window();
+    if is_own_window(fg) && !own_foreground_allowed(fg) {
         return Err(
             "the foreground window is the TouchCursorMCP window itself; no input was sent".into(),
         );
@@ -373,8 +376,9 @@ pub fn type_text(
             break;
         }
         // 入力中に自窓が前面へ出たら、残りを自分の GUI へ
-        // 打ち込まないよう即中断する (F14)
-        if is_own_window(foreground_window()) {
+        // 打ち込まないよう即中断する (F14。F15 の許可対象は例外)
+        let fg = foreground_window();
+        if is_own_window(fg) && !own_foreground_allowed(fg) {
             result = Err(format!(
                 "type_text aborted: the TouchCursorMCP window came to the foreground ({} of {} chars typed)",
                 typed, total
@@ -428,10 +432,15 @@ fn scan_code_of(vk: u16) -> u16 {
 }
 
 /// "ctrl+l" "enter" "alt+tab" のような指定を押す
-pub fn key_combo(spec: &str) -> Result<(), String> {
+pub fn key_combo(
+    spec: &str,
+    own_foreground_allowed: &dyn Fn(i64) -> bool,
+) -> Result<(), String> {
     // 自窓ガード (F14): 確定チェック後に自窓が前面へ出た
     // 場合も、自分の GUI へはキーを送らない
-    if is_own_window(foreground_window()) {
+    // (F15 の許可対象が前景のときだけ例外)
+    let fg = foreground_window();
+    if is_own_window(fg) && !own_foreground_allowed(fg) {
         return Err(
             "the foreground window is the TouchCursorMCP window itself; no input was sent".into(),
         );

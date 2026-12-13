@@ -101,6 +101,11 @@ pub struct Config {
     pub tray_show_uia_invoke: bool,
     pub tray_show_uia_minimized: bool,
     pub tray_show_log: bool,
+    /// 設定画面をエージェントの操作を許すか (既定オフ、F15)。
+    /// オン中は自窓ガードを設定窓等に対して解除するが、
+    /// 承認ダイアログは常時拒否のままで、資格情報まわりの
+    /// ボタンは無効化される
+    pub allow_settings_operation: bool,
 }
 
 pub fn exe_dir() -> std::path::PathBuf {
@@ -235,6 +240,17 @@ tray_show_uia_read=1
 tray_show_uia_invoke=1
 tray_show_uia_minimized=1
 tray_show_log=1
+# allow_settings_operation=1 lets operators drive the settings
+# window itself (sharing scope, UIA / clipboard permissions,
+# public listener toggle, ...), lifting the self-window guard
+# for the settings window, the colour dialog and the region
+# selection overlay, including points outside the sharing
+# scope. Approval dialogs (pairing / OAuth) stay refused at
+# all times, and while this is on the credential buttons
+# (manual key registration / deletion, named token issue /
+# deletion, pairing arming) are disabled in the window.
+# Default 0; toggled from the Settings tab.
+allow_settings_operation=0
 ";
 
 pub fn load_config() -> Config {
@@ -287,6 +303,7 @@ pub fn load_config() -> Config {
         tray_show_uia_invoke: true,
         tray_show_uia_minimized: true,
         tray_show_log: true,
+        allow_settings_operation: false,
     };
     // 前回範囲は複数行に分かれているので、生の値を集めてから
     // 最後に組み立てる (組み立て規則は lib の scope が担う)
@@ -377,6 +394,9 @@ pub fn load_config() -> Config {
             "tray_show_uia_invoke" => cfg.tray_show_uia_invoke = v.trim() != "0",
             "tray_show_uia_minimized" => cfg.tray_show_uia_minimized = v.trim() != "0",
             "tray_show_log" => cfg.tray_show_log = v.trim() != "0",
+            "allow_settings_operation" => {
+                cfg.allow_settings_operation = uia::parse_uia_flag(v)
+            }
             _ => {}
         }
     }

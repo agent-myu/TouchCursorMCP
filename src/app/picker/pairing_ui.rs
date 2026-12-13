@@ -18,6 +18,13 @@ pub(super) unsafe fn refresh_pair_button(hwnd: Hwnd) {
         EnableWindow(btn, 0);
         return;
     }
+    if *s.allow_settings_operation.lock().unwrap() {
+        // F15 オン中は資格情報ボタンとして無効化したまま
+        // (文言だけ現在の状態に合わせる)
+        SetWindowTextW(btn, wide("ペアリングを受け付ける").as_ptr());
+        EnableWindow(btn, 0);
+        return;
+    }
     let remaining = s
         .pairing_armed_until
         .lock()

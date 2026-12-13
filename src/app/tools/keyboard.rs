@@ -32,9 +32,16 @@ pub(super) fn tool_type_text(shared: &Shared, scope: &str, name: &str, args: &se
     let ime_label = ime::describe(st.open, st.conversion_mode);
     // IME の一時クローズにまつわる注意はアクションログへ出す
     let sharing = shared.sharing.clone();
-    match win32::type_text(text, &|msg| log_line(msg), &move || {
-        sharing.load(std::sync::atomic::Ordering::SeqCst)
-    }) {
+    // F15 の自窓前景の許可は窓指定なしのときだけ (窓指定時は
+    // 対象と違う自窓へ打ち込まないよう従来どおり中断する)
+    let allow_own_fg =
+        args.get("hwnd").is_none() && args.get("title_contains").is_none();
+    match win32::type_text(
+        text,
+        &|msg| log_line(msg),
+        &move || sharing.load(std::sync::atomic::Ordering::SeqCst),
+        &|hwnd| allow_own_fg && !shared.own_foreground_blocked(hwnd),
+    ) {
         Ok(()) => {
             if secure {
                 // 秘密は文字数だけを記録する (v0.11.5)
@@ -111,7 +118,11 @@ pub(super) fn tool_key(shared: &Shared, scope: &str, name: &str, args: &serde_js
     if let Err(e) = prepare_key_target(shared, &scope, args) {
         return err_logged(name, e);
     }
-    match win32::key_combo(keys) {
+    let allow_own_fg =
+        args.get("hwnd").is_none() && args.get("title_contains").is_none();
+    match win32::key_combo(keys, &|hwnd| {
+        allow_own_fg && !shared.own_foreground_blocked(hwnd)
+    }) {
         Ok(()) => {
             log_line(&format!("key: {}", keys));
             tool_text("key sent".into())
@@ -151,11 +162,17 @@ pub fn prepare_key_target(
         // 自窓ガード (F14): 画面全体共有でも、ピッカーや承認
         // ダイアログがフォーカスを持っている間はキー入力を
         // 受け付けない (list_windows の自プロセス除外と揃える)
-        if win32::is_own_window(win32::foreground_window()) {
+        let fg = win32::foreground_window();
+        if shared.own_foreground_blocked(fg) {
             return Err(format!(
                 "scope={}: the foreground window is the TouchCursorMCP window itself; pass hwnd/title_contains to target another window",
                 scope
             ));
+        }
+        // F15: 許可オンで設定窓等が前景なら、共有範囲の
+        // 外にあってもキー入力を通す (ポインタの範囲免除と対)
+        if win32::is_own_window(fg) {
+            return Ok(());
         }
         // 窓指定なし: 現在のフォアグラウンド窓が scope 内かだけ見る
         return match scope {
@@ -262,6 +279,9 @@ pub fn prepare_key_target(
     }
     // 前面化の直後に承認ダイアログ等の自窓が前面へ出ていたら、
     // 対象窓への入力にはならないので送らない (F14)
+    // 窓指定の対象は他アプリの窓のはずなので、ここでは F15 の
+    // 許可があっても自窓前景は拒否する (対象と違う窓へ
+    // 打ち込まないため)
     if win32::is_own_window(win32::foreground_window()) {
         return Err(format!(
             "scope={}: the TouchCursorMCP window came to the foreground; no input was sent",

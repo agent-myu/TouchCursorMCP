@@ -652,6 +652,10 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     let on = SendMessageW(GetDlgItem(hwnd, ID_CLOSE_TO_TRAY), BM_GETCHECK as u32, 0, 0) == 1;
                     set_close_to_tray(hwnd, on);
                 }
+                ID_ALLOW_SETTINGS_OP => {
+                    let on = SendMessageW(GetDlgItem(hwnd, ID_ALLOW_SETTINGS_OP), BM_GETCHECK as u32, 0, 0) == 1;
+                    set_allow_settings_operation(hwnd, on);
+                }
                 ID_CALLOUT_CAPTURE => {
                     let on = SendMessageW(GetDlgItem(hwnd, ID_CALLOUT_CAPTURE), BM_GETCHECK as u32, 0, 0) == 1;
                     set_capture_included(hwnd, on);
@@ -915,6 +919,9 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             // 窓への誤ポスト防止。以後の log_line はコンソール
             // と履歴だけに出る)
             unregister_log_targets();
+            // 自窓ガードの許可対象登録も外す (F15。消えた窓の
+            // HWND が再利用されて許可対象に化けるのを防ぐ)
+            *shared().settings_hwnd.lock().unwrap() = 0;
             // 確認待ちの更新ワーカーがいたら、保留分を取り出して
             // 落とす (送信側が消え、ワーカーはキャンセル扱いで
             // 目覚める。窓が無くなるのでダイアログは出せない)

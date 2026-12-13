@@ -346,7 +346,9 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         ID_AUTH_ADDR,
         ID_AUTH_BIND_EDIT,
         ID_AUTH_PORT_EDIT,
+        ID_AUTH_STATE_BOX,
         ID_AUTH_STATE,
+        ID_AUTH_NOTICE,
         ID_AUTH_RESTART,
         ID_PAIR,
         ID_KEY_LABEL,
@@ -364,7 +366,9 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         ID_PUB_ENABLE,
         ID_PUB_PORT_LABEL,
         ID_PUB_PORT_EDIT,
+        ID_PUB_STATE_BOX,
         ID_PUB_STATE,
+        ID_PUB_NOTICE,
         ID_PUB_RESTART,
         ID_NAMED_LIST,
         ID_NAMED_NAME,
@@ -408,8 +412,17 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
     if operation_tab {
         sync_operation_ui(hwnd);
     }
-    for id in [ID_SET_VERSION, ID_SET_UPDATE, ID_SET_UPDATE_STATUS, ID_SET_AUTOSTART, ID_UPDATE_RC, ID_CLOSE_TO_TRAY] {
+    for id in [ID_SET_VERSION, ID_SET_UPDATE, ID_SET_UPDATE_STATUS, ID_SET_AUTOSTART, ID_UPDATE_RC, ID_CLOSE_TO_TRAY, ID_ALLOW_SETTINGS_OP] {
         ShowWindow(GetDlgItem(hwnd, id), if settings_tab { 5 } else { 0 });
+    }
+    // F15 の注意書きはオンの間だけ出す (タブ切替で上の
+    // グループ表示に上書きされるため、ここで合わせ直す)
+    let notice_on = *shared().allow_settings_operation.lock().unwrap();
+    if keys_tab {
+        ShowWindow(GetDlgItem(hwnd, ID_AUTH_NOTICE), if notice_on { 5 } else { 0 });
+    }
+    if pub_tab {
+        ShowWindow(GetDlgItem(hwnd, ID_PUB_NOTICE), if notice_on { 5 } else { 0 });
     }
     // 状態行 (ID_STATUS) はタブの外 (窓の下部固定) にあるので、
     // どのグループにも入れず常に見せたままにする
@@ -569,6 +582,7 @@ pub(super) unsafe fn open_color_dialog(owner: Hwnd) {
         return;
     }
     *COLOR_HWND.lock().unwrap() = dlg;
+    *shared().color_dialog_hwnd.lock().unwrap() = dlg as i64;
     // 色ボタンは右側に 2x2 (4マス目は強調枠の太さ)
     child(dlg, "BUTTON", "枠色", 0, 216, 20, 60, 32, ID_CALLOUT_COLOR);
     child(dlg, "BUTTON", "地色", 0, 284, 20, 60, 32, ID_CALLOUT_BG);
@@ -757,6 +771,7 @@ pub(super) unsafe extern "system" fn color_dialog_proc(hwnd: Hwnd, msg: u32, w: 
         }
         WM_DESTROY => {
             *COLOR_HWND.lock().unwrap() = 0;
+            *shared().color_dialog_hwnd.lock().unwrap() = 0;
             0
         }
         _ => DefWindowProcW(hwnd, msg, w, l),

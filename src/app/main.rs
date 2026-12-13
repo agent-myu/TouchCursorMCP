@@ -152,6 +152,10 @@ fn main() {
         tray_show_uia_invoke: Mutex::new(loaded.tray_show_uia_invoke),
         tray_show_uia_minimized: Mutex::new(loaded.tray_show_uia_minimized),
         tray_show_log: Mutex::new(loaded.tray_show_log),
+        allow_settings_operation: Mutex::new(loaded.allow_settings_operation),
+        settings_hwnd: Mutex::new(0),
+        color_dialog_hwnd: Mutex::new(0),
+        region_overlay_hwnd: Mutex::new(0),
         uia_view: Mutex::new(UiaViewState {
             seq: 0,
             snapshot: None,

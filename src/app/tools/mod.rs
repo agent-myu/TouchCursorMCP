@@ -94,17 +94,28 @@ pub fn check_point_scope(shared: &Shared, x: i32, y: i32) -> Result<(), String> 
 /// 全 scope 共通で確認する (F14)。画面全体共有でも設定窓や
 /// 承認ダイアログをリモート操作できると、持ち主が許可を握る
 /// 前提が崩れるため。callout のような入力を伴わない表示は
-/// check_point_scope のみでよい
+/// check_point_scope のみでよい。
+///
+/// F15: 持ち主が「設定画面をエージェントの操作を許す」を
+/// オンにしている間は、設定窓・色設定ダイアログ・範囲選択
+/// オーバーレイ上の点だけ自窓ガードを解除し、共有範囲
+/// チェックも免除する (共有範囲の変更自体を任せるため)。
+/// 承認ダイアログ等の他の自窓はオン中も拒否する。共有
+/// ゲート (共有停止中は入力ツール全体を拒否) は変えない
 pub fn check_point_input_target(shared: &Shared, x: i32, y: i32) -> Result<(), String> {
-    check_point_scope(shared, x, y)?;
-    if win32::point_hits_own_window(x, y) {
-        let scope = shared.scope.lock().unwrap().clone();
-        return Err(format!(
-            "scope={}: point is on the TouchCursorMCP window itself; remote input cannot operate the owner's control window",
-            scope
-        ));
+    use touchcursor_mcp::selfguard::PointTarget;
+    let allow = *shared.allow_settings_operation.lock().unwrap();
+    match win32::point_target(x, y, &shared.allowed_own_hwnds(), allow) {
+        PointTarget::OwnAllowed => Ok(()),
+        PointTarget::OwnBlocked => {
+            let scope = shared.scope.lock().unwrap().clone();
+            Err(format!(
+                "scope={}: point is on the TouchCursorMCP window itself; remote input cannot operate the owner's control window",
+                scope
+            ))
+        }
+        PointTarget::Other => check_point_scope(shared, x, y),
     }
-    Ok(())
 }
 
 /// 全ツール応答に structuredContent {sharing, scope_kind,

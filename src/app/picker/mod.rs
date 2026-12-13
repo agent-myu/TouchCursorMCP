@@ -224,6 +224,16 @@ const ID_CLOSE_TO_TRAY: i32 = 327;
 /// ホットキー入力待ち中の案内バナー (タブ非依存、入力待ちの
 /// 間だけタブ帯の下に重ねて表示する)
 const ID_HOTKEY_BANNER: i32 = 328;
+/// 設定タブ「設定画面をエージェントの操作を許す」チェック (F15)
+const ID_ALLOW_SETTINGS_OP: i32 = 330;
+/// 認証タブ: 現在状態を囲う枠と、F15 オン中の注意書き (2行目)
+const ID_AUTH_STATE_BOX: i32 = 331;
+const ID_AUTH_NOTICE: i32 = 332;
+/// 公開タブ: 現在状態を囲う枠と、F15 オン中の注意書き (2行目)
+const ID_PUB_STATE_BOX: i32 = 333;
+const ID_PUB_NOTICE: i32 = 334;
+/// F15 オン中に認証・公開タブの状態枠へ出す文言 (持ち主指定)
+const SETTINGS_OP_NOTICE: &str = "設定画面をエージェントの操作を許す、だが断る。";
 /// 操作タブ (操作盤) の節見出しと各行。
 /// 行は (名前, 実行, トレイ表示, ホットキー表示, 変更) の組
 const ID_HK_SEC_SHARE: i32 = 500;
@@ -986,6 +996,8 @@ pub fn run(shared: Arc<Shared>) {
             return;
         }
         *MAIN_HWND.lock().unwrap() = hwnd;
+        // 自窓ガードの許可対象照合用に Shared へも登録する (F15)
+        *shared.settings_hwnd.lock().unwrap() = hwnd as i64;
         // 共有範囲を示す赤枠オーバーレイ。クリック透過＋最前面で、
         // 中身はリージョンで枠だけに抜く。自プロセスの窓なので
         // 窓列挙 (自窓除外) には混ざらない。位置と表示は
@@ -1147,45 +1159,52 @@ pub fn run(shared: Arc<Shared>) {
         SendMessageW(spin, UDM_SETPOS32, 0, cur_width as isize);
         SetWindowTextW(width_edit, wide(&cur_width.to_string()).as_ptr());
         // --- 「認証」タブ ---
-        child(hwnd, "STATIC", "待ち受け:", 0, 16, 44, 200, 20, ID_AUTH_ADDR);
+        // 1行目は現在状態の枠 (F15)。枠内1行目が「現在: 〜」、
+        // 「設定画面をエージェントの操作を許す」がオンの間は
+        // 2行目に注意書きが出て、資格情報ボタンは無効化される
+        child(hwnd, "BUTTON", "", 0x00000007, 16, 44, 368, 56, ID_AUTH_STATE_BOX); // BS_GROUPBOX
+        child(hwnd, "STATIC", "", 0, 28, 58, 344, 20, ID_AUTH_STATE);
+        child(hwnd, "STATIC", SETTINGS_OP_NOTICE, 0, 28, 78, 344, 20, ID_AUTH_NOTICE);
+        child(hwnd, "STATIC", "待ち受け:", 0, 16, 112, 200, 20, ID_AUTH_ADDR);
         // IP は編集可能なプルダウン (CBS_DROPDOWN)。候補は
         // 0.0.0.0 / 127.0.0.1 / この PC の実 IP。高さは
         // ドロップダウンを開いたときの分
-        child(hwnd, "COMBOBOX", "", 0x00000002 | 0x00000040 | 0x00200000, 216, 42, 110, 132, ID_AUTH_BIND_EDIT);
-        child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 332, 42, 52, 22, ID_AUTH_PORT_EDIT);
-        // 現在状態は公開タブと同じく幅いっぱいの独立行
-        // (IP が長いと 230px では「再起動で反映」が切れる)
-        child(hwnd, "STATIC", "", 0, 16, 72, 368, 20, ID_AUTH_STATE);
-        child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 60, 98, 200, 28, ID_PAIR);
-        child(hwnd, "BUTTON", "再起動して反映", 0, 268, 98, 116, 28, ID_AUTH_RESTART);
+        child(hwnd, "COMBOBOX", "", 0x00000002 | 0x00000040 | 0x00200000, 216, 110, 110, 132, ID_AUTH_BIND_EDIT);
+        child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 332, 110, 52, 22, ID_AUTH_PORT_EDIT);
+        child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 60, 140, 200, 28, ID_PAIR);
+        child(hwnd, "BUTTON", "再起動して反映", 0, 268, 140, 116, 28, ID_AUTH_RESTART);
         // 登録鍵の管理 (失効): 一覧はフィンガープリント表示で、
         // 選んだ鍵をその場で削除できる
-        child(hwnd, "STATIC", "登録済み鍵", 0, 16, 142, 200, 20, ID_KEY_LABEL);
-        child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 166, 260, 86, ID_KEY_LIST);
-        child(hwnd, "BUTTON", "選択した鍵を\n削除", 0x00002000, 284, 166, 100, 41, ID_KEY_DELETE); // BS_MULTILINE
+        child(hwnd, "STATIC", "登録済み鍵", 0, 16, 184, 200, 20, ID_KEY_LABEL);
+        child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 208, 260, 86, ID_KEY_LIST);
+        child(hwnd, "BUTTON", "選択した鍵を\n削除", 0x00002000, 284, 208, 100, 41, ID_KEY_DELETE); // BS_MULTILINE
         // 手動登録 (C6): tailnet 外クライアント向け。OpenSSH 行
         // でも生 base64 でも可、名前は任意 (コメントが初期値)
-        child(hwnd, "STATIC", "公開鍵を手動で登録（ssh-ed25519 … または base64）", 0, 16, 262, 368, 20, ID_KEY_MANUAL_LABEL);
-        child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 282, 368, 22, ID_KEY_MANUAL_EDIT); // ES_AUTOHSCROLL | WS_BORDER
-        let name_edit = child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 308, 240, 22, ID_KEY_MANUAL_NAME);
+        child(hwnd, "STATIC", "公開鍵を手動で登録（ssh-ed25519 … または base64）", 0, 16, 304, 368, 20, ID_KEY_MANUAL_LABEL);
+        child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 324, 368, 22, ID_KEY_MANUAL_EDIT); // ES_AUTOHSCROLL | WS_BORDER
+        let name_edit = child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 350, 240, 22, ID_KEY_MANUAL_NAME);
         // EM_SETCUEBANNER: 名前欄だと分かる薄文字
         SendMessageW(name_edit, 0x1501, 1, wide("名前（省略可）").as_ptr() as isize);
-        child(hwnd, "BUTTON", "名前を付けて登録", 0, 264, 307, 120, 24, ID_KEY_MANUAL_ADD);
+        child(hwnd, "BUTTON", "名前を付けて登録", 0, 264, 349, 120, 24, ID_KEY_MANUAL_ADD);
+        // --- 「公開」タブ ---
         // 公開ポート（標準MCPクライアント用）の節。有効化と
         // ポートと名前付きトークンの管理だけを置き、外への転送
         // 自体の設定は Tailscale 側の仕事として切り分ける。
         // 有効化・ポートの変更は ini に保存され、待ち受けへの
         // 反映は再起動後 (bind / port と同じ扱い)。名前付き
-        // トークンの発行/削除だけは即反映
-        child(hwnd, "STATIC", "公開ポート（標準MCPクライアント用）", 0, 16, 44, 300, 20, ID_PUB_HEADING);
-        child(hwnd, "BUTTON", "公開ポートを有効にする", 0x00000003, 32, 70, 300, 22, ID_PUB_ENABLE); // BS_AUTOCHECKBOX
-        child(hwnd, "STATIC", "ポート:", 0, 32, 100, 50, 20, ID_PUB_PORT_LABEL);
-        child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 88, 98, 64, 22, ID_PUB_PORT_EDIT); // ES_NUMBER | WS_BORDER
-        child(hwnd, "STATIC", "", 0, 16, 128, 368, 20, ID_PUB_STATE);
-        child(hwnd, "BUTTON", "再起動して反映", 0, 254, 98, 130, 28, ID_PUB_RESTART);
-        child(hwnd, "STATIC", "名前付きトークン", 0, 16, 164, 200, 20, ID_NAMED_LABEL);
-        child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 186, 260, 200, ID_NAMED_LIST);
-        child(hwnd, "BUTTON", "選択を削除", 0, 284, 186, 100, 28, ID_NAMED_DELETE);
+        // トークンの発行/削除だけは即反映。
+        // 1行目は認証タブと同じ現在状態の枠 (F15)
+        child(hwnd, "BUTTON", "", 0x00000007, 16, 44, 368, 56, ID_PUB_STATE_BOX); // BS_GROUPBOX
+        child(hwnd, "STATIC", "", 0, 28, 58, 344, 20, ID_PUB_STATE);
+        child(hwnd, "STATIC", SETTINGS_OP_NOTICE, 0, 28, 78, 344, 20, ID_PUB_NOTICE);
+        child(hwnd, "STATIC", "公開ポート（標準MCPクライアント用）", 0, 16, 112, 300, 20, ID_PUB_HEADING);
+        child(hwnd, "BUTTON", "公開ポートを有効にする", 0x00000003, 32, 138, 300, 22, ID_PUB_ENABLE); // BS_AUTOCHECKBOX
+        child(hwnd, "STATIC", "ポート:", 0, 32, 168, 50, 20, ID_PUB_PORT_LABEL);
+        child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 88, 166, 64, 22, ID_PUB_PORT_EDIT); // ES_NUMBER | WS_BORDER
+        child(hwnd, "BUTTON", "再起動して反映", 0, 254, 166, 130, 28, ID_PUB_RESTART);
+        child(hwnd, "STATIC", "名前付きトークン", 0, 16, 206, 200, 20, ID_NAMED_LABEL);
+        child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 228, 260, 158, ID_NAMED_LIST);
+        child(hwnd, "BUTTON", "選択を削除", 0, 284, 228, 100, 28, ID_NAMED_DELETE);
         let named_name_edit = child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 404, 240, 22, ID_NAMED_NAME);
         // EM_SETCUEBANNER: 認証タブの名前欄と同じ薄文字 (こちらは必須)
         SendMessageW(named_name_edit, 0x1501, 1, wide("名前（必須）").as_ptr() as isize);
@@ -1393,6 +1412,10 @@ pub fn run(shared: Arc<Shared>) {
         // ×でトレイ常駐 (単独モードのみ効く。お供モードでは
         // トレイが無いので現行どおり終了)
         child(hwnd, "BUTTON", "×で閉じたらトレイに常駐する", 0x00000003, 16, 178, 330, 22, ID_CLOSE_TO_TRAY); // BS_AUTOCHECKBOX
+        // 設定画面をエージェントの操作を許す (F15、既定オフ)。
+        // オン中は自窓ガードを設定窓等に対して解除するが、
+        // 承認ダイアログは常時拒否、資格情報ボタンは無効化
+        child(hwnd, "BUTTON", "設定画面をエージェントの操作を許す", 0x00000003, 16, 204, 368, 22, ID_ALLOW_SETTINGS_OP); // BS_AUTOCHECKBOX
         if autostart_enabled() {
             SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_SETCHECK as u32, 1, 0);
         }
@@ -1490,6 +1513,9 @@ pub fn run(shared: Arc<Shared>) {
         if *shared.close_to_tray.lock().unwrap() {
             SendMessageW(GetDlgItem(hwnd, ID_CLOSE_TO_TRAY), BM_SETCHECK as u32, 1, 0);
         }
+        // F15: ini でオンなら、チェック・資格情報ボタンの
+        // 無効化・状態枠の注意書きを初期状態から合わせる
+        apply_settings_operation_ui(hwnd);
         sync_operation_ui(hwnd);
         if *shared.show_console.lock().unwrap() {
             SendMessageW(GetDlgItem(hwnd, ID_CONSOLE), BM_SETCHECK as u32, 1, 0);

@@ -642,6 +642,61 @@ pub(super) unsafe fn set_close_to_tray(hwnd: Hwnd, on: bool) {
     sync_operation_ui(hwnd);
 }
 
+/// F15 オン中に無効化する資格情報まわりのボタン。
+/// ペアリング受付は、承認ダイアログ自体は常時拒否でも、
+/// 受付を開くこと自体が資格情報発行の入口になるため含める。
+/// トークンのコピーは、発行済み平文をクリップボードへ
+/// 出す経路になるため含める
+const CREDENTIAL_BUTTON_IDS: &[i32] = &[
+    ID_PAIR,
+    ID_KEY_DELETE,
+    ID_KEY_MANUAL_ADD,
+    ID_NAMED_ADD,
+    ID_NAMED_DELETE,
+    ID_NAMED_TOKEN_COPY,
+];
+
+/// F15 の現在値を UI へ反映する: 設定タブのチェック、
+/// 資格情報ボタンの有効/無効、認証・公開タブ状態枠の
+/// 注意書き (2行目) の表示。起動時の初期合わせと
+/// 切替時の両方から呼ぶ
+pub(super) unsafe fn apply_settings_operation_ui(hwnd: Hwnd) {
+    let on = *shared().allow_settings_operation.lock().unwrap();
+    set_check(hwnd, ID_ALLOW_SETTINGS_OP, on);
+    for id in CREDENTIAL_BUTTON_IDS {
+        // コピーボタンは平文が入っている間だけ有効なボタン
+        // なので、オフへ戻すときは平文が残っている場合だけ
+        // 有効化する
+        if *id == ID_NAMED_TOKEN_COPY && !on {
+            let mut buf = [0u16; 8];
+            let n = GetWindowTextW(GetDlgItem(hwnd, ID_NAMED_TOKEN_EDIT), buf.as_mut_ptr(), 8);
+            EnableWindow(GetDlgItem(hwnd, *id), if n > 0 { 1 } else { 0 });
+            continue;
+        }
+        EnableWindow(GetDlgItem(hwnd, *id), if on { 0 } else { 1 });
+    }
+    // ペアリングボタンは受付中・鍵なしの間も無効なボタン
+    // なので、オフへ戻したときは状態に合わせて直す
+    if !on {
+        refresh_pair_button(hwnd);
+    }
+    for id in [ID_AUTH_NOTICE, ID_PUB_NOTICE] {
+        ShowWindow(GetDlgItem(hwnd, id), if on { 5 } else { 0 });
+    }
+}
+
+pub(super) unsafe fn set_allow_settings_operation(hwnd: Hwnd, on: bool) {
+    let s = shared();
+    *s.allow_settings_operation.lock().unwrap() = on;
+    persist_bool_flag("allow_settings_operation", on);
+    apply_settings_operation_ui(hwnd);
+    log_line(&format!(
+        "settings window operation by agents: {}",
+        if on { "allowed" } else { "refused" }
+    ));
+    sync_operation_ui(hwnd);
+}
+
 /// ピンと吹き出しをすべて消す (操作盤／ホットキー／トレイ)
 pub(super) unsafe fn clear_pins_and_callouts(hwnd: Hwnd) {
     clear_all_pins(hwnd);

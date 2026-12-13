@@ -541,6 +541,7 @@ pub(super) unsafe extern "system" fn region_proc(hwnd: Hwnd, msg: u32, w: usize,
             // 破棄後に届くのでここでは消さない
             *PIN_MODE.lock().unwrap() = false;
             *REGION_HWND.lock().unwrap() = 0;
+            *shared().region_overlay_hwnd.lock().unwrap() = 0;
             0
         }
         _ => DefWindowProcW(hwnd, msg, w, l),
@@ -580,6 +581,7 @@ pub(super) unsafe fn begin_region_select() {
         return;
     }
     *REGION_HWND.lock().unwrap() = hwnd;
+    *shared().region_overlay_hwnd.lock().unwrap() = hwnd as i64;
     SetLayeredWindowAttributes(hwnd, 0, 110, 0x00000002); // LWA_ALPHA
     ShowWindow(hwnd, 5);
     SetForegroundWindow(hwnd);

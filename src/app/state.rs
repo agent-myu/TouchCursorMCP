@@ -194,6 +194,22 @@ pub struct Shared {
     pub tray_show_uia_invoke: Mutex<bool>,
     pub tray_show_uia_minimized: Mutex<bool>,
     pub tray_show_log: Mutex<bool>,
+    /// 設定画面をエージェントの操作を許すか (F15、設定タブの
+    /// チェックで切り替え、ini に保存される。既定オフ)。
+    /// オン中は自窓ガードを設定窓・色設定ダイアログ・範囲
+    /// 選択オーバーレイに対して解除し、その点は共有範囲
+    /// チェックも免除する。承認ダイアログは常時拒否のまま。
+    /// 資格情報まわりのボタンはオン中グレーアウトされる
+    pub allow_settings_operation: Mutex<bool>,
+    /// 設定窓 (ピッカー主窓) の HWND。picker が作成時に登録し、
+    /// 破棄時に 0 へ戻す。自窓ガードの許可対象照合用 (F15)
+    pub settings_hwnd: Mutex<i64>,
+    /// 色設定ダイアログの HWND (開いている間だけ)。F15 の
+    /// 許可対象照合用
+    pub color_dialog_hwnd: Mutex<i64>,
+    /// 範囲選択オーバーレイの HWND (出ている間だけ)。F15 の
+    /// 許可対象照合用 (範囲の囲い直しまで任せるため)
+    pub region_overlay_hwnd: Mutex<i64>,
 }
 
 /// ピンの上限。これを超えたら追加せず状態行で通知する
@@ -288,6 +304,31 @@ impl Shared {
     /// 仕事。ここはデータだけ)。id の連番は戻さない
     pub fn clear_pins_data(&self) {
         self.pins.lock().unwrap().clear();
+    }
+
+    /// F15 の許可対象の自窓 HWND 一覧 (設定窓・色設定
+    /// ダイアログ・範囲選択オーバーレイ)。未登録 (0) は除く
+    pub fn allowed_own_hwnds(&self) -> Vec<i64> {
+        [
+            *self.settings_hwnd.lock().unwrap(),
+            *self.color_dialog_hwnd.lock().unwrap(),
+            *self.region_overlay_hwnd.lock().unwrap(),
+        ]
+        .into_iter()
+        .filter(|h| *h != 0)
+        .collect()
+    }
+
+    /// フォアグラウンド窓へのキー・文字入力を自窓ガードで
+    /// 拒否すべきか (F14/F15)。判定の純粋ロジックは lib の
+    /// selfguard が担う
+    pub fn own_foreground_blocked(&self, hwnd: i64) -> bool {
+        touchcursor_mcp::selfguard::own_foreground_blocked(
+            win32::is_own_window(hwnd),
+            hwnd,
+            &self.allowed_own_hwnds(),
+            *self.allow_settings_operation.lock().unwrap(),
+        )
     }
 
     /// mouse_down でボタンを押下状態として記録する

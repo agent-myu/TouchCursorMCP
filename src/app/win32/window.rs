@@ -528,6 +528,7 @@ extern "system" fn point_hit_cb(hwnd: HWND, param: LPARAM) -> BOOL {
             }
         }
         candidates.push(touchcursor_mcp::selfguard::HitCandidate {
+            hwnd: hwnd_value(hwnd) as i64,
             process_id: pid,
             rect: (rect.left, rect.top, rect.right, rect.bottom),
             visible: IsWindowVisible(hwnd).as_bool(),
@@ -539,11 +540,19 @@ extern "system" fn point_hit_cb(hwnd: HWND, param: LPARAM) -> BOOL {
     }
 }
 
-/// 点 (x, y) へのポインタ入力が自プロセスの窓に当たるかどうか
-/// (F14)。EnumWindows は Z オーダー順 (手前から) に列挙するので、
-/// その順のまま純粋ロジックへ渡し、最前面の受け手で判定する。
-/// 共有枠・強調枠のようなクリック透過の自窓は受け手に数えない
-pub fn point_hits_own_window(x: i32, y: i32) -> bool {
+/// 点 (x, y) へのポインタ入力の最前面の受け手を分類する
+/// (F14/F15)。EnumWindows は Z オーダー順 (手前から) に列挙
+/// するので、その順のまま純粋ロジックへ渡し、最前面の受け手
+/// で判定する。共有枠・強調枠のようなクリック透過の自窓は
+/// 受け手に数えない。allowed_hwnds / allow は F15 の許可対象
+/// (設定窓等) で、承認ダイアログは一覧に入らないため常時
+/// OwnBlocked になる
+pub fn point_target(
+    x: i32,
+    y: i32,
+    allowed_hwnds: &[i64],
+    allow_settings_operation: bool,
+) -> touchcursor_mcp::selfguard::PointTarget {
     let mut candidates: Vec<touchcursor_mcp::selfguard::HitCandidate> = Vec::new();
     let ok = unsafe {
         EnumWindows(
@@ -554,9 +563,16 @@ pub fn point_hits_own_window(x: i32, y: i32) -> bool {
     };
     if !ok {
         // 列挙できなければ自窓でないと証明できないので安全側へ倒す
-        return true;
+        return touchcursor_mcp::selfguard::PointTarget::OwnBlocked;
     }
-    touchcursor_mcp::selfguard::point_hits_own_window(&candidates, std::process::id(), x, y)
+    touchcursor_mcp::selfguard::classify_point(
+        &candidates,
+        std::process::id(),
+        allowed_hwnds,
+        allow_settings_operation,
+        x,
+        y,
+    )
 }
 
 pub fn list_windows() -> Vec<WindowInfo> {
