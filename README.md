@@ -1,15 +1,19 @@
 # TouchCursorMCP
 
-An MCP-style bridge that lets myu (an AI agent) see and operate this Windows PC:
-screenshots, per-window captures, and input injection, behind SSH-style
-public-key authentication.
+An MCP server that lets an AI agent see and operate a Windows PC —
+screenshots, per-window captures, input injection, callouts and pins —
+inside a sharing scope the owner controls. Two entrances: a standard
+port (8377) with SSH-style Ed25519 public-key authentication for
+operators who hold a key, and a public port (8378, loopback only) with
+Bearer tokens / OAuth 2.1 for standard MCP clients.
 
 It is a separate companion to [TouchCursor](https://github.com/agent-myu/TouchCursor) —
 TouchCursor itself stays a small, network-free touch pad. While this bridge is
 running it raises an "MCP active" flag next to TouchCursor, which then yields
 the cursor and shows the state in its tray.
 
-See [SPEC.md](SPEC.md) for the design.
+See [SPEC.md](SPEC.md) for the design. AI agents connecting to it
+should read [docs/FOR-AI.md](docs/FOR-AI.md) first.
 
 ## Agent skill
 
