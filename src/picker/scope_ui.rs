@@ -529,13 +529,13 @@ unsafe fn paint_color_preview(hwnd: Hwnd, hdc: isize) {
     SetBkMode(hdc, 1); // TRANSPARENT
     // 強調枠 (指差し先の矩形)
     let accent_brush = CreateSolidBrush(accent);
-    let frame = win32::Rect { left: px(16), top: px(16), right: px(136), bottom: px(84) };
+    let frame = win32::Rect { left: px(16), top: px(14), right: px(112), bottom: px(78) };
     for i in 0..frame::clamp_frame_width(width) {
         let r = win32::Rect { left: frame.left + i, top: frame.top + i, right: frame.right - i, bottom: frame.bottom - i };
         FrameRect(hdc, &r, accent_brush);
     }
     // 吹き出し本体
-    let bubble = win32::Rect { left: px(64), top: px(56), right: px(204), bottom: px(124) };
+    let bubble = win32::Rect { left: px(60), top: px(48), right: px(204), bottom: px(112) };
     let bg_brush = CreateSolidBrush(bg);
     FillRect(hdc, &bubble, bg_brush);
     DeleteObject(bg_brush);
@@ -547,18 +547,25 @@ unsafe fn paint_color_preview(hwnd: Hwnd, hdc: isize) {
     DrawTextW(hdc, wide("agent").as_ptr(), -1, &mut lr, 0);
     SetTextColor(hdc, text);
     let mut tr = win32::Rect { left: bubble.left + px(10), top: bubble.top + px(26), right: bubble.right - px(10), bottom: bubble.bottom - px(8) };
-    DrawTextW(hdc, wide("ここを見てほしい").as_ptr(), -1, &mut tr, 0x0010); // DT_WORDBREAK
+    DrawTextW(hdc, wide("色見本ですよ").as_ptr(), -1, &mut tr, 0x0010); // DT_WORDBREAK
     let mut xr = win32::Rect { left: bubble.right - px(24), top: bubble.top + px(4), right: bubble.right - px(4), bottom: bubble.top + px(24) };
     DrawTextW(hdc, wide("×").as_ptr(), -1, &mut xr, 0x0001 | 0x0004 | 0x0020);
     // ピンバッジ (地色/文字色は吹き出しと共用だが、枠と三角は
     // 共有枠色 frame_color。本物の pin_proc と同じ色使いにする。
     // 色の設定で変わるのは地色/文字色だけ)
-    let badge = win32::Rect { left: px(16), top: px(100), right: px(68), bottom: px(126) };
+    let badge = win32::Rect { left: px(16), top: px(118), right: px(68), bottom: px(144) };
     let badge_bg = CreateSolidBrush(bg);
     FillRect(hdc, &badge, badge_bg);
     DeleteObject(badge_bg);
     let frame_color = *shared().frame_color.lock().unwrap();
     let frame_brush = CreateSolidBrush(frame_color);
+    // 矩形ピンの範囲枠 (2:1 の横長、共有枠色 3px)。バッジは
+    // その左上角に接する
+    let pin_rect = win32::Rect { left: px(16), top: px(118), right: px(100), bottom: px(160) };
+    for i in 0..3 {
+        let r = win32::Rect { left: pin_rect.left + i, top: pin_rect.top + i, right: pin_rect.right - i, bottom: pin_rect.bottom - i };
+        FrameRect(hdc, &r, frame_brush);
+    }
     FrameRect(hdc, &badge, frame_brush);
     let badge2 = win32::Rect { left: badge.left + 1, top: badge.top + 1, right: badge.right - 1, bottom: badge.bottom - 1 };
     FrameRect(hdc, &badge2, frame_brush);
