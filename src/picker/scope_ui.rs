@@ -55,14 +55,16 @@ pub(super) unsafe fn set_sharing_ui(hwnd: Hwnd, on: bool) {
     for id in [ID_RADIO_SCREEN, ID_RADIO_WINDOW, ID_RADIO_REGION, ID_RADIO_MONITOR, ID_LIST, ID_MONITOR_LIST, ID_START] {
         EnableWindow(GetDlgItem(hwnd, id), if on { 0 } else { 1 });
     }
-    // 「範囲を選ぶ」は範囲選択モードのときだけ有効。共有中も
+    // 「範囲選択」は範囲選択モードのときだけ有効。共有中も
     // 有効で、選び直し確定で範囲が差し替わる (F10。epoch +1
     // とピン/吹き出し全消しは WM_APP_REGION 側)
     let region_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_REGION), BM_GETCHECK as u32, 0, 0) == 1;
     EnableWindow(GetDlgItem(hwnd, ID_REGION_SELECT), if region_mode { 1 } else { 0 });
     EnableWindow(GetDlgItem(hwnd, ID_STOP), if on { 1 } else { 0 });
-    // 「ピンを追加」は共有中のみ
+    // 「ピンを追加」(ホットキータブ) と「ピン追加」(共有タブ)
+    // は共有中のみ
     EnableWindow(GetDlgItem(hwnd, ID_PIN_ADD), if on { 1 } else { 0 });
+    EnableWindow(GetDlgItem(hwnd, ID_PIN_ADD_SHARE), if on { 1 } else { 0 });
 }
 
 /// 共有タブの窓/モニタリストの出し分け (同じ場所に重ねてあり、
@@ -347,6 +349,7 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         ID_RADIO_REGION,
         ID_RADIO_MONITOR,
         ID_REGION_SELECT,
+        ID_PIN_ADD_SHARE,
         ID_REGION_LABEL,
         ID_START,
         ID_STOP,

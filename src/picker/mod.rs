@@ -199,6 +199,8 @@ const ID_HK_NOTE: i32 = 319;
 const ID_COLOR_SETTINGS: i32 = 320;
 const ID_COLOR_OK: i32 = 321;
 const ID_COLOR_CANCEL: i32 = 322;
+/// 共有タブ「ピン追加」ボタン (ホットキータブの ID_PIN_ADD と同機能)
+const ID_PIN_ADD_SHARE: i32 = 323;
 /// 「認証」タブの公開ポート（標準MCPクライアント用）節
 const ID_PUB_HEADING: i32 = 260;
 /// 公開ポートを有効にするか
@@ -978,8 +980,9 @@ pub fn run(shared: Arc<Shared>) {
         let list = child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 134, 368, 100, ID_LIST);
         // モニタリストは窓リストと同じ場所に重ね、モードで出し分ける
         let mlist = child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 134, 368, 100, ID_MONITOR_LIST);
-        child(hwnd, "STATIC", "範囲: 未選択", 0, 16, 242, 226, 20, ID_REGION_LABEL);
-        let region_btn = child(hwnd, "BUTTON", "範囲を選ぶ", 0, 254, 238, 130, 28, ID_REGION_SELECT);
+        child(hwnd, "STATIC", "範囲: 未選択", 0, 16, 242, 140, 20, ID_REGION_LABEL);
+        let region_btn = child(hwnd, "BUTTON", "範囲選択", 0, 164, 238, 104, 28, ID_REGION_SELECT);
+        let pin_add_share = child(hwnd, "BUTTON", "ピン追加", 0, 276, 238, 108, 28, ID_PIN_ADD_SHARE);
         // 前回範囲での自動開始 (既定オフ)。オフの間は起動して
         // も共有は自動で始まらず、従来どおり開始ボタンから。
         // 枠設定と同じく共有中でも切り替えられ、変更はその場
@@ -1294,6 +1297,7 @@ pub fn run(shared: Arc<Shared>) {
         EnableWindow(list, 0);
         EnableWindow(mlist, 0);
         EnableWindow(region_btn, 0);
+        EnableWindow(pin_add_share, 0);
         EnableWindow(stop, 0);
         // 「要素を取得」は、表に窓一覧が出て行が選ばれるまで
         // 無効 (以降は sync_uia_view がタイマで合わせ直す)

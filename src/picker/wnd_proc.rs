@@ -435,7 +435,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         }
                     } else if region_mode {
                         if s.shared_region.lock().unwrap().is_none() {
-                            set_status(hwnd, "まず「範囲を選ぶ」で範囲を指定してください");
+                            set_status(hwnd, "まず「範囲選択」で範囲を指定してください");
                             return 0;
                         }
                         *s.scope.lock().unwrap() = "region".to_string();
@@ -745,7 +745,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         SetFocus(hwnd);
                     }
                 }
-                ID_PIN_ADD => {
+                ID_PIN_ADD | ID_PIN_ADD_SHARE => {
                     begin_pin_select(hwnd);
                 }
                 ID_PIN_CHANGE => {
