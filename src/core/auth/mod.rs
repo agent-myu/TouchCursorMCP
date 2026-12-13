@@ -2,6 +2,8 @@
 //! リクエストは X-Key-Id (公開鍵の base64) と X-Signature ヘッダで署名する。
 //! 署名対象は "UNIX時刻 \n メソッド \n パス \n 本文のSHA-256(hex)"。
 
+pub mod authledger;
+
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest, Sha256};

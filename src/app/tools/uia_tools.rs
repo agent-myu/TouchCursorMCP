@@ -2,8 +2,8 @@
 
 use super::{arg_i, err_logged, tool_text};
 use crate::state::{log_line, Shared, UiaSnapshot};
-use crate::uia_bridge::{publish_uia_snapshot, scope_limit_rect, scope_region, uia_acquire_detail, uia_acquire_list, uia_gate, uia_target_window, uia_target_window_for_restore};
-use crate::uia_client;
+use crate::uia::bridge::{publish_uia_snapshot, scope_limit_rect, scope_region, uia_acquire_detail, uia_acquire_list, uia_gate, uia_target_window, uia_target_window_for_restore};
+use crate::uia::client as uia_client;
 use crate::win32;
 use touchcursor_mcp::uia;
 

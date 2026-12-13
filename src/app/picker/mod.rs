@@ -12,7 +12,7 @@ use touchcursor_mcp::uia;
 use touchcursor_mcp::update;
 
 use crate::config::{persist_auth, persist_bool_flag, persist_bind_port, persist_callout_colors, persist_frame_settings, persist_hotkey, persist_public_settings, persist_scope_settings};
-use crate::pairing::begin_pairing_cooldown;
+use crate::auth::pairing::begin_pairing_cooldown;
 use crate::state::{
     drain_log_queue, log_line, register_log_edit, register_log_wake, trim_log_edit,
     unregister_log_targets, PairStatus, Shared, UiaSnapshot, FLASH_REFUSAL,
@@ -20,7 +20,7 @@ use crate::state::{
 };
 use crate::trayicon;
 use crate::updater;
-use crate::uia_bridge::{publish_uia_fetch_error, publish_uia_snapshot, uia_acquire_detail, uia_acquire_list};
+use crate::uia::bridge::{publish_uia_fetch_error, publish_uia_snapshot, uia_acquire_detail, uia_acquire_list};
 use crate::win32;
 
 use windows::core::{PCWSTR, PWSTR};

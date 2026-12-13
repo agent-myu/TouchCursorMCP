@@ -18,6 +18,9 @@
 //! ここにあるのは値のパースと組み立てだけで、ini の読み書きと
 //! 実際の共有開始は呼び出し側 (main) が担う。
 
+pub mod capture;
+pub mod selfguard;
+
 /// 前回共有した範囲 (ini へ保存できる形)
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedScope {

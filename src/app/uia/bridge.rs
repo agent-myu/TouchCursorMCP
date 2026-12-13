@@ -3,7 +3,7 @@
 use touchcursor_mcp::uia;
 
 use crate::state::{Shared, UiaSnapshot};
-use crate::uia_client;
+use crate::uia::client as uia_client;
 use crate::win32::{self, Rect};
 
 

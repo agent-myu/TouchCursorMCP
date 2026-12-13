@@ -1,13 +1,16 @@
 [package]
 name = "touchcursor-mcp"
-version = "0.25.0"
+version = "0.25.1-rc.1"
 edition = "2021"
-description = "MCP server that lets myu see and operate this PC (screenshots, window capture, input injection) over an authenticated local HTTP endpoint."
+description = "MCP server that lets an agent see and operate this PC (screenshots, window capture, input injection) over an authenticated local HTTP endpoint."
 license = "MIT"
+
+[lib]
+path = "src/core/lib.rs"
 
 [[bin]]
 name = "TouchCursorMCP"
-path = "src/main.rs"
+path = "src/app/main.rs"
 
 [dependencies]
 serde_json = "1"

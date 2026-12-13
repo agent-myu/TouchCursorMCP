@@ -22,14 +22,14 @@ use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, DestroyIcon, H
 
 // テンプレート一式（リポジトリ直下の assets/ から埋め込む）。
 // 地は枠なしのコネクタ絵、マスクは枠の輝度（グレースケール）
-const BASE_32: &[u8] = include_bytes!("../assets/tray-base-32.png");
-const BASE_64: &[u8] = include_bytes!("../assets/tray-base-64.png");
-const MASK_SOLID_32: &[u8] = include_bytes!("../assets/tray-frame-mask-32.png");
-const MASK_SOLID_64: &[u8] = include_bytes!("../assets/tray-frame-mask-64.png");
-const MASK_DASHED_32: &[u8] = include_bytes!("../assets/tray-frame-dashed-mask-32.png");
-const MASK_DASHED_64: &[u8] = include_bytes!("../assets/tray-frame-dashed-mask-64.png");
+const BASE_32: &[u8] = include_bytes!("../../assets/tray-base-32.png");
+const BASE_64: &[u8] = include_bytes!("../../assets/tray-base-64.png");
+const MASK_SOLID_32: &[u8] = include_bytes!("../../assets/tray-frame-mask-32.png");
+const MASK_SOLID_64: &[u8] = include_bytes!("../../assets/tray-frame-mask-64.png");
+const MASK_DASHED_32: &[u8] = include_bytes!("../../assets/tray-frame-dashed-mask-32.png");
+const MASK_DASHED_64: &[u8] = include_bytes!("../../assets/tray-frame-dashed-mask-64.png");
 /// 窓クラス・exe 用の静的アイコン（複数解像度の PNG 入り .ico）
-const APP_ICO: &[u8] = include_bytes!("../assets/icon.ico");
+const APP_ICO: &[u8] = include_bytes!("../../assets/icon.ico");
 
 /// トレイの表示状態（picker の `tray_state_now` と番号を揃える）
 pub const STATE_IDLE: i32 = 0;

@@ -3,9 +3,9 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use super::{arg_i, check_point_scope, err_logged, pointer_target, tool_text};
 use crate::state::{log_line, request_callout, request_pin_clear, CalloutRequest, Shared};
-use crate::uia_bridge::{scope_region, uia_gate, uia_target_window};
+use crate::uia::bridge::{scope_region, uia_gate, uia_target_window};
 use touchcursor_mcp::uia;
-use crate::uia_client;
+use crate::uia::client as uia_client;
 
 pub(super) fn tool_callout(shared: &Shared, scope: &str, name: &str, args: &serde_json::Value) -> serde_json::Value {
     // F9: 画面上に指差し吹き出しを出す。入力注入は

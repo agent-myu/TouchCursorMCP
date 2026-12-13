@@ -9,7 +9,7 @@ use std::net::TcpStream;
 use base64::Engine;
 use touchcursor_mcp::netprofile::ListenerProfile;
 
-use crate::oauth::*;
+use crate::auth::oauth::*;
 use crate::state::{log_line, Shared};
 
 use super::{find_header, now_unix_secs, respond_cors, respond_extra, CORS_HEADERS};

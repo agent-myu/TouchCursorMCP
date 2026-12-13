@@ -8,7 +8,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use touchcursor_mcp::auth;
 use touchcursor_mcp::netprofile::ListenerProfile;
 
-use crate::pairing::{check_and_record_signature, pair_request_rpc, pair_status_rpc};
+use crate::auth::pairing::{check_and_record_signature, pair_request_rpc, pair_status_rpc};
 use crate::state::{set_caller_label, Shared};
 use crate::tools::{call_tool, tools_list};
 

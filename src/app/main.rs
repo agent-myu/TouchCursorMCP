@@ -1,4 +1,4 @@
-//! TouchCursorMCP: myu がこの PC を見て操作するための橋。
+//! TouchCursorMCP: エージェントがこの PC を見て操作するためのサーバー。
 //! HTTP で MCP の最小サブセット (JSON-RPC) を話し、公開鍵認証で守る。
 
 // Windows サブシステム: 起動時にコンソールは作られない。
@@ -9,8 +9,7 @@
 
 mod config;
 mod crashlog;
-mod oauth;
-mod pairing;
+mod auth;
 mod picker;
 mod rpc;
 mod server;
@@ -18,8 +17,7 @@ mod stdio_proxy;
 mod state;
 mod tools;
 mod trayicon;
-mod uia_bridge;
-mod uia_client;
+mod uia;
 mod updater;
 mod win32;
 
