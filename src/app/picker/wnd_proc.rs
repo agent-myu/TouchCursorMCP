@@ -412,6 +412,13 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
         WM_COMMAND => {
             let id = (w & 0xFFFF) as i32;
             let code = ((w >> 16) & 0xFFFF) as i32;
+            // F15 オン中は資格情報ボタンをグレーアウトして
+            // いるが、ハンドラ層でも二重に拒否する
+            if CREDENTIAL_BUTTON_IDS.contains(&id)
+                && *shared().allow_settings_operation.lock().unwrap()
+            {
+                return 0;
+            }
             match id {
                 ID_RADIO_WINDOW | ID_RADIO_SCREEN | ID_RADIO_REGION | ID_RADIO_MONITOR => {
                     on_scope_mode_changed(hwnd);

@@ -647,7 +647,7 @@ pub(super) unsafe fn set_close_to_tray(hwnd: Hwnd, on: bool) {
 /// 受付を開くこと自体が資格情報発行の入口になるため含める。
 /// トークンのコピーは、発行済み平文をクリップボードへ
 /// 出す経路になるため含める
-const CREDENTIAL_BUTTON_IDS: &[i32] = &[
+pub(super) const CREDENTIAL_BUTTON_IDS: &[i32] = &[
     ID_PAIR,
     ID_KEY_DELETE,
     ID_KEY_MANUAL_ADD,
@@ -680,9 +680,12 @@ pub(super) unsafe fn apply_settings_operation_ui(hwnd: Hwnd) {
     if !on {
         refresh_pair_button(hwnd);
     }
-    for id in [ID_AUTH_NOTICE, ID_PUB_NOTICE] {
-        ShowWindow(GetDlgItem(hwnd, id), if on { 5 } else { 0 });
-    }
+    // 注意書きは該当タブが開いているときだけ出す
+    // (設定タブでチェックを入れた瞬間に他タブ分まで
+    // 重なって出ないように)
+    let tab = current_tab(hwnd);
+    ShowWindow(GetDlgItem(hwnd, ID_AUTH_NOTICE), if on && tab == TAB_AUTH as isize { 5 } else { 0 });
+    ShowWindow(GetDlgItem(hwnd, ID_PUB_NOTICE), if on && tab == TAB_PUBLIC as isize { 5 } else { 0 });
 }
 
 pub(super) unsafe fn set_allow_settings_operation(hwnd: Hwnd, on: bool) {
