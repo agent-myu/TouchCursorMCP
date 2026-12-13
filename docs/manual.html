@@ -271,7 +271,11 @@
       </ol>
       <p>拒否または期限切れの後は60秒のクールダウンが入ります。登録済みの鍵は認証タブの一覧から削除でき、削除した時点で即座に無効になります。OpenSSH 形式の公開鍵を貼り付けて手動登録することもできます。</p>
       <p>待ち受けIPとポートは認証タブで変更できます。変更は再起動後に反映されます。Tailscale 経由で使う場合は、待ち受けを tailnet のアドレスに絞ると、届く相手をさらに限定できます。</p>
-      <div class="capture-slot"><strong>画面例：認証タブとペアリング承認ダイアログ</strong>鍵のフィンガープリント、接続元IP、コードはダミー表示か伏せた状態で撮影します。</div>
+      <figure class="narrow">
+        <img src="manual/auth-tab.png" alt="TouchCursorMCP の認証タブ。待ち受けIPとポート、ペアリングを受け付けるボタン、登録済み鍵の一覧、公開鍵の手動登録欄が並んでいる">
+        <figcaption>認証タブの例。登録済み鍵のフィンガープリントと名前はダミー表示です。</figcaption>
+      </figure>
+      <div class="capture-slot"><strong>画面例：ペアリング承認ダイアログ</strong>接続元IPとコードはダミー表示か伏せた状態で撮影します。</div>
     </section>
 
     <section id="public">
@@ -394,7 +398,7 @@
       <ul class="checklist">
         <li>操作タブ（撮影済み）</li>
         <li>共有タブ（撮影済み）</li>
-        <li>認証タブ</li>
+        <li>認証タブ（撮影済み・ダミー表示）</li>
         <li>ペアリング承認ダイアログ</li>
         <li>公開タブ</li>
         <li>OAuth承認ダイアログ</li>
