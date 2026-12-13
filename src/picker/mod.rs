@@ -1324,10 +1324,11 @@ pub fn run(shared: Arc<Shared>) {
         // 設定を開く／終了は
         // トレイから消せると戻る導線が無くなるので固定オン
         // 列見出しは各列の左端に揃える (実行 x=170 / 表示 x=218 /
-        // ホットキー x=272)。行名の列に見出しは付けない
+        // ホットキー x=244)。行名の列に見出しは付けない。
+        // ホットキー表示は 3 キー組み合わせでも切れないよう幅 90
         child(hwnd, "STATIC", "実行", 0, 170, 44, 44, 15, ID_HK_HEADING_EXEC);
         child(hwnd, "STATIC", "表示", 0, 218, 44, 50, 15, ID_HK_HEADING_TRAY);
-        child(hwnd, "STATIC", "ホットキー", 0, 272, 44, 112, 15, ID_HK_HEADING_HOTKEY);
+        child(hwnd, "STATIC", "ホットキー", 0, 244, 44, 90, 15, ID_HK_HEADING_HOTKEY);
         {
             // 行定義は tray.rs の OP_SECTIONS / OP_FIXED_ROWS
             // が単一ソース (トレイメニューも同じ定義から作る)
@@ -1347,7 +1348,7 @@ pub fn run(shared: Arc<Shared>) {
                     }
                     if row.hotkey_id != 0 {
                         let def = HOTKEY_DEFS.iter().find(|d| d.0 == row.hotkey_id).unwrap();
-                        child(hwnd, "STATIC", &touchcursor_mcp::hotkey::display_hotkey(&hotkey_spec(row.hotkey_id)), 0, 272, y + 2, 62, 17, def.3);
+                        child(hwnd, "STATIC", &touchcursor_mcp::hotkey::display_hotkey(&hotkey_spec(row.hotkey_id)), 0, 244, y + 2, 90, 17, def.3);
                         child(hwnd, "BUTTON", "変更", 0, 338, y, 46, 20, def.4);
                     }
                     y += 26;
@@ -1362,7 +1363,7 @@ pub fn run(shared: Arc<Shared>) {
                 EnableWindow(c, 0);
                 if row.hotkey_id != 0 {
                     let def = HOTKEY_DEFS.iter().find(|d| d.0 == row.hotkey_id).unwrap();
-                    child(hwnd, "STATIC", &touchcursor_mcp::hotkey::display_hotkey(&hotkey_spec(row.hotkey_id)), 0, 272, y + 2, 62, 17, def.3);
+                    child(hwnd, "STATIC", &touchcursor_mcp::hotkey::display_hotkey(&hotkey_spec(row.hotkey_id)), 0, 244, y + 2, 90, 17, def.3);
                     child(hwnd, "BUTTON", "変更", 0, 338, y, 46, 20, def.4);
                 }
                 y += 26;
