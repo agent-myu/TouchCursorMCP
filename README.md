@@ -1,35 +1,66 @@
 # TouchCursorMCP
 
-An MCP server that lets an AI agent see and operate a Windows PC —
-screenshots, per-window captures, input injection, callouts and pins —
-inside a sharing scope the owner controls. Two entrances: a standard
-port (8377) with SSH-style Ed25519 public-key authentication for
-operators who hold a key, and a public port (8378, loopback only) with
-Bearer tokens / OAuth 2.1 for standard MCP clients.
+An MCP server (Streamable HTTP) that lets an AI agent see and operate
+a Windows PC — screenshots, per-window captures, input injection,
+callouts and pins — but only inside a **sharing scope the owner
+chooses** (whole screen, one window, a rectangle, or one monitor) and
+only while sharing is on. The owner watches the same screen, sees
+every action in the log, and can stop sharing at any moment.
 
-It is a separate companion to [TouchCursor](https://github.com/agent-myu/TouchCursor) —
-TouchCursor itself stays a small, network-free touch pad. While this bridge is
-running it raises an "MCP active" flag next to TouchCursor, which then yields
-the cursor and shows the state in its tray.
+Two entrances lead to the same core (same sharing gate, same scope
+checks, same 23 tools):
 
-See [SPEC.md](SPEC.md) for the design. AI agents connecting to it
-should read [docs/FOR-AI.md](docs/FOR-AI.md) first.
+- **Standard port (8377)** — SSH-style Ed25519 public-key
+  authentication for operators who hold a registered key. Pairing
+  happens here. Binds `0.0.0.0` by default; typically reached over
+  LAN/Tailscale.
+- **Public port (8378)** — for standard MCP clients that cannot sign:
+  Bearer tokens (named tokens, or the gate token) or OAuth 2.1
+  (discovery, dynamic registration, PKCE S256, owner approval dialog
+  on the PC). Binds `127.0.0.1` only; reaching it from elsewhere is
+  the owner's setup, typically `tailscale serve` (tailnet-only), or
+  `tailscale funnel` when a client outside the tailnet must connect.
 
-## Agent skill
+![8377 (standard port) and 8378 (public port)](docs/ports-8377-8378.png)
 
-The `skill/` folder holds the Muse skill (SKILL.md plus the signed
-client script) for operating a PC through this bridge. It is the master
-copy; the operator's installed copy under `~/workspace/custom-skills/`
-is refreshed from here.
+Beyond the tools themselves, the owner and the agent can point at
+things for each other: the agent shows a **callout** (speech bubble +
+highlight frame) on the owner's screen, and the owner drops **pins**
+(point or rectangle) that the agent fetches with `get_pins`. Both
+follow their anchor window when it moves. UI Automation and
+clipboard access sit behind separate owner checkboxes, off by
+default.
+
+## Relationship to TouchCursor
+
+TouchCursorMCP is a companion to
+[TouchCursor](https://github.com/agent-myu/TouchCursor), a small
+network-free touch pad — but it also runs standalone, with its own
+tray icon and settings window. When both run, TouchCursor yields its
+pad while sharing is active and shows the state in its tray. Neither
+starts or stops the other.
 
 ## Quick start
 
-1. Run `TouchCursorMCP.exe` from TouchCursor. It writes a default
-   `TouchCursorMCP.ini` next to itself on first run and keeps running
-   (the ini is the bridge's own record; you normally never edit it).
-2. Register the operator's key by pairing: run `mcp-call pair` on the
-   client side, compare the 6-digit code with the one shown on the PC,
-   and click 許可 (approve). The bridge stores the key for you.
-3. It listens on `0.0.0.0:8377` by default (set `bind` in the ini to
-   `127.0.0.1` for local only, or to the machine's Tailscale address to
-   restrict it to a tailnet).
+1. Run `TouchCursorMCP.exe` (standalone, or from TouchCursor's MCP
+   tab). Pick a sharing scope in its window and start sharing;
+   nothing is exposed before that.
+2. For the standard port, register the operator's key by pairing:
+   run `mcp-call pair` on the client side, compare the 6-digit code
+   with the one shown on the PC, and click 許可 (approve).
+3. For standard MCP clients, enable the public port in the 公開 tab,
+   issue a gate token or named token (or let the client run the
+   OAuth flow), and forward it with `tailscale serve` if needed.
+
+Settings live in the app's own tabs (sharing, auth, public port,
+UIA, settings, log); the ini next to the exe is its own record and
+normally never needs editing.
+
+## Documentation
+
+- [docs/FOR-AI.md](docs/FOR-AI.md) — operating notes for AI agents
+  connecting to it. Read this first.
+- [SPEC.md](SPEC.md) — the design (Japanese).
+- `skill/` — the Muse skill (SKILL.md plus the signed client
+  script) for operating a PC through the standard port. It is the
+  master copy; installed copies are refreshed from here.
