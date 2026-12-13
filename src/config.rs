@@ -75,6 +75,12 @@ pub struct Config {
     /// (既定オフ)。オフの間は releases/latest (正式版のみ)
     pub update_include_rc: bool,
     pub callout_in_capture: bool,
+    /// トレイメニューに「共有を止める」を出すか (既定オン、
+    /// ホットキータブで切り替え)
+    pub tray_show_stop: bool,
+    /// トレイメニューに「ピンを追加／すべて消す」を出すか
+    /// (既定オン、ホットキータブで切り替え)
+    pub tray_show_pin: bool,
 }
 
 pub fn exe_dir() -> std::path::PathBuf {
@@ -102,7 +108,7 @@ callout_color=0078D7
 callout_bg=282828
 callout_text=FFFFFF
 # last_scope* records the scope most recently shared, written by the
-# bridge itself. The picker opens with it pre-selected.
+# TouchCursorMCP itself. The picker opens with it pre-selected.
 # auto_start_scope=1 additionally begins sharing with it at launch;
 # the default 0 never auto-starts (sharing always begins from the
 # picker button).
@@ -139,7 +145,7 @@ uia_include_minimized=0
 # the history and the Log tab either way. Default 1 (shown).
 show_console=1
 # Public listener for standard MCP clients. When
-# public_enabled=1 the bridge additionally listens on
+# public_enabled=1 TouchCursorMCP additionally listens on
 # 127.0.0.1:public_port (loopback only; expose it via
 # `tailscale serve`, or `tailscale funnel` if a client outside
 # the tailnet needs it). That port is gated: every request must
@@ -178,6 +184,11 @@ pin_hotkey=shift+f2
 update_include_rc=0
 # callout_in_capture=1 makes callouts visible in screenshots
 callout_in_capture=0
+# tray_show_stop / tray_show_pin (default 1) control whether
+# the tray menu shows the stop / pin entries. Toggled from
+# the Hotkey tab; the settings/exit entries always show.
+tray_show_stop=1
+tray_show_pin=1
 ";
 
 pub fn load_config() -> Config {
@@ -214,6 +225,8 @@ pub fn load_config() -> Config {
         pin_hotkey: hotkey::DEFAULT_PIN_HOTKEY.to_string(),
         update_include_rc: false,
         callout_in_capture: false,
+        tray_show_stop: true,
+        tray_show_pin: true,
     };
     // 前回範囲は複数行に分かれているので、生の値を集めてから
     // 最後に組み立てる (組み立て規則は lib の scope が担う)
@@ -283,6 +296,9 @@ pub fn load_config() -> Config {
             "pin_hotkey" => cfg.pin_hotkey = v.trim().to_string(),
             "update_include_rc" => cfg.update_include_rc = uia::parse_uia_flag(v),
             "callout_in_capture" => cfg.callout_in_capture = uia::parse_uia_flag(v),
+            // 既定オン: 明示的な 0 のときだけオフ (旧 ini 互換)
+            "tray_show_stop" => cfg.tray_show_stop = v.trim() != "0",
+            "tray_show_pin" => cfg.tray_show_pin = v.trim() != "0",
             _ => {}
         }
     }

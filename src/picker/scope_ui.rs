@@ -262,7 +262,8 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
     let pub_tab = tab == 2;
     let uia_tab = tab == 3;
     let log_tab = tab == 4;
-    let settings_tab = tab == 5;
+    let hotkey_tab = tab == 5;
+    let settings_tab = tab == 6;
     for id in [
         ID_AUTH_ADDR,
         ID_AUTH_BIND_EDIT,
@@ -331,7 +332,10 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
     for id in [ID_CONSOLE, ID_LOG_EDIT] {
         ShowWindow(GetDlgItem(hwnd, id), if log_tab { 5 } else { 0 });
     }
-    for id in [ID_SET_VERSION, ID_SET_UPDATE, ID_SET_UPDATE_STATUS, ID_SET_AUTOSTART, ID_UPDATE_RC, ID_CALLOUT_CAPTURE, ID_CALLOUT_COLOR, ID_CALLOUT_BG, ID_CALLOUT_TEXT, ID_PIN_LABEL, ID_PIN_CHANGE, ID_PIN_ADD] {
+    for id in [ID_HK_HEADING, ID_HK_ROW_STOP, ID_HK_TRAY_STOP, ID_KILL_LABEL, ID_KILL_CHANGE, ID_HK_ROW_PIN, ID_HK_TRAY_PIN, ID_PIN_LABEL, ID_PIN_CHANGE, ID_PIN_ADD, ID_HK_ROW_OPEN, ID_HK_TRAY_OPEN, ID_HK_ROW_EXIT, ID_HK_TRAY_EXIT, ID_HK_NOTE] {
+        ShowWindow(GetDlgItem(hwnd, id), if hotkey_tab { 5 } else { 0 });
+    }
+    for id in [ID_SET_VERSION, ID_SET_UPDATE, ID_SET_UPDATE_STATUS, ID_SET_AUTOSTART, ID_UPDATE_RC, ID_CALLOUT_CAPTURE, ID_CALLOUT_COLOR, ID_CALLOUT_BG, ID_CALLOUT_TEXT] {
         ShowWindow(GetDlgItem(hwnd, id), if settings_tab { 5 } else { 0 });
     }
     // 状態行 (ID_STATUS) はタブの外 (窓の下部固定) にあるので、
@@ -347,8 +351,6 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         ID_START,
         ID_STOP,
         ID_AUTO_START,
-        ID_KILL_LABEL,
-        ID_KILL_CHANGE,
         ID_CLIP_READ,
         ID_CLIP_WRITE,
         ID_FRAME_LABEL,

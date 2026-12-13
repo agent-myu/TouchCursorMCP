@@ -170,6 +170,10 @@ pub struct Shared {
     /// チェックで切り替え、ini に保存される。既定オフ)
     pub update_include_rc: Mutex<bool>,
     pub callout_in_capture: Mutex<bool>,
+    /// トレイメニューの表示可否 (ホットキータブ、ini 保存、
+    /// 既定オン)。設定を開く／終了は常に出す
+    pub tray_show_stop: Mutex<bool>,
+    pub tray_show_pin: Mutex<bool>,
 }
 
 /// ピンの上限。これを超えたら追加せず状態行で通知する

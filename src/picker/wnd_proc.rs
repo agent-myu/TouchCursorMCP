@@ -682,6 +682,20 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 ID_CALLOUT_COLOR => pick_callout_color(hwnd, 0),
                 ID_CALLOUT_BG => pick_callout_color(hwnd, 1),
                 ID_CALLOUT_TEXT => pick_callout_color(hwnd, 2),
+                ID_HK_TRAY_STOP => {
+                    let s = shared();
+                    let on = SendMessageW(GetDlgItem(hwnd, ID_HK_TRAY_STOP), BM_GETCHECK as u32, 0, 0) == 1;
+                    *s.tray_show_stop.lock().unwrap() = on;
+                    persist_bool_flag("tray_show_stop", on);
+                    log_line(&format!("tray stop entry: {}", if on { "shown" } else { "hidden" }));
+                }
+                ID_HK_TRAY_PIN => {
+                    let s = shared();
+                    let on = SendMessageW(GetDlgItem(hwnd, ID_HK_TRAY_PIN), BM_GETCHECK as u32, 0, 0) == 1;
+                    *s.tray_show_pin.lock().unwrap() = on;
+                    persist_bool_flag("tray_show_pin", on);
+                    log_line(&format!("tray pin entries: {}", if on { "shown" } else { "hidden" }));
+                }
                 ID_KILL_CHANGE => {
                     if *KILL_CAPTURING.lock().unwrap() {
                         // 入力待ち中の再クリックはキャンセル

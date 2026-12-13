@@ -250,10 +250,7 @@ pub(super) unsafe fn end_kill_capture(hwnd: Hwnd, spec: Option<String>) {
     persist_kill_hotkey(&spec);
     SetWindowTextW(
         GetDlgItem(hwnd, ID_KILL_LABEL),
-        wide(&format!(
-            "キルスイッチ: {}",
-            touchcursor_mcp::hotkey::display_hotkey(&spec)
-        ))
+        wide(&touchcursor_mcp::hotkey::display_hotkey(&spec))
         .as_ptr(),
     );
     log_line(&format!(
@@ -345,10 +342,7 @@ pub(super) unsafe fn end_pin_capture(hwnd: Hwnd, spec: Option<String>) {
     persist_pin_hotkey(&spec);
     SetWindowTextW(
         GetDlgItem(hwnd, ID_PIN_LABEL),
-        wide(&format!(
-            "ピン留め: {}",
-            touchcursor_mcp::hotkey::display_hotkey(&spec)
-        ))
+        wide(&touchcursor_mcp::hotkey::display_hotkey(&spec))
         .as_ptr(),
     );
     log_line(&format!(
@@ -404,11 +398,16 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
     }
     AppendMenuW(menu, 0, ID_TRAY_OPEN as usize, wide("共有の設定を開く").as_ptr());
     let sharing = shared().sharing.load(std::sync::atomic::Ordering::Relaxed);
-    // MF_GRAYED (0x1) | MF_DISABLED (0x2)
-    AppendMenuW(menu, if sharing { 0 } else { 0x1 | 0x2 }, ID_TRAY_STOP as usize, wide("共有を止める").as_ptr());
-    AppendMenuW(menu, if sharing { 0 } else { 0x1 | 0x2 }, ID_TRAY_PIN_ADD as usize, wide("ピンを追加").as_ptr());
-    let has_pins = !shared().pins.lock().unwrap().is_empty();
-    AppendMenuW(menu, if has_pins { 0 } else { 0x1 | 0x2 }, ID_TRAY_PIN_CLEAR as usize, wide("ピンをすべて消す").as_ptr());
+    // MF_GRAYED (0x1) | MF_DISABLED (0x2)。表示可否は
+    // ホットキータブのチェック (tray_show_*) に従う
+    if *shared().tray_show_stop.lock().unwrap() {
+        AppendMenuW(menu, if sharing { 0 } else { 0x1 | 0x2 }, ID_TRAY_STOP as usize, wide("共有を止める").as_ptr());
+    }
+    if *shared().tray_show_pin.lock().unwrap() {
+        AppendMenuW(menu, if sharing { 0 } else { 0x1 | 0x2 }, ID_TRAY_PIN_ADD as usize, wide("ピンを追加").as_ptr());
+        let has_pins = !shared().pins.lock().unwrap().is_empty();
+        AppendMenuW(menu, if has_pins { 0 } else { 0x1 | 0x2 }, ID_TRAY_PIN_CLEAR as usize, wide("ピンをすべて消す").as_ptr());
+    }
     AppendMenuW(menu, 0, ID_TRAY_EXIT as usize, wide("終了").as_ptr());
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);

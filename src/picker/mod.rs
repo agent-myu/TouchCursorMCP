@@ -176,14 +176,25 @@ const ID_AUTH_PORT_EDIT: i32 = 282;
 /// 認証タブ: 待ち受けの現在状態表示と再起動ボタン (公開タブと同形)
 const ID_AUTH_STATE: i32 = 298;
 const ID_AUTH_RESTART: i32 = 299;
-/// キルスイッチ表示ラベルと変更ボタン (設定タブ)
+/// キルスイッチ表示ラベルと変更ボタン (ホットキータブ)
 const ID_KILL_LABEL: i32 = 257;
 const ID_KILL_CHANGE: i32 = 258;
-/// ピン留めホットキー表示ラベルと変更ボタン (設定タブ)
+/// ピン留めホットキー表示ラベルと変更ボタン (ホットキータブ)
 const ID_PIN_LABEL: i32 = 295;
 const ID_PIN_CHANGE: i32 = 296;
-/// 「ピンを追加」ボタン (設定タブ、共有中のみ有効)
+/// 「ピンを追加」ボタン (ホットキータブ、共有中のみ有効)
 const ID_PIN_ADD: i32 = 297;
+/// 「ホットキー」タブ: 見出しと各行 (アクション名・トレイ表示)
+const ID_HK_HEADING: i32 = 310;
+const ID_HK_TRAY_STOP: i32 = 311;
+const ID_HK_TRAY_PIN: i32 = 312;
+const ID_HK_TRAY_OPEN: i32 = 313;
+const ID_HK_TRAY_EXIT: i32 = 314;
+const ID_HK_ROW_STOP: i32 = 315;
+const ID_HK_ROW_PIN: i32 = 316;
+const ID_HK_ROW_OPEN: i32 = 317;
+const ID_HK_ROW_EXIT: i32 = 318;
+const ID_HK_NOTE: i32 = 319;
 /// 「認証」タブの公開ポート（標準MCPクライアント用）節
 const ID_PUB_HEADING: i32 = 260;
 /// 公開ポートを有効にするか
@@ -918,7 +929,7 @@ pub fn run(shared: Arc<Shared>) {
             dwICC: ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES | ICC_UPDOWN_CLASS,
         });
         let tab = child(hwnd, "SysTabControl32", "", 0, 8, 8, 384, 34, ID_TAB);
-        for (i, label) in ["共有", "認証", "公開", "UIA", "ログ", "設定"].iter().enumerate() {
+        for (i, label) in ["共有", "認証", "公開", "UIA", "ログ", "ホットキー", "設定"].iter().enumerate() {
             let mut text = wide(label);
             let item = TcItemW {
                 mask: 0x00000001, // TCIF_TEXT
@@ -949,30 +960,12 @@ pub fn run(shared: Arc<Shared>) {
         // も共有は自動で始まらず、従来どおり開始ボタンから。
         // 枠設定と同じく共有中でも切り替えられ、変更はその場
         // で ini に保存される (効くのは次回起動時)
-        // キルスイッチ (F2) の表示とキー設定。「共有を止める」
-        // の近くに置く。変更ボタンで入力待ちになり、押した
-        // 組み合わせを保存して即反映する
-        child(
-            hwnd,
-            "STATIC",
-            &format!(
-                "キルスイッチ: {}",
-                touchcursor_mcp::hotkey::display_hotkey(&shared.kill_hotkey.lock().unwrap())
-            ),
-            0,
-            16,
-            334,
-            226,
-            20,
-            ID_KILL_LABEL,
-        );
-        child(hwnd, "BUTTON", "変更", 0, 254, 330, 130, 28, ID_KILL_CHANGE);
-        child(hwnd, "BUTTON", "起動時に前回の範囲で共有する", 0x00000003, 16, 362, 250, 22, ID_AUTO_START); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "起動時に前回の範囲で共有する", 0x00000003, 16, 334, 250, 22, ID_AUTO_START); // BS_AUTOCHECKBOX
         // クリップボードの読み書き許可 (F4)。中身に秘密情報が
         // 入り得るため既定オフで、読み / 書き別トグル。変更は
         // その場で ini に保存され門番へ即反映される
-        child(hwnd, "BUTTON", "クリップボードの読み取りを許可する", 0x00000003, 16, 388, 368, 22, ID_CLIP_READ); // BS_AUTOCHECKBOX
-        child(hwnd, "BUTTON", "クリップボードへの書き込みを許可する", 0x00000003, 16, 412, 368, 22, ID_CLIP_WRITE); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "クリップボードの読み取りを許可する", 0x00000003, 16, 362, 368, 22, ID_CLIP_READ); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "クリップボードへの書き込みを許可する", 0x00000003, 16, 386, 368, 22, ID_CLIP_WRITE); // BS_AUTOCHECKBOX
         // --- 枠 (プレビュー/共有中) の色と太さ。両枠で共通の
         // 設定で、変更はプレビューへ即反映され ini にも残る。
         // 共有中でも変えられるよう、set_sharing_ui の無効化
@@ -1174,6 +1167,61 @@ pub fn run(shared: Arc<Shared>) {
                 log_line("[TouchCursorMCP] standalone mode: not started by TouchCursor, resident in the tray.");
             }
         }
+        // --- 「ホットキー」タブ ---
+        // アクションごとに「トレイに出すか」とホットキーを
+        // 並べる器 (F13)。設定を開く／終了はトレイから消せると
+        // 戻る導線が無くなるので固定オン。ホットキーは共有中
+        // だけ登録される (現行どおり)
+        child(hwnd, "STATIC", "アクション　　　　　トレイ　　ホットキー", 0, 16, 48, 368, 20, ID_HK_HEADING);
+        child(hwnd, "STATIC", "共有を止める", 0, 16, 80, 170, 20, ID_HK_ROW_STOP);
+        child(hwnd, "BUTTON", "表示", 0x00000003, 196, 78, 54, 22, ID_HK_TRAY_STOP); // BS_AUTOCHECKBOX
+        child(
+            hwnd,
+            "STATIC",
+            &touchcursor_mcp::hotkey::display_hotkey(&shared.kill_hotkey.lock().unwrap()),
+            0,
+            258,
+            80,
+            70,
+            20,
+            ID_KILL_LABEL,
+        );
+        child(hwnd, "BUTTON", "変更", 0, 332, 76, 52, 28, ID_KILL_CHANGE);
+        child(hwnd, "STATIC", "ピンを追加", 0, 16, 120, 170, 20, ID_HK_ROW_PIN);
+        child(hwnd, "BUTTON", "表示", 0x00000003, 196, 118, 54, 22, ID_HK_TRAY_PIN); // BS_AUTOCHECKBOX
+        child(
+            hwnd,
+            "STATIC",
+            &touchcursor_mcp::hotkey::display_hotkey(&shared.pin_hotkey.lock().unwrap()),
+            0,
+            258,
+            120,
+            70,
+            20,
+            ID_PIN_LABEL,
+        );
+        child(hwnd, "BUTTON", "変更", 0, 332, 116, 52, 28, ID_PIN_CHANGE);
+        let pin_add = child(hwnd, "BUTTON", "ピンを追加", 0, 258, 152, 126, 28, ID_PIN_ADD);
+        EnableWindow(pin_add, 0);
+        child(hwnd, "STATIC", "共有の設定を開く", 0, 16, 200, 170, 20, ID_HK_ROW_OPEN);
+        let hk_open = child(hwnd, "BUTTON", "表示", 0x00000003, 196, 198, 54, 22, ID_HK_TRAY_OPEN); // BS_AUTOCHECKBOX
+        SendMessageW(hk_open, BM_SETCHECK as u32, 1, 0);
+        EnableWindow(hk_open, 0);
+        child(hwnd, "STATIC", "終了", 0, 16, 240, 170, 20, ID_HK_ROW_EXIT);
+        let hk_exit = child(hwnd, "BUTTON", "表示", 0x00000003, 196, 238, 54, 22, ID_HK_TRAY_EXIT); // BS_AUTOCHECKBOX
+        SendMessageW(hk_exit, BM_SETCHECK as u32, 1, 0);
+        EnableWindow(hk_exit, 0);
+        child(
+            hwnd,
+            "STATIC",
+            "トレイ表示は単独モードのトレイメニューに即反映されます。ピンの表示を切ると「ピンをすべて消す」も出なくなります。ホットキーは共有中だけ有効で、変更は「変更」を押してキーを入力（Esc でキャンセル、Backspace で無効化）。",
+            0,
+            16,
+            286,
+            368,
+            66,
+            ID_HK_NOTE,
+        );
         // --- 「設定」タブ ---
         // 単独常駐まわりの設定の集約先。バージョンと現在の
         // モードの表示、更新確認、自動起動の切り替えを置く。
@@ -1205,25 +1253,6 @@ pub fn run(shared: Arc<Shared>) {
         child(hwnd, "BUTTON", "吹き出し枠色", 0, 16, 212, 116, 28, ID_CALLOUT_COLOR);
         child(hwnd, "BUTTON", "吹き出し地色", 0, 140, 212, 116, 28, ID_CALLOUT_BG);
         child(hwnd, "BUTTON", "吹き出し文字色", 0, 264, 212, 116, 28, ID_CALLOUT_TEXT);
-        // ピン留め (逆コールアウト): ホットキー表示/変更と
-        // 手動の「ピンを追加」(共有中のみ有効)
-        child(
-            hwnd,
-            "STATIC",
-            &format!(
-                "ピン留め: {}",
-                touchcursor_mcp::hotkey::display_hotkey(&shared.pin_hotkey.lock().unwrap())
-            ),
-            0,
-            16,
-            258,
-            226,
-            20,
-            ID_PIN_LABEL,
-        );
-        child(hwnd, "BUTTON", "変更", 0, 254, 254, 130, 28, ID_PIN_CHANGE);
-        let pin_add = child(hwnd, "BUTTON", "ピンを追加", 0, 254, 290, 130, 28, ID_PIN_ADD);
-        EnableWindow(pin_add, 0);
         if autostart_enabled() {
             SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_SETCHECK as u32, 1, 0);
         }
@@ -1302,6 +1331,12 @@ pub fn run(shared: Arc<Shared>) {
         }
         if *shared.callout_in_capture.lock().unwrap() {
             SendMessageW(GetDlgItem(hwnd, ID_CALLOUT_CAPTURE), BM_SETCHECK as u32, 1, 0);
+        }
+        if *shared.tray_show_stop.lock().unwrap() {
+            SendMessageW(GetDlgItem(hwnd, ID_HK_TRAY_STOP), BM_SETCHECK as u32, 1, 0);
+        }
+        if *shared.tray_show_pin.lock().unwrap() {
+            SendMessageW(GetDlgItem(hwnd, ID_HK_TRAY_PIN), BM_SETCHECK as u32, 1, 0);
         }
         if *shared.show_console.lock().unwrap() {
             SendMessageW(GetDlgItem(hwnd, ID_CONSOLE), BM_SETCHECK as u32, 1, 0);
