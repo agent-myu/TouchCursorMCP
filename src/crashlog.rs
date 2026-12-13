@@ -1,21 +1,20 @@
-//! 起動時クラッシュ診断用の crash.log。
+//! panic 記録用の crash.log (常設)。
 //!
 //! 本体は Windows サブシステム exe で、コンソールが割り当てられる
 //! 前 (あるいは show_console=0 のとき) に panic すると、既定の
 //! panic 出力の行き先が無く「無言で終了した」ように見える。
-//! その切り分けのため、panic の内容と起動の到達段階を exe と
-//! 同じフォルダの crash.log へ追記する。
+//! その切り分けのため、panic の内容を exe と同じフォルダの
+//! crash.log へ追記する。panic のときだけ書くので、通常起動で
+//! ファイルが育つことはない。
 //!
-//! 書き込み失敗は黙って捨てる (診断が本体を落としてはいけない)。
-//! 毎起動でマイルストーン数行が増えるので、診断が終わったら
-//! startup_mark の呼び出しごと外す想定。
+//! 書き込み失敗は黙って捨てる (記録が本体を落としてはいけない)。
 
 use std::io::Write;
 use std::sync::Mutex;
 
-/// 複数スレッド (サーバ側 panic と GUI 側マイルストーン) の
-/// 追記が混ざらないようにする。取得できないとき (panic した
-/// スレッド自身が保持中など) はロック無しで書く方を優先する
+/// 複数スレッドの panic 追記が混ざらないようにする。
+/// 取得できないとき (panic したスレッド自身が保持中など) は
+/// ロック無しで書く方を優先する
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 fn append(text: &str) {
@@ -29,16 +28,6 @@ fn append(text: &str) {
         let _ = f.write_all(text.as_bytes());
         let _ = f.flush();
     }
-}
-
-/// 起動の到達段階を 1 行残す。最後の行がどこかで、落ちた
-/// 段階が分かる
-pub fn startup_mark(msg: &str) {
-    append(&format!(
-        "[{}] startup: {}\n",
-        crate::win32::local_datetime(),
-        msg
-    ));
 }
 
 /// panic フックを仕掛ける。crash.log へ日時・メッセージ・
