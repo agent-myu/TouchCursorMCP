@@ -9,7 +9,9 @@ use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, HANDLE, HWND,
     INVALID_HANDLE_VALUE, LPARAM, POINT, RECT, WPARAM,
 };
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, EnumDisplayMonitors,
     GetDC, GetDIBits, GetMonitorInfoW, MonitorFromRect, ReleaseDC, SelectObject, BITMAPINFO,
@@ -1123,6 +1125,23 @@ extern "system" fn point_hit_cb(hwnd: HWND, param: LPARAM) -> BOOL {
             && cloaked != 0;
         let mut pid: u32 = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        // 他プロセスの窓は、GetWindowRect に含まれる透明なドロップ
+        // シャドウ領域を「覆っている」と誤判定しないよう、可視枠の
+        // 矩形を優先する。自プロセスの窓は広めの GetWindowRect の
+        // ままで安全側に倒す。取得に失敗したら元の矩形を使う。
+        if pid != 0 && pid != std::process::id() {
+            let mut frame = RECT::default();
+            let ok = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS,
+                &mut frame as *mut RECT as *mut c_void,
+                std::mem::size_of::<RECT>() as u32,
+            )
+            .is_ok();
+            if ok && frame.right > frame.left && frame.bottom > frame.top {
+                rect = frame;
+            }
+        }
         candidates.push(touchcursor_mcp::selfguard::HitCandidate {
             process_id: pid,
             rect: (rect.left, rect.top, rect.right, rect.bottom),
@@ -1141,11 +1160,16 @@ extern "system" fn point_hit_cb(hwnd: HWND, param: LPARAM) -> BOOL {
 /// 共有枠・強調枠のようなクリック透過の自窓は受け手に数えない
 pub fn point_hits_own_window(x: i32, y: i32) -> bool {
     let mut candidates: Vec<touchcursor_mcp::selfguard::HitCandidate> = Vec::new();
-    unsafe {
-        let _ = EnumWindows(
+    let ok = unsafe {
+        EnumWindows(
             Some(point_hit_cb),
             LPARAM(&mut candidates as *mut _ as isize),
-        );
+        )
+        .is_ok()
+    };
+    if !ok {
+        // 列挙できなければ自窓でないと証明できないので安全側へ倒す
+        return true;
     }
     touchcursor_mcp::selfguard::point_hits_own_window(&candidates, std::process::id(), x, y)
 }
