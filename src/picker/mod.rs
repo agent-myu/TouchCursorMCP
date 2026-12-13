@@ -199,8 +199,10 @@ const ID_PIN_LABEL: i32 = 295;
 const ID_PIN_CHANGE: i32 = 296;
 /// 「ピンを追加」ボタン (操作タブ、共有中のみ有効)
 const ID_PIN_ADD: i32 = 297;
-/// 「操作」タブ: 見出しと各行 (アクション名・トレイ表示)
-const ID_HK_HEADING: i32 = 310;
+/// 「操作」タブ: 列見出し (実行／表示／ホットキー) と各行
+const ID_HK_HEADING_EXEC: i32 = 310;
+const ID_HK_HEADING_TRAY: i32 = 329;
+const ID_HK_HEADING_HOTKEY: i32 = 330;
 const ID_HK_TRAY_STOP: i32 = 311;
 const ID_HK_TRAY_PIN: i32 = 312;
 const ID_HK_TRAY_OPEN: i32 = 313;
@@ -268,7 +270,7 @@ const ID_OPEN_LABEL: i32 = 633;
 const ID_OPEN_CHANGE: i32 = 634;
 /// 操作タブの全コントロール (apply_tab の表示切替用)
 const HK_ALL_IDS: &[i32] = &[
-    ID_HK_HEADING,
+    ID_HK_HEADING_EXEC, ID_HK_HEADING_TRAY, ID_HK_HEADING_HOTKEY,
     ID_HK_SEC_SHARE, ID_HK_SEC_UIA, ID_HK_SEC_LOG,
     ID_HK_ROW_START, ID_HK_EXEC_START, ID_HK_TRAY_START, ID_START_LABEL, ID_START_CHANGE,
     ID_HK_ROW_STOP, ID_HK_EXEC_STOP, ID_HK_TRAY_STOP, ID_KILL_LABEL, ID_KILL_CHANGE,
@@ -1317,7 +1319,11 @@ pub fn run(shared: Arc<Shared>) {
         // トレイメニューはタブ別サブメニューでこの写し。
         // 設定を開く／終了は
         // トレイから消せると戻る導線が無くなるので固定オン
-        child(hwnd, "STATIC", "アクション　　　　　実行　トレイ　ホットキー", 0, 16, 44, 368, 15, ID_HK_HEADING);
+        // 列見出しは各列の左端に揃える (実行 x=170 / 表示 x=218 /
+        // ホットキー x=272)。行名の列に見出しは付けない
+        child(hwnd, "STATIC", "実行", 0, 170, 44, 44, 15, ID_HK_HEADING_EXEC);
+        child(hwnd, "STATIC", "表示", 0, 218, 44, 50, 15, ID_HK_HEADING_TRAY);
+        child(hwnd, "STATIC", "ホットキー", 0, 272, 44, 112, 15, ID_HK_HEADING_HOTKEY);
         {
             // 行定義は tray.rs の OP_SECTIONS / OP_FIXED_ROWS
             // が単一ソース (トレイメニューも同じ定義から作る)
@@ -1328,7 +1334,7 @@ pub fn run(shared: Arc<Shared>) {
                 for row in *rows {
                     child(hwnd, "STATIC", row.name, 0, 16, y + 2, 150, 17, row.row_id);
                     child(hwnd, "BUTTON", &op_exec_text(row.exec_id), 0, 170, y, 44, 20, row.exec_id);
-                    let tray_check = child(hwnd, "BUTTON", "表示", 0x00000003, 218, y, 50, 20, row.tray_id); // BS_AUTOCHECKBOX
+                    let tray_check = child(hwnd, "BUTTON", "", 0x00000003, 218, y, 20, 20, row.tray_id); // BS_AUTOCHECKBOX
                     if tray_show_value(row.tray_key) {
                         SendMessageW(tray_check, BM_SETCHECK as u32, 1, 0);
                     }
@@ -1344,7 +1350,7 @@ pub fn run(shared: Arc<Shared>) {
             for row in OP_FIXED_ROWS {
                 child(hwnd, "STATIC", row.name, 0, 16, y + 2, 150, 17, row.row_id);
                 child(hwnd, "BUTTON", &op_exec_text(row.exec_id), 0, 170, y, 44, 20, row.exec_id);
-                let c = child(hwnd, "BUTTON", "表示", 0x00000003, 218, y, 50, 20, row.tray_id);
+                let c = child(hwnd, "BUTTON", "", 0x00000003, 218, y, 20, 20, row.tray_id);
                 SendMessageW(c, BM_SETCHECK as u32, 1, 0);
                 EnableWindow(c, 0);
                 if row.hotkey_id != 0 {
