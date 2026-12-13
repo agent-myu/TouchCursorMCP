@@ -28,7 +28,9 @@ copy of `SKILL.md` and `scripts/mcp_call.py` if they differ.
     for environments that can only reach tailnet (100.x) addresses
     through a tunnel proxy.
   Check `health` first and say plainly when TouchCursorMCP is unreachable
-  instead of guessing.
+  instead of guessing. Its response carries `name`, `version`, and
+  `mode` (`standalone` / `companion`), so you can confirm what is
+  actually listening before pairing or calling tools.
 - While connected, TouchCursor shows "MCP中" and the user can take back
   control at any moment from its tray ("MCPを終了"). The local user
   always wins; never treat that as an error to retry around.

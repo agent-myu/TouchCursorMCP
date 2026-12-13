@@ -371,7 +371,18 @@ pub fn handle_conn(
         }
     }
     if method == "GET" && path == "/health" {
-        respond(&mut stream, "200 OK", b"{\"ok\":true}", "application/json");
+        // 生存確認に加え、接続前に相手の素性 (名前・版・起動
+        // モード) を確認できるようにする (C1)。ポート競合時に
+        // 別物を掴んでいないかの切り分けと、skill の新しさと
+        // サーバー版の突き合わせに使う。公開口では Bearer を
+        // 通った後でしかここへ来ない
+        let body = serde_json::json!({
+            "ok": true,
+            "name": "TouchCursorMCP",
+            "version": env!("CARGO_PKG_VERSION"),
+            "mode": if shared.standalone { "standalone" } else { "companion" },
+        });
+        respond(&mut stream, "200 OK", body.to_string().as_bytes(), "application/json");
         return;
     }
     // Origin 検証 (DNS リバインディング防止)。ブラウザ由来の
