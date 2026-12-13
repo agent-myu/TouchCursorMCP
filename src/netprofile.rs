@@ -1,14 +1,14 @@
-//! 待ち受け口 (リスナー) のプロファイルと、公開口のゲート。
+//! 待ち受け口 (リスナー) のプロファイルと、Bearer トークン。
 //!
-//! 玄関ごとに「bind 先 / ゲート要否 / ペアリング可否」を宣言的な
+//! 玄関ごとに「bind 先 / Bearer 要否 / ペアリング可否」を宣言的な
 //! プロファイルとして持ち、後段の処理 (署名認証・ツール実行) は
 //! 全部共通にする、という分割のための部品。プロファイル自体は
 //! 起動時に ini から組み立てられ、実行中は変わらない。
 //!
-//! - 標準口 (tailnet 口): ini の bind / port、ゲートなし、
+//! - 標準口 (tailnet 口): ini の bind / port、Bearer 不要、
 //!   ペアリング可 (従来どおり)
 //! - 公開口: 127.0.0.1 bind（標準MCPクライアント用）、
-//!   ゲート必須、ペアリング不可
+//!   Bearer 必須、ペアリング不可
 
 use crate::auth;
 
@@ -21,8 +21,8 @@ pub struct ListenerProfile {
     pub bind: String,
     /// 待ち受けポート
     pub port: u16,
-    /// ゲートトークンの提示を必須にするか (公開口のみ)
-    pub gate_required: bool,
+    /// Bearer トークンの提示を必須にするか (公開口のみ)
+    pub bearer_required: bool,
     /// この口からペアリング申請 (pair_request / pair_status) を
     /// 受け付けるか
     pub allow_pairing: bool,
@@ -35,19 +35,19 @@ impl ListenerProfile {
             name: "main",
             bind: bind.to_string(),
             port,
-            gate_required: false,
+            bearer_required: false,
             allow_pairing: true,
         }
     }
 
     /// 公開口（標準MCPクライアント用。ループバックにだけ bind し、
-    /// ゲートを通ったものだけを後段へ進める)
+    /// Bearer 認証を通ったものだけを後段へ進める)
     pub fn public(port: u16) -> ListenerProfile {
         ListenerProfile {
             name: "public",
             bind: "127.0.0.1".to_string(),
             port,
-            gate_required: true,
+            bearer_required: true,
             allow_pairing: false,
         }
     }
@@ -71,21 +71,21 @@ pub fn parse_public_port(value: &str) -> u16 {
     }
 }
 
-/// ゲートトークンの保存形式 (SHA-256 の hex)。ini にはこの
+/// Bearer トークンの保存形式 (SHA-256 の hex)。台帳にはこの
 /// ハッシュだけを置き、トークンそのものは保存しない
-pub fn hash_gate_token(token: &str) -> String {
+pub fn hash_token(token: &str) -> String {
     auth::sha256_hex(token.as_bytes())
 }
 
-/// 提示されたゲートトークンが保存済みハッシュと合うか。
+/// 提示された Bearer トークンが保存済みハッシュと合うか。
 /// ハッシュ同士を定数時間で比べる (タイミングで桁を
-/// 漏らさないため)。保存ハッシュが空 (未発行) なら
+/// 漏らさないため)。保存ハッシュが空なら
 /// 何を提示されても合わない
-pub fn gate_token_matches(presented: &str, stored_hash: &str) -> bool {
+pub fn token_matches(presented: &str, stored_hash: &str) -> bool {
     if stored_hash.is_empty() || presented.is_empty() {
         return false;
     }
-    let digest = hash_gate_token(presented);
+    let digest = hash_token(presented);
     let (a, b) = (digest.as_bytes(), stored_hash.as_bytes());
     if a.len() != b.len() {
         return false;
@@ -97,9 +97,9 @@ pub fn gate_token_matches(presented: &str, stored_hash: &str) -> bool {
     a.ct_eq(b).into()
 }
 
-/// ゲートトークンの新規発行 (OS の乱数 24 バイトを hex 化
+/// Bearer トークン等の新規発行 (OS の乱数 24 バイトを hex 化
 /// した 48 文字)。乱数が取れなければ None
-pub fn generate_gate_token() -> Option<String> {
+pub fn generate_token() -> Option<String> {
     let mut bytes = [0u8; 24];
     getrandom::fill(&mut bytes).ok()?;
     let mut out = String::with_capacity(48);
@@ -160,12 +160,12 @@ pub fn deadline_remaining(
     }
 }
 
-/// ゲート拒否ログのレート制限の窓 (秒)
-pub const GATE_LOG_WINDOW_SECS: u64 = 60;
+/// 拒否ログのレート制限の窓 (秒)
+pub const REFUSAL_LOG_WINDOW_SECS: u64 = 60;
 
-/// ゲート拒否 1 件に対するログ方針
+/// 拒否 1 件に対するログ方針
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum GateLogEvent {
+pub enum RefusalLogEvent {
     /// 窓の最初の 1 件: 詳細をそのまま出す
     First,
     /// 窓の中の 2 件目以降: 出さずに数だけ増やす
@@ -175,17 +175,17 @@ pub enum GateLogEvent {
     Summary(u32),
 }
 
-/// ゲート拒否ログのレート制限。インターネット側からの
+/// 拒否ログのレート制限。インターネット側からの
 /// 連続アクセスでログが埋まらないよう、窓ごとに詳細は
 /// 最初の 1 件だけ出し、残りは件数サマリにまとめる
-pub struct GateRefusalLog {
+pub struct RefusalLog {
     window_start: Option<u64>,
     suppressed: u32,
 }
 
-impl GateRefusalLog {
+impl RefusalLog {
     pub const fn new() -> Self {
-        GateRefusalLog {
+        RefusalLog {
             window_start: None,
             suppressed: 0,
         }
@@ -193,11 +193,11 @@ impl GateRefusalLog {
 
     /// 拒否が 1 件起きたことを記録し、ログ方針を返す。
     /// `now_secs` は UNIX 時刻 (秒)
-    pub fn on_refusal(&mut self, now_secs: u64) -> GateLogEvent {
+    pub fn on_refusal(&mut self, now_secs: u64) -> RefusalLogEvent {
         match self.window_start {
-            Some(start) if now_secs < start + GATE_LOG_WINDOW_SECS => {
+            Some(start) if now_secs < start + REFUSAL_LOG_WINDOW_SECS => {
                 self.suppressed += 1;
-                GateLogEvent::Suppressed
+                RefusalLogEvent::Suppressed
             }
             Some(_) => {
                 // 窓が切り替わる。抑えた件数を返して新しい窓を始める
@@ -205,21 +205,21 @@ impl GateRefusalLog {
                 self.window_start = Some(now_secs);
                 self.suppressed = 0;
                 if n == 0 {
-                    GateLogEvent::First
+                    RefusalLogEvent::First
                 } else {
-                    GateLogEvent::Summary(n)
+                    RefusalLogEvent::Summary(n)
                 }
             }
             None => {
                 self.window_start = Some(now_secs);
                 self.suppressed = 0;
-                GateLogEvent::First
+                RefusalLogEvent::First
             }
         }
     }
 }
 
-impl Default for GateRefusalLog {
+impl Default for RefusalLog {
     fn default() -> Self {
         Self::new()
     }
@@ -277,11 +277,11 @@ mod tests {
         let m = ListenerProfile::main("0.0.0.0", 8377);
         assert_eq!(m.bind, "0.0.0.0");
         assert_eq!(m.port, 8377);
-        assert!(!m.gate_required);
+        assert!(!m.bearer_required);
         assert!(m.allow_pairing);
         let p = ListenerProfile::public(8378);
         assert_eq!(p.bind, "127.0.0.1");
-        assert!(p.gate_required);
+        assert!(p.bearer_required);
         assert!(!p.allow_pairing);
     }
 
@@ -323,32 +323,32 @@ mod tests {
     }
 
     #[test]
-    fn gate_refusal_log_rate_limits_per_window() {
-        let mut log = GateRefusalLog::new();
+    fn refusal_log_rate_limits_per_window() {
+        let mut log = RefusalLog::new();
         // 窓の最初は詳細を出す
-        assert_eq!(log.on_refusal(1000), GateLogEvent::First);
+        assert_eq!(log.on_refusal(1000), RefusalLogEvent::First);
         // 窓の中は数えるだけ
-        assert_eq!(log.on_refusal(1001), GateLogEvent::Suppressed);
-        assert_eq!(log.on_refusal(1059), GateLogEvent::Suppressed);
+        assert_eq!(log.on_refusal(1001), RefusalLogEvent::Suppressed);
+        assert_eq!(log.on_refusal(1059), RefusalLogEvent::Suppressed);
         // 窓が切り替わると、抑えた 2 件がサマリで返る
-        assert_eq!(log.on_refusal(1060), GateLogEvent::Summary(2));
+        assert_eq!(log.on_refusal(1060), RefusalLogEvent::Summary(2));
         // 新しい窓も同じ動き
-        assert_eq!(log.on_refusal(1061), GateLogEvent::Suppressed);
-        assert_eq!(log.on_refusal(1120), GateLogEvent::Summary(1));
+        assert_eq!(log.on_refusal(1061), RefusalLogEvent::Suppressed);
+        assert_eq!(log.on_refusal(1120), RefusalLogEvent::Summary(1));
         // 抑えた件数が無い窓の切り替わりは First
-        assert_eq!(log.on_refusal(1180), GateLogEvent::First);
+        assert_eq!(log.on_refusal(1180), RefusalLogEvent::First);
     }
 
     #[test]
-    fn gate_refusal_log_clock_rollback_stays_suppressed() {
-        let mut log = GateRefusalLog::new();
-        assert_eq!(log.on_refusal(1000), GateLogEvent::First);
+    fn refusal_log_clock_rollback_stays_suppressed() {
+        let mut log = RefusalLog::new();
+        assert_eq!(log.on_refusal(1000), RefusalLogEvent::First);
         // 時刻が巻き戻っても (NTP 補正など) 窓内として抑え、
         // ログが噴き出さない。窓の起点も動かない
-        assert_eq!(log.on_refusal(500), GateLogEvent::Suppressed);
-        assert_eq!(log.on_refusal(0), GateLogEvent::Suppressed);
+        assert_eq!(log.on_refusal(500), RefusalLogEvent::Suppressed);
+        assert_eq!(log.on_refusal(0), RefusalLogEvent::Suppressed);
         // 起点 + 窓幅を過ぎれば通常どおりサマリで切り替わる
-        assert_eq!(log.on_refusal(1060), GateLogEvent::Summary(2));
+        assert_eq!(log.on_refusal(1060), RefusalLogEvent::Summary(2));
     }
 
     #[test]
@@ -373,23 +373,23 @@ mod tests {
     }
 
     #[test]
-    fn gate_token_round_trip() {
-        let token = generate_gate_token().expect("random source");
+    fn token_round_trip() {
+        let token = generate_token().expect("random source");
         assert_eq!(token.len(), 48);
-        let hash = hash_gate_token(&token);
-        assert!(gate_token_matches(&token, &hash));
-        assert!(!gate_token_matches("wrong-token", &hash));
-        assert!(!gate_token_matches(&token, ""));
-        assert!(!gate_token_matches("", &hash));
+        let hash = hash_token(&token);
+        assert!(token_matches(&token, &hash));
+        assert!(!token_matches("wrong-token", &hash));
+        assert!(!token_matches(&token, ""));
+        assert!(!token_matches("", &hash));
         // 別のトークンのハッシュとは合わない
-        let other = generate_gate_token().expect("random source");
-        assert!(!gate_token_matches(&token, &hash_gate_token(&other)));
+        let other = generate_token().expect("random source");
+        assert!(!token_matches(&token, &hash_token(&other)));
         // 保存ハッシュの長さが不正 (切り詰め・伸長・非 hex)
         // なら、内容によらず合わない (フェイルクローズ)
-        assert!(!gate_token_matches(&token, &hash[..63]));
-        assert!(!gate_token_matches(&token, &format!("{}0", hash)));
-        assert!(!gate_token_matches(&token, &"z".repeat(64)));
-        assert!(!gate_token_matches(&token, "not-a-hash"));
+        assert!(!token_matches(&token, &hash[..63]));
+        assert!(!token_matches(&token, &format!("{}0", hash)));
+        assert!(!token_matches(&token, &"z".repeat(64)));
+        assert!(!token_matches(&token, "not-a-hash"));
     }
 
     #[test]

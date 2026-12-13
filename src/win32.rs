@@ -1428,7 +1428,7 @@ unsafe fn open_clipboard_retry() -> bool {
 
 /// クリップボードへテキストを入れる (CF_UNICODETEXT)。
 /// secure のときは履歴・クラウド同期・監視から除外する
-/// 形式も併記する (M-7 のゲートトークンコピーと同じ)
+/// 形式も併記する (M-7 のトークンコピーと同じ)
 pub fn clipboard_write_text(text: &str, secure: bool) -> Result<(), String> {
     unsafe {
         if !open_clipboard_retry() {

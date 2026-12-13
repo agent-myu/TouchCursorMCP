@@ -15,7 +15,7 @@ checks, same 23 tools):
   happens here. Binds `0.0.0.0` by default; typically reached over
   LAN/Tailscale.
 - **Public port (8378)** — for standard MCP clients that cannot sign:
-  Bearer tokens (named tokens, or the gate token) or OAuth 2.1
+  Bearer tokens (named tokens) or OAuth 2.1
   (discovery, dynamic registration, PKCE S256, owner approval dialog
   on the PC). Binds `127.0.0.1` only; reaching it from elsewhere is
   the owner's setup, typically `tailscale serve` (tailnet-only), or
@@ -49,7 +49,7 @@ starts or stops the other.
    run `mcp-call pair` on the client side, compare the 6-digit code
    with the one shown on the PC, and click 許可 (approve).
 3. For standard MCP clients, enable the public port in the 公開 tab,
-   issue a gate token or named token (or let the client run the
+   issue a named token (or let the client run the
    OAuth flow), and forward it with `tailscale serve` if needed.
 
 Settings live in the app's own tabs (operation, sharing, auth,

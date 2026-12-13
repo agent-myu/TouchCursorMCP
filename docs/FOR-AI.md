@@ -19,8 +19,8 @@ are authoritative for arguments; [SPEC.md](../SPEC.md) is the design.
   hold a registered key (pairing happens here). Default bind
   `0.0.0.0`, typically reached over LAN/Tailscale.
 - **8378, public port** — for standard MCP clients that cannot sign:
-  Bearer token (named tokens from the owner's ledger, or the gate
-  token) or OAuth 2.1 (discovery + dynamic registration + PKCE S256;
+  Bearer token (named tokens from the owner's ledger) or
+  OAuth 2.1 (discovery + dynamic registration + PKCE S256;
   the owner approves in a dialog on the PC). Binds `127.0.0.1` only;
   reaching it from elsewhere is the owner's setup, typically
   `tailscale serve` (tailnet-only), or `tailscale funnel` when a

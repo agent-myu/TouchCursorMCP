@@ -1,7 +1,7 @@
 //! 認証台帳 (TouchCursorMCP.json) の読み書き (C7)。
 //!
-//! 登録済み公開鍵とゲートトークンハッシュを ini から分離した
-//! JSON 台帳。将来の bearer トークン用に tokens 配列を予約する。
+//! 登録済み公開鍵と名前付き Bearer トークンのハッシュを ini
+//! から分離した JSON 台帳。
 //! ファイル IO は config.rs が担い、ここは純粋な変換だけを持つ。
 
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -28,7 +28,6 @@ pub struct TokenEntry {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ledger {
     pub keys: Vec<KeyEntry>,
-    pub gate_token_hash: String,
     pub tokens: Vec<TokenEntry>,
 }
 
@@ -43,7 +42,6 @@ pub fn default_text() -> String {
             "added_at": "",
             "source": "",
         }],
-        "gate_token_hash": "",
         "tokens": [],
     });
     serde_json::to_string_pretty(&v).unwrap() + "\n"
@@ -55,14 +53,7 @@ pub fn parse(text: &str) -> Result<Ledger, String> {
     if version != 1 {
         return Err(format!("unsupported ledger version {}", version));
     }
-    let mut ledger = Ledger {
-        gate_token_hash: v
-            .get("gate_token_hash")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        ..Default::default()
-    };
+    let mut ledger = Ledger::default();
     if let Some(keys) = v.get("keys").and_then(Value::as_array) {
         for k in keys {
             let pub_b64 = k.get("public_key").and_then(Value::as_str).unwrap_or("");
@@ -118,7 +109,6 @@ pub fn serialize(ledger: &Ledger) -> String {
     let v = json!({
         "version": 1,
         "keys": keys,
-        "gate_token_hash": ledger.gate_token_hash,
         "tokens": ledger.tokens.iter().map(|t| json!({
             "name": t.name, "token_hash": t.token_hash, "added_at": t.added_at,
         })).collect::<Vec<_>>(),
@@ -161,7 +151,7 @@ mod tests {
     fn default_text_parses_to_empty_ledger() {
         let l = parse(&default_text()).unwrap();
         assert!(l.keys.is_empty());
-        assert_eq!(l.gate_token_hash, "");
+        assert!(l.tokens.is_empty());
     }
 
     #[test]
@@ -177,7 +167,6 @@ mod tests {
                 added_at: "2026-12-12T08:40:00+09:00".into(),
                 source: "manual".into(),
             }],
-            gate_token_hash: "abc".into(),
             tokens: vec![TokenEntry { name: "agy".into(), token_hash: "def".into(), added_at: "".into() }],
         };
         assert_eq!(parse(&serialize(&l)).unwrap(), l);

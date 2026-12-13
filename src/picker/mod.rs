@@ -307,22 +307,10 @@ const ID_PUB_ENABLE: i32 = 261;
 const ID_PUB_PORT_LABEL: i32 = 262;
 /// ポート番号の入力欄
 const ID_PUB_PORT_EDIT: i32 = 263;
-/// ゲートトークンの発行状態の表示
-const ID_PUB_TOKEN_LABEL: i32 = 264;
-/// ゲートトークンの発行ボタン
-const ID_PUB_TOKEN_NEW: i32 = 265;
-/// ゲートトークンの無効化ボタン
-const ID_PUB_TOKEN_REVOKE: i32 = 266;
-/// 発行したトークンの表示欄 (この窓でのみ・読み取り専用)
-const ID_PUB_TOKEN_EDIT: i32 = 267;
-/// 公開ポート節の注記
-const ID_PUB_NOTE: i32 = 268;
-/// 発行したトークンのコピーボタン
-const ID_PUB_TOKEN_COPY: i32 = 269;
-/// コピーボタン左の残り秒数表示 (ゲート / 名前付き)
-const ID_PUB_COUNTDOWN: i32 = 292;
-/// 名前付きトークンの表示欄 (ゲートとは別に持つ)
+/// 名前付きトークンの表示欄 (幅 0 で平文を保持し、コピー用)
 const ID_NAMED_TOKEN_EDIT: i32 = 294;
+/// 名前付きトークンのコピーボタン
+const ID_NAMED_TOKEN_COPY: i32 = 291;
 /// 手動鍵登録 (C6): 公開鍵貼り付け欄・名前欄・登録ボタン
 const ID_KEY_MANUAL_LABEL: i32 = 270;
 const ID_KEY_MANUAL_EDIT: i32 = 271;
@@ -822,7 +810,7 @@ unsafe fn picker_apply_theme(hwnd: Hwnd) {
         SendMessageW(lv, 0x1026, 0, bg as isize); // LVM_SETTEXTBKCOLOR
         SendMessageW(lv, 0x1024, 0, text as isize); // LVM_SETTEXTCOLOR
     }
-    for id in [ID_PUB_TOKEN_COPY, 291] { let h = GetDlgItem(hwnd, id); if h != 0 { let f = CreateFontW(-px(16), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, wide("Segoe Fluent Icons").as_ptr()); SendMessageW(h, WM_SETFONT, f as usize, 1); } }
+    for id in [ID_NAMED_TOKEN_COPY] { let h = GetDlgItem(hwnd, id); if h != 0 { let f = CreateFontW(-px(16), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, wide("Segoe Fluent Icons").as_ptr()); SendMessageW(h, WM_SETFONT, f as usize, 1); } }
     InvalidateRect(hwnd, std::ptr::null(), 1);
 }
 
@@ -1184,40 +1172,27 @@ pub fn run(shared: Arc<Shared>) {
         SendMessageW(name_edit, 0x1501, 1, wide("名前（省略可）").as_ptr() as isize);
         child(hwnd, "BUTTON", "名前を付けて登録", 0, 264, 307, 120, 24, ID_KEY_MANUAL_ADD);
         // 公開ポート（標準MCPクライアント用）の節。有効化と
-        // ポートとゲートトークンの管理だけを置き、外への転送自体の
-        // 設定は Tailscale 側の仕事として切り分ける。変更は ini
-        // に保存され、待ち受けへの反映は再起動後 (bind / port と
-        // 同じ扱い)。ゲートトークンの発行/無効化だけは即反映
+        // ポートと名前付きトークンの管理だけを置き、外への転送
+        // 自体の設定は Tailscale 側の仕事として切り分ける。
+        // 有効化・ポートの変更は ini に保存され、待ち受けへの
+        // 反映は再起動後 (bind / port と同じ扱い)。名前付き
+        // トークンの発行/削除だけは即反映
         child(hwnd, "STATIC", "公開ポート（標準MCPクライアント用）", 0, 16, 44, 300, 20, ID_PUB_HEADING);
         child(hwnd, "BUTTON", "公開ポートを有効にする", 0x00000003, 32, 70, 300, 22, ID_PUB_ENABLE); // BS_AUTOCHECKBOX
         child(hwnd, "STATIC", "ポート:", 0, 32, 100, 50, 20, ID_PUB_PORT_LABEL);
         child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 88, 98, 64, 22, ID_PUB_PORT_EDIT); // ES_NUMBER | WS_BORDER
         child(hwnd, "STATIC", "", 0, 16, 128, 368, 20, ID_PUB_STATE);
         child(hwnd, "BUTTON", "再起動して反映", 0, 254, 98, 130, 28, ID_PUB_RESTART);
-        // ラベル幅は残り秒数 (x=292) とコピーボタン (x=340) に
-        // 被らない幅にする。被るとラベルの再描画で塗り潰される
-        child(hwnd, "STATIC", "ゲートトークン: 未発行", 0, 16, 164, 272, 20, ID_PUB_TOKEN_LABEL);
-        child(hwnd, "STATIC", "", 0x0002, 292, 164, 44, 20, ID_PUB_COUNTDOWN); // SS_RIGHT
-        child(hwnd, "BUTTON", "発行", 0, 76, 188, 150, 26, ID_PUB_TOKEN_NEW);
-        child(hwnd, "BUTTON", "無効化", 0, 234, 188, 150, 26, ID_PUB_TOKEN_REVOKE);
-        // 発行したトークンはこの欄に一度だけ出す (ini には
-        // ハッシュしか残らない)。ES_READONLY | WS_BORDER
-        child(hwnd, "EDIT", "", 0x00000800 | 0x00800000, 16, 220, 0, 22, ID_PUB_TOKEN_EDIT);
-        let copy_btn = child(hwnd, "BUTTON", "\u{e8c8}", 0, 340, 160, 44, 24, ID_PUB_TOKEN_COPY);
-        let icon_font = CreateFontW(-px(16), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, wide("Segoe Fluent Icons").as_ptr());
-        SendMessageW(copy_btn, WM_SETFONT, icon_font as usize, 1); EnableWindow(copy_btn, 0);
-        child(hwnd, "STATIC", "※ ゲートトークンのコピーは 60 秒間使用できます。\n※ 再発行すると配布済みのクライアントは接続できなくなります。", 0, 16, 250, 368, 56, ID_PUB_NOTE);
-        child(hwnd, "STATIC", "", 0x00000010, 16, 306, 368, 2, 290);
-        child(hwnd, "STATIC", "名前付きトークン", 0, 16, 312, 200, 20, ID_NAMED_LABEL);
-        child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 334, 260, 64, ID_NAMED_LIST);
-        child(hwnd, "BUTTON", "選択を削除", 0, 284, 334, 100, 28, ID_NAMED_DELETE);
+        child(hwnd, "STATIC", "名前付きトークン", 0, 16, 164, 200, 20, ID_NAMED_LABEL);
+        child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 186, 260, 200, ID_NAMED_LIST);
+        child(hwnd, "BUTTON", "選択を削除", 0, 284, 186, 100, 28, ID_NAMED_DELETE);
         let named_name_edit = child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 404, 240, 22, ID_NAMED_NAME);
         // EM_SETCUEBANNER: 認証タブの名前欄と同じ薄文字 (こちらは必須)
         SendMessageW(named_name_edit, 0x1501, 1, wide("名前（必須）").as_ptr() as isize);
         child(hwnd, "BUTTON", "発行", 0, 264, 403, 68, 24, ID_NAMED_ADD);
         // 名前付きトークンの平文も幅 0 の欄に一度だけ出す
         child(hwnd, "EDIT", "", 0x00000800 | 0x00800000, 16, 430, 0, 22, ID_NAMED_TOKEN_EDIT);
-        let named_copy = child(hwnd, "BUTTON", "\u{e8c8}", 0, 340, 403, 44, 24, 291);
+        let named_copy = child(hwnd, "BUTTON", "\u{e8c8}", 0, 340, 403, 44, 24, ID_NAMED_TOKEN_COPY);
         let icon_font2 = CreateFontW(-px(16), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, wide("Segoe Fluent Icons").as_ptr());
         SendMessageW(named_copy, WM_SETFONT, icon_font2 as usize, 1); EnableWindow(named_copy, 0);
         // --- 「UIA」タブ ---
@@ -1468,8 +1443,7 @@ pub fn run(shared: Arc<Shared>) {
         if *shared.uia_include_minimized.lock().unwrap() {
             SendMessageW(GetDlgItem(hwnd, ID_UIA_MINIMIZED), BM_SETCHECK as u32, 1, 0);
         }
-        // 公開ポート節の初期状態 (チェックとポートとトークンの
-        // 発行状態)。待ち受け自体は起動時に決まっているので、
+        // 公開ポート節の初期状態 (チェックとポート)。待ち受け自体は起動時に決まっているので、
         // ここは表示と ini の現在値を合わせるだけ
         if shared.public_enabled {
             SendMessageW(GetDlgItem(hwnd, ID_PUB_ENABLE), BM_SETCHECK as u32, 1, 0);
@@ -1488,7 +1462,6 @@ pub fn run(shared: Arc<Shared>) {
             wide(&shared.port.to_string()).as_ptr(),
         );
         refresh_auth_state(hwnd);
-        refresh_gate_ui(hwnd);
         // 操作と最小化は読み取りの下位: 読み取りがオフで始まる
         // なら、両方ともチェックを外して無効化した状態にする
         // (ini に下位だけオンが残っていても、見た目と実効を

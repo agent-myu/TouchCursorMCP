@@ -84,7 +84,7 @@ mod tests {
 
     #[test]
     fn empty_text_and_empty_value() {
-        assert_eq!(apply("", &[("gate_token_hash", "")]), "gate_token_hash=\n");
+        assert_eq!(apply("", &[("public_port", "")]), "public_port=\n");
     }
 
     #[test]

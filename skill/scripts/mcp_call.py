@@ -42,36 +42,6 @@ import urllib.request
 SEED_PATH = os.path.expanduser("~/.ssh/mcp_ed25519_seed")
 SHOTS_DIR = os.path.expanduser("~/workspace/touchcursor-mcp-shots")
 
-# 公開口 (標準MCPクライアント用。serve/funnel の転送先) へ接続するときのゲートトークン。
-# 正規の渡し方は環境変数 TCMCP_GATE_TOKEN (コマンドライン引数は
-# プロセス一覧やシェル履歴に平文で残るため、--gate-token は
-# 非推奨)。標準口では使わない (付けてもサーバは無視する)
-GATE_TOKEN = os.environ.get("TCMCP_GATE_TOKEN", "")
-
-
-def _add_gate(req: urllib.request.Request) -> None:
-    if GATE_TOKEN:
-        req.add_header("X-Gate-Token", GATE_TOKEN)
-
-
-def _check_gate_url(url: str) -> None:
-    """ゲートトークンを平文で遠くへ送らないための安全弁。
-
-    トークンが設定されているとき、接続先が https か
-    loopback の http でなければ、送信前にエラーで止める
-    """
-    if not GATE_TOKEN:
-        return
-    p = urllib.parse.urlparse(url)
-    if p.scheme == "https":
-        return
-    if p.scheme == "http" and p.hostname in ("127.0.0.1", "localhost", "::1"):
-        return
-    sys.exit(
-        "refusing to send the gate token to a non-https, non-loopback URL: "
-        f"{url} (use https, or a loopback URL such as the public port behind serve/funnel)"
-    )
-
 # ---------------- 純 Python Ed25519 (RFC 8032、tc_mcp.py 由来) ----------------
 _b = 256
 _q = 2**255 - 19
@@ -272,7 +242,6 @@ def signed_rpc(url: str, method: str, params: dict, seed: bytes) -> dict:
     req.add_header("X-Key-Id", base64.b64encode(pub).decode())
     req.add_header("X-Signature", base64.b64encode(sig).decode())
     req.add_header("X-Timestamp", str(ts))
-    _add_gate(req)
     _status, data = _open(req, timeout=30)
     return json.loads(data.decode("utf-8"))
 
@@ -281,7 +250,6 @@ def unsigned_rpc(url: str, method: str, params: dict) -> dict:
     body = _rpc_body(method, params)
     req = urllib.request.Request(url, data=body, method="POST")
     req.add_header("Content-Type", "application/json")
-    _add_gate(req)
     _status, data = _open(req, timeout=30)
     return json.loads(data.decode("utf-8"))
 
@@ -381,23 +349,14 @@ def main() -> None:
     argv = sys.argv[1:]
     url = os.environ.get("TCMCP_URL", "http://127.0.0.1:8377/mcp")
     key_file = SEED_PATH
-    global GATE_TOKEN
-    for flag in ("--url", "--key-file", "--gate-token"):
+    for flag in ("--url", "--key-file"):
         if flag in argv:
             i = argv.index(flag)
             if flag == "--url":
                 url = argv[i + 1]
             elif flag == "--key-file":
                 key_file = argv[i + 1]
-            else:
-                GATE_TOKEN = argv[i + 1]
-                print(
-                    "warning: --gate-token is deprecated; pass the gate token "
-                    "via the TCMCP_GATE_TOKEN environment variable instead",
-                    file=sys.stderr,
-                )
             argv = argv[:i] + argv[i + 2 :]
-    _check_gate_url(url)
     if not argv:
         sys.exit(__doc__)
     tool = argv[0]
@@ -405,7 +364,6 @@ def main() -> None:
     if tool == "health":
         hurl = url.rsplit("/mcp", 1)[0] + "/health"
         hreq = urllib.request.Request(hurl, method="GET")
-        _add_gate(hreq)
         try:
             with _OPENER.open(hreq, timeout=10) as resp:
                 print(resp.status, resp.read().decode())

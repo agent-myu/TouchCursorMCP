@@ -75,12 +75,12 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
         }
         WM_SIZE if w == SIZE_MINIMIZED => {
             // 最小化されたら平文トークンの表示を消す
-            clear_pub_token_edit(hwnd);
+            clear_named_token_edit(hwnd);
             DefWindowProcW(hwnd, msg, w, l)
         }
         WM_SHOWWINDOW if w == 0 => {
             // 窓が隠れたら平文トークンの表示を消す
-            clear_pub_token_edit(hwnd);
+            clear_named_token_edit(hwnd);
             DefWindowProcW(hwnd, msg, w, l)
         }
         WM_APP_PAIRING => {
@@ -318,18 +318,6 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 // トレイの状態表示 (待機/共有中/エラー) を追随
                 // させる (単独モードで登録されているときだけ)
                 tray_sync(hwnd);
-                // ゲートトークンの平文表示は 60 秒で自動的に消す。
-                // コピーボタン左の残り秒数もここで追随させる。
-                // 名前付きは時間制限なし
-                // ロックを保持したまま clear を呼ぶと再ロックで
-                // デッドロックするので、先にコピーして落とす
-                let shown_at = *PUB_TOKEN_SHOWN_AT.lock().unwrap();
-                if let Some(t) = shown_at {
-                    if t.elapsed() >= std::time::Duration::from_secs(60) {
-                        clear_gate_token_edit(hwnd);
-                    }
-                }
-                refresh_copy_countdown(hwnd);
             }
             0
         }
@@ -760,11 +748,11 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     let name = String::from_utf16_lossy(&buf[..n.max(0) as usize]).trim().to_string();
                     if name.is_empty() { set_status(hwnd, "名前を入れてください"); return 0; }
                     if shared().tokens.lock().unwrap().iter().any(|t| t.name == name) { set_status(hwnd, "同じ名前があります"); return 0; }
-                    if let Some(token) = netprofile::generate_gate_token() {
-                        let hash = netprofile::hash_gate_token(&token);
+                    if let Some(token) = netprofile::generate_token() {
+                        let hash = netprofile::hash_token(&token);
                         shared().tokens.lock().unwrap().push(touchcursor_mcp::authledger::TokenEntry { name, token_hash: hash, added_at: touchcursor_mcp::authledger::format_added_at(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)) });
                         persist_current_auth();
-                        SetWindowTextW(GetDlgItem(hwnd, ID_NAMED_TOKEN_EDIT), wide(&token).as_ptr()); EnableWindow(GetDlgItem(hwnd, 291), 1);
+                        SetWindowTextW(GetDlgItem(hwnd, ID_NAMED_TOKEN_EDIT), wide(&token).as_ptr()); EnableWindow(GetDlgItem(hwnd, ID_NAMED_TOKEN_COPY), 1);
                         refresh_named_list(hwnd); set_status(hwnd, "名前付きトークンを発行しました");
                     }
                 }
@@ -853,71 +841,9 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         refresh_pub_state(hwnd);
                     }
                 }
-                ID_PUB_TOKEN_NEW => {
-                    // ゲートトークンの発行 (再発行で旧トークンは
-                    // 失効する)。トークンそのものはこの窓の欄に
-                    // 一度出すだけで、保存はハッシュのみ。即反映。
-                    // 発行済みの再発行は確認を挟む (配布済み
-                    // クライアントが切れるため)
-                    let issued = !shared().gate_token_hash.lock().unwrap().is_empty();
-                    if issued
-                        && !win32::confirm_box(
-                            hwnd,
-                            "新しいトークンを発行しますか？\n現在のトークンは無効になり、配布済みのクライアントは接続できなくなります。",
-                            "TouchCursorMCP",
-                        )
-                    {
-                        return 0;
-                    }
-                    match netprofile::generate_gate_token() {
-                        Some(token) => {
-                            let hash = netprofile::hash_gate_token(&token);
-                            *shared().gate_token_hash.lock().unwrap() = hash.clone();
-                            persist_current_auth();
-                            SetWindowTextW(
-                                GetDlgItem(hwnd, ID_PUB_TOKEN_EDIT),
-                                wide(&token).as_ptr(),
-                            );
-                            // 平文表示の自動クリア (60 秒) の起点
-                            *PUB_TOKEN_SHOWN_AT.lock().unwrap() =
-                                Some(std::time::Instant::now());
-                            refresh_gate_ui(hwnd); EnableWindow(GetDlgItem(hwnd, ID_PUB_TOKEN_COPY), 1);
-                            refresh_copy_countdown(hwnd);
-                            log_line("gate token issued"); set_status(hwnd, "ゲートトークンを発行しました");
-                        }
-                        None => {
-                            set_status(hwnd, "トークンの発行に失敗しました");
-                        }
-                    }
-                }
-                ID_PUB_TOKEN_REVOKE => {
-                    // ゲートトークンの無効化。以後の公開口への
-                    // 接続は (再発行まで) 全部落ちる。即反映。
-                    // 発行済みのときだけ確認を挟む
-                    let issued = !shared().gate_token_hash.lock().unwrap().is_empty();
-                    if !issued {
-                        return 0;
-                    }
-                    if !win32::confirm_box(
-                        hwnd,
-                        "トークンを無効化しますか？\n配布済みのクライアントは接続できなくなります。",
-                        "TouchCursorMCP",
-                    ) {
-                        return 0;
-                    }
-                    *shared().gate_token_hash.lock().unwrap() = String::new();
-                    persist_current_auth();
-                    clear_gate_token_edit(hwnd);
-                    refresh_gate_ui(hwnd);
-                    log_line("gate token revoked"); set_status(hwnd, "ゲートトークンを無効化しました");
-                }
-                ID_PUB_TOKEN_COPY | 291 => {
-                    // 表示中のトークンをクリップボードへ
-                    // (ゲートと名前付きで表示欄が別)
-                    let edit = GetDlgItem(
-                        hwnd,
-                        if id == 291 { ID_NAMED_TOKEN_EDIT } else { ID_PUB_TOKEN_EDIT },
-                    );
+                ID_NAMED_TOKEN_COPY => {
+                    // 表示中の名前付きトークンをクリップボードへ
+                    let edit = GetDlgItem(hwnd, ID_NAMED_TOKEN_EDIT);
                     let mut buf = [0u16; 64];
                     let n = GetWindowTextW(edit, buf.as_mut_ptr(), buf.len() as i32);
                     if n > 0 {
@@ -973,7 +899,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 if color != 0 {
                     DestroyWindow(color);
                 }
-                clear_pub_token_edit(hwnd);
+                clear_named_token_edit(hwnd);
                 ShowWindow(hwnd, 0); // SW_HIDE
             } else {
                 DestroyWindow(hwnd);

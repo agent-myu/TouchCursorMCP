@@ -35,14 +35,6 @@ pub(super) unsafe fn refresh_pair_button(hwnd: Hwnd) {
     }
 }
 
-/// 登録鍵の一覧を最新の状態に作り直す。各行は鍵の
-/// フィンガープリント (持ち主が「どの鍵か」を見分ける識別子)。
-/// 行の並びは shared.keys の順そのまま (削除はこの行番号で引く)
-/// ゲートトークンの発行状態の表示を Shared の現在値に合わせる
-/// 公開ポートの現在状態表示。チェック／ポート欄の設定値と
-/// 起動時に決まった実際の待ち受けが食い違うときは、再起動で
-/// 反映される旨を明示する (チェックを外したのに開いたまま、
-/// という誤解の防止)
 /// 認証タブの待ち受け欄 (IP プルダウン＋ポート) の現在入力。
 /// from_sel は選択直後 (CBN_SELCHANGE) のときだけ true: 欄の
 /// 文字列がまだ古いことがあるので選択行を優先する。手入力中や
@@ -92,6 +84,10 @@ pub(super) unsafe fn refresh_auth_state_from(hwnd: Hwnd, from_sel: bool) {
     SetWindowTextW(GetDlgItem(hwnd, ID_AUTH_STATE), wide(&text).as_ptr());
 }
 
+/// 公開ポートの現在状態表示。チェック／ポート欄の設定値と
+/// 起動時に決まった実際の待ち受けが食い違うときは、再起動で
+/// 反映される旨を明示する (チェックを外したのに開いたまま、
+/// という誤解の防止)
 pub(super) unsafe fn refresh_pub_state(hwnd: Hwnd) {
     let (on, port) = public_settings_from_ui(hwnd);
     let s = shared();
@@ -112,85 +108,18 @@ pub(super) unsafe fn refresh_pub_state(hwnd: Hwnd) {
     SetWindowTextW(GetDlgItem(hwnd, ID_PUB_STATE), wide(&text).as_ptr());
 }
 
-pub(super) unsafe fn refresh_gate_ui(hwnd: Hwnd) {
-    let issued = !shared().gate_token_hash.lock().unwrap().is_empty();
-    SetWindowTextW(
-        GetDlgItem(hwnd, ID_PUB_TOKEN_NEW),
-        wide(if issued { "再発行" } else { "発行" }).as_ptr(),
-    );
-    SetWindowTextW(
-        GetDlgItem(hwnd, ID_PUB_TOKEN_LABEL),
-        wide(if issued {
-            "ゲートトークン: 発行済み"
-        } else {
-            "ゲートトークン: 未発行"
-        })
-        .as_ptr(),
-    );
-    // 未発行の間は無効化するものが無いので押せなくする
-    EnableWindow(GetDlgItem(hwnd, ID_PUB_TOKEN_REVOKE), issued as i32);
-}
-
-/// 発行したトークンを表示欄へ出した時刻。平文のトークンが
-/// 画面に残り続けないよう、表示から 60 秒で自動的に消す
-/// ための記録 (消したら None に戻す)。60 秒制限はゲートだけ。
-/// 名前付きは個別に消して出し直せるので時間制限なしで、
-/// タブ切替・最小化・非表示のときだけ消す
-pub(super) static PUB_TOKEN_SHOWN_AT: std::sync::Mutex<Option<std::time::Instant>> =
-    std::sync::Mutex::new(None);
-
-fn countdown_text(shown_at: &std::sync::Mutex<Option<std::time::Instant>>) -> String {
-    match *shown_at.lock().unwrap() {
-        Some(t) => {
-            let remain = 60i64 - t.elapsed().as_secs() as i64;
-            if remain > 0 {
-                format!("({})", remain)
-            } else {
-                String::new()
-            }
-        }
-        None => String::new(),
-    }
-}
-
-/// コピーボタン左の残り秒数表示を現在値に合わせる。
-/// 1 秒タイマーと発行直後に呼ぶ
-pub(super) unsafe fn refresh_copy_countdown(hwnd: Hwnd) {
-    let h = GetDlgItem(hwnd, ID_PUB_COUNTDOWN);
-    if h != 0 {
-        SetWindowTextW(h, wide(&countdown_text(&PUB_TOKEN_SHOWN_AT)).as_ptr());
-    }
-}
-
-/// ゲートトークンの表示欄だけを消す (無効化・60 秒経過)
-pub(super) unsafe fn clear_gate_token_edit(hwnd: Hwnd) {
-    *PUB_TOKEN_SHOWN_AT.lock().unwrap() = None;
-    let edit = GetDlgItem(hwnd, ID_PUB_TOKEN_EDIT);
-    if edit != 0 {
-        SetWindowTextW(edit, wide("").as_ptr());
-        EnableWindow(GetDlgItem(hwnd, ID_PUB_TOKEN_COPY), 0);
-    }
-    refresh_copy_countdown(hwnd);
-}
-
 /// 名前付きトークンの表示欄だけを消す
 /// (タブ切替・最小化・非表示。時間制限はない)
 pub(super) unsafe fn clear_named_token_edit(hwnd: Hwnd) {
     let edit = GetDlgItem(hwnd, ID_NAMED_TOKEN_EDIT);
     if edit != 0 {
         SetWindowTextW(edit, wide("").as_ptr());
-        EnableWindow(GetDlgItem(hwnd, 291), 0);
+        EnableWindow(GetDlgItem(hwnd, ID_NAMED_TOKEN_COPY), 0);
     }
 }
 
-/// 両方の表示欄を消す。タブ切替・最小化・非表示で呼ぶ
-pub(super) unsafe fn clear_pub_token_edit(hwnd: Hwnd) {
-    clear_gate_token_edit(hwnd);
-    clear_named_token_edit(hwnd);
-}
-
 /// テキストをクリップボードへ入れる。失敗したら false。
-/// ゲートトークンのコピー専用なので secure (履歴・同期・
+/// トークンのコピー専用なので secure (履歴・同期・
 /// 監視から除外) で書く (M-7)
 pub(super) unsafe fn set_clipboard_text(_hwnd: Hwnd, text: &str) -> bool {
     win32::clipboard_write_text(text, true).is_ok()
@@ -221,13 +150,12 @@ pub(super) unsafe fn public_settings_from_ui(hwnd: Hwnd) -> (bool, u16) {
     (on, port)
 }
 
-/// 現在の鍵一覧とゲートトークンハッシュを台帳へ書き戻す
+/// 現在の鍵一覧と名前付きトークンを台帳へ書き戻す
 pub(super) fn persist_current_auth() -> bool {
     let s = shared();
     let keys = s.keys.lock().unwrap().clone();
-    let hash = s.gate_token_hash.lock().unwrap().clone();
     let tokens = s.tokens.lock().unwrap().clone();
-    persist_auth(&keys, &hash, &tokens)
+    persist_auth(&keys, &tokens)
 }
 
 pub(super) unsafe fn refresh_named_list(hwnd: Hwnd) {
@@ -240,6 +168,9 @@ pub(super) unsafe fn refresh_named_list(hwnd: Hwnd) {
     }
 }
 
+/// 登録鍵の一覧を最新の状態に作り直す。各行は鍵の
+/// フィンガープリント (持ち主が「どの鍵か」を見分ける識別子)。
+/// 行の並びは shared.keys の順そのまま (削除はこの行番号で引く)
 pub(super) unsafe fn refresh_key_list(hwnd: Hwnd) {
     let list = GetDlgItem(hwnd, ID_KEY_LIST);
     if list == 0 {

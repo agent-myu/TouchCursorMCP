@@ -53,10 +53,7 @@ pub struct Config {
     pub public_enabled: bool,
     /// 公開口のポート番号 (既定 8378)
     pub public_port: u16,
-    /// ゲートトークンの SHA-256 ハッシュ (未発行なら空)。
-    /// 公開口ではこのトークンの提示 (X-Gate-Token ヘッダ) が
-    /// 無い接続を、署名認証より手前で全部落とす
-    pub gate_token_hash: String,
+    /// 名前付き Bearer トークン (台帳から読み込む)
     pub tokens: Vec<touchcursor_mcp::authledger::TokenEntry>,
     /// クリップボード読み取り (clipboard_read) を有効にするか
     /// (既定オフ、F4)。クリップボードには秘密情報が入り得る
@@ -115,8 +112,8 @@ pub fn exe_dir() -> std::path::PathBuf {
 
 pub const DEFAULT_INI: &str = "\
 # TouchCursorMCP settings - this file is managed by TouchCursorMCP itself.
-# You normally never need to edit it. Registered keys and the gate
-# token hash live in TouchCursorMCP.json next to this file.
+# You normally never need to edit it. Registered keys and named
+# token hashes live in TouchCursorMCP.json next to this file.
 # bind: 0.0.0.0 (all interfaces). Set to 127.0.0.1 for local only, or to
 # this machine's Tailscale address to restrict listening to the tailnet.
 bind=0.0.0.0
@@ -172,13 +169,12 @@ show_console=1
 # public_enabled=1 TouchCursorMCP additionally listens on
 # 127.0.0.1:public_port (loopback only; expose it via
 # `tailscale serve`, or `tailscale funnel` if a client outside
-# the tailnet needs it). That port is gated: every request must
-# present the gate token in an X-Gate-Token header before
-# signature auth even runs, or authenticate with
-# Authorization: Bearer / OAuth 2.1 instead. Pairing is never
-# accepted there. The token's SHA-256 hash is kept in
-# TouchCursorMCP.json (the token itself is never stored; it can
-# be copied from the sharing window for 60 seconds after issue).
+# the tailnet needs it). Every request there must authenticate
+# with Authorization: Bearer <token> (a named token issued in
+# the sharing window, or an OAuth 2.1 access token). Pairing is
+# never accepted there. Only the tokens' SHA-256 hashes are
+# kept in TouchCursorMCP.json; the tokens themselves are never
+# stored.
 # Toggled from the sharing window; applied at startup.
 public_enabled=0
 public_port=8378
@@ -268,7 +264,6 @@ pub fn load_config() -> Config {
         show_console: true,
         public_enabled: false,
         public_port: netprofile::DEFAULT_PUBLIC_PORT,
-        gate_token_hash: String::new(),
         tokens: Vec::new(),
         clipboard_read_enabled: false,
         clipboard_write_enabled: false,
@@ -359,7 +354,6 @@ pub fn load_config() -> Config {
             "show_console" => cfg.show_console = v.trim() != "0",
             "public_enabled" => cfg.public_enabled = netprofile::parse_public_enabled(v),
             "public_port" => cfg.public_port = netprofile::parse_public_port(v),
-            "gate_token_hash" => {}
             "clipboard_read_enabled" => cfg.clipboard_read_enabled = uia::parse_uia_flag(v),
             "clipboard_write_enabled" => cfg.clipboard_write_enabled = uia::parse_uia_flag(v),
             "kill_hotkey" => cfg.kill_hotkey = v.trim().to_string(),
@@ -388,7 +382,6 @@ pub fn load_config() -> Config {
     }
     let ledger = load_ledger();
     cfg.keys = ledger.keys;
-    cfg.gate_token_hash = ledger.gate_token_hash;
     cfg.tokens = ledger.tokens;
     cfg.last_scope = scope::build_saved_scope(
         last_kind.as_deref(),
@@ -479,14 +472,13 @@ fn load_ledger() -> Ledger {
 }
 
 /// 認証台帳へ書き戻す (ペアリング承認・鍵削除・手動登録・
-/// ゲートトークン発行/無効化時)。INI_LOCK を共用して直列化し、
+/// 名前付きトークン発行/削除時)。INI_LOCK を共用して直列化し、
 /// 一時ファイル経由で原子的に置き換える
-pub fn persist_auth(keys: &[KeyEntry], gate_token_hash: &str, tokens: &[touchcursor_mcp::authledger::TokenEntry]) -> bool {
+pub fn persist_auth(keys: &[KeyEntry], tokens: &[touchcursor_mcp::authledger::TokenEntry]) -> bool {
     let _guard = INI_LOCK.lock().unwrap();
     let path = exe_dir().join("TouchCursorMCP.json");
     let ledger = Ledger {
         keys: keys.to_vec(),
-        gate_token_hash: gate_token_hash.to_string(),
         tokens: tokens.to_vec(),
     };
     match write_atomic(&path, &authledger::serialize(&ledger), "json.tmp") {

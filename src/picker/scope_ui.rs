@@ -364,12 +364,6 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         ID_PUB_ENABLE,
         ID_PUB_PORT_LABEL,
         ID_PUB_PORT_EDIT,
-        ID_PUB_TOKEN_LABEL,
-        ID_PUB_TOKEN_NEW,
-        ID_PUB_TOKEN_REVOKE,
-        ID_PUB_TOKEN_EDIT,
-        ID_PUB_TOKEN_COPY,
-        ID_PUB_NOTE,
         ID_PUB_STATE,
         ID_PUB_RESTART,
         ID_NAMED_LIST,
@@ -377,9 +371,7 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         ID_NAMED_ADD,
         ID_NAMED_DELETE,
         ID_NAMED_LABEL,
-        290,
-        291,
-        ID_PUB_COUNTDOWN,
+        ID_NAMED_TOKEN_COPY,
         ID_NAMED_TOKEN_EDIT,
     ] {
         ShowWindow(GetDlgItem(hwnd, id), if pub_tab { 5 } else { 0 });
@@ -388,10 +380,10 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         refresh_pub_state(hwnd);
         refresh_named_list(hwnd);
     }
-    // 平文のゲートトークンは公開タブを離れたら表示欄から消す
+    // 平文のトークンは公開タブを離れたら表示欄から消す
     // (共有画面や UIA に写り続けないように)
     if !pub_tab {
-        clear_pub_token_edit(hwnd);
+        clear_named_token_edit(hwnd);
     }
     for id in [
         ID_UIA_HEADING,

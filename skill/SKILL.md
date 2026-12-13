@@ -43,22 +43,21 @@ turn that forwarding off too: if TouchCursorMCP is stopped while the
 forwarding stays on, another local service that grabs the same
 port could be exposed unintentionally.
 
-- Gate: every request on the public port — including `/health` —
-  must pass the gate before signature auth. The gate token goes
-  in an `X-Gate-Token` header; `mcp_call.py` sends it from the
-  `TCMCP_GATE_TOKEN` environment variable (the `--gate-token`
-  flag also works but is deprecated: command-line arguments leak
-  into process lists and shell history). When a token is set,
-  `mcp_call.py` refuses to send it to a URL that is neither
-  https nor loopback http. On the standard port the header is
-  ignored.
-- Bearer: standard clients instead send
-  `Authorization: Bearer <token>`, which passes the gate and
-  authenticates in one step (no signature needed). Accepted
-  tokens are the gate token itself and named tokens from the
-  ledger (`tokens[]`); a named token's name becomes the log
-  prefix and the callout label. Tokens have no expiry and no
-  refresh; revoke by deleting from the picker's list.
+- Bearer: every request on the public port — including
+  `/health` — must send `Authorization: Bearer <token>`.
+  Accepted tokens are only the named tokens in the ledger
+  (`tokens[]`): issued by name from the picker's 公開 tab, or
+  by the OAuth 2.1 flow below under the client name. The
+  token's name becomes the log prefix and the callout label;
+  there is no nameless route in. Tokens have no expiry and no
+  refresh; revoke by deleting from the picker's list. The
+  plaintext is never shown or stored — only its SHA-256 hash
+  goes into the ledger (`TouchCursorMCP.json`) — and it can be
+  copied to the clipboard from the picker after issue (tab
+  switch or minimizing the window clears it). Issuing and
+  deleting apply immediately. `mcp_call.py` does not connect
+  to the public port at all; it is for the signed standard
+  port only.
 - OAuth 2.1 (public port only): discovery at
   `/.well-known/oauth-protected-resource` and
   `/.well-known/oauth-authorization-server`, dynamic client
@@ -67,13 +66,6 @@ port could be exposed unintentionally.
   in a dialog on the PC), token exchange at `POST /oauth/token`.
   The issued access token is stored hashed in the ledger under
   the client name, like a named token.
-- The gate token is issued from the picker ("発行"); the
-  plaintext is never shown or stored — only its SHA-256 hash
-  goes into the ledger (`TouchCursorMCP.json`) — and it can be
-  copied to the clipboard for 60 seconds after issue (tab switch
-  or minimizing the window clears it). Re-issuing invalidates
-  the old token (named tokens and paired keys stay valid);
-  "無効化" revokes it. Issuing/revoking applies immediately.
 - Pairing is never accepted on the public port (`pair_request` /
   `pair_status` return JSON-RPC error -32000). Register keys via
   the tailnet (standard) port only.

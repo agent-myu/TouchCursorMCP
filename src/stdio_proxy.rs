@@ -1,7 +1,7 @@
 //! stdio プロキシ: 標準 MCP クライアント (stdio) から受けた
 //! JSON-RPC を、Bearer 付きで公開口 (または指定 URL) へ転送する。
 //! 環境変数 TCMCP_URL (既定 http://127.0.0.1:8378/mcp) と
-//! TCMCP_BEARER (ゲートトークン) を使う。
+//! TCMCP_BEARER (名前付きトークン) を使う。
 
 use std::io::{BufRead, Read, Write};
 use std::net::TcpStream;

@@ -127,7 +127,6 @@ fn main() {
         show_console: Mutex::new(loaded.show_console),
         public_enabled: loaded.public_enabled,
         public_port: loaded.public_port,
-        gate_token_hash: Mutex::new(loaded.gate_token_hash),
         tokens: Mutex::new(loaded.tokens),
         clipboard_read_enabled: Mutex::new(loaded.clipboard_read_enabled),
         clipboard_write_enabled: Mutex::new(loaded.clipboard_write_enabled),

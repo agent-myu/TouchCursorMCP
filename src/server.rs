@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use touchcursor_mcp::auth;
-use touchcursor_mcp::netprofile::{gate_token_matches, ListenerProfile};
+use touchcursor_mcp::netprofile::{token_matches, ListenerProfile};
 
 use crate::pairing::{check_and_record_signature, pair_request_rpc, pair_status_rpc};
 use crate::state::{log_line, set_caller_label, set_log_prefix_mcp, Shared, LOG_EDIT_HWND};
@@ -122,25 +122,25 @@ impl Drop for ConnGuard {
     }
 }
 
-/// 公開口のゲート拒否ログのレート制限の状態 (プロセス全体で 1 つ)
-static GATE_REFUSAL_LOG: std::sync::Mutex<touchcursor_mcp::netprofile::GateRefusalLog> =
-    std::sync::Mutex::new(touchcursor_mcp::netprofile::GateRefusalLog::new());
+/// 公開口の Bearer 拒否ログのレート制限の状態 (プロセス全体で 1 つ)
+static PUBLIC_REFUSAL_LOG: std::sync::Mutex<touchcursor_mcp::netprofile::RefusalLog> =
+    std::sync::Mutex::new(touchcursor_mcp::netprofile::RefusalLog::new());
 
 /// 同時接続上限の拒否ログのレート制限の状態 (H-4)。上限に
 /// 張り付いた状態で接続が来続けると、拒否のたびにログが
-/// 流れてしまうため、ゲート拒否と同じ窓方式でまとめる。
+/// 流れてしまうため、拒否ログと同じ窓方式でまとめる。
 /// 口ごとに分ける (公開口へのフラッドで標準口の拒否ログが
 /// 抑制・合算されないように)
-static CONN_REFUSAL_LOG_MAIN: std::sync::Mutex<touchcursor_mcp::netprofile::GateRefusalLog> =
-    std::sync::Mutex::new(touchcursor_mcp::netprofile::GateRefusalLog::new());
-static CONN_REFUSAL_LOG_PUBLIC: std::sync::Mutex<touchcursor_mcp::netprofile::GateRefusalLog> =
-    std::sync::Mutex::new(touchcursor_mcp::netprofile::GateRefusalLog::new());
+static CONN_REFUSAL_LOG_MAIN: std::sync::Mutex<touchcursor_mcp::netprofile::RefusalLog> =
+    std::sync::Mutex::new(touchcursor_mcp::netprofile::RefusalLog::new());
+static CONN_REFUSAL_LOG_PUBLIC: std::sync::Mutex<touchcursor_mcp::netprofile::RefusalLog> =
+    std::sync::Mutex::new(touchcursor_mcp::netprofile::RefusalLog::new());
 
 /// 認証失敗ログのレート制限の状態 (M-5)。署名なし・不正署名の
-/// 連打で監査ログが流れないよう、ゲート拒否と同じ窓方式で
+/// 連打で監査ログが流れないよう、拒否ログと同じ窓方式で
 /// まとめる
-static AUTH_FAILURE_LOG: std::sync::Mutex<touchcursor_mcp::netprofile::GateRefusalLog> =
-    std::sync::Mutex::new(touchcursor_mcp::netprofile::GateRefusalLog::new());
+static AUTH_FAILURE_LOG: std::sync::Mutex<touchcursor_mcp::netprofile::RefusalLog> =
+    std::sync::Mutex::new(touchcursor_mcp::netprofile::RefusalLog::new());
 
 /// 認証失敗をレート制限付きでログに出す。detail は呼び出し側で
 /// サニタイズ済みの文字列を渡すこと
@@ -151,16 +151,16 @@ fn log_auth_failure(detail: &str) {
         .unwrap_or(0);
     let event = AUTH_FAILURE_LOG.lock().unwrap().on_refusal(now_secs);
     match event {
-        touchcursor_mcp::netprofile::GateLogEvent::First => {
+        touchcursor_mcp::netprofile::RefusalLogEvent::First => {
             log_line(&format!("auth failed: {}", detail))
         }
-        touchcursor_mcp::netprofile::GateLogEvent::Summary(n) => log_line(&format!(
+        touchcursor_mcp::netprofile::RefusalLogEvent::Summary(n) => log_line(&format!(
             "auth failed: {} failures in the last {}s (latest: {})",
             n + 1,
-            touchcursor_mcp::netprofile::GATE_LOG_WINDOW_SECS,
+            touchcursor_mcp::netprofile::REFUSAL_LOG_WINDOW_SECS,
             detail
         )),
-        touchcursor_mcp::netprofile::GateLogEvent::Suppressed => {}
+        touchcursor_mcp::netprofile::RefusalLogEvent::Suppressed => {}
     }
 }
 
@@ -252,11 +252,11 @@ pub fn handle_conn(
     let path = head.path;
     let headers = head.headers;
     let content_length = head.content_length;
-    // 公開口のゲート: トークンの提示が無い接続は、/health を
-    // 含めて何も見せずに落とす (存在自体を隠すのが役目)。
-    // 署名認証より手前で、ヘッダだけで判定する
+    // 公開口は Bearer 認証のみ: 名前付きトークン (手動発行・
+    // OAuth 発行) が合わない接続は、/health を含めて何も
+    // 見せずに落とす (存在自体を隠すのが役目)
     let (path_only, query) = match path.split_once('?') { Some((p,q))=>(p.to_string(),q.to_string()), None=>(path.clone(),String::new()) };
-    if profile.gate_required && method == "GET" && (path_only == "/.well-known/oauth-protected-resource" || path_only == "/.well-known/oauth-authorization-server") {
+    if profile.bearer_required && method == "GET" && (path_only == "/.well-known/oauth-protected-resource" || path_only == "/.well-known/oauth-authorization-server") {
         let host = headers.iter().find(|(k,_)| k=="host").map(|(_,v)| v.trim().to_string()).unwrap_or_default();
         let base = format!("https://{}", host);
         let body = if path_only.contains("protected") {
@@ -268,68 +268,55 @@ pub fn handle_conn(
         return;
     }
     let mut bearer_authed = false;
-    if profile.gate_required {
-        // 門番 (X-Gate-Token) と MCP クライアント認証
-        // (Authorization: Bearer) は役割を分けて解釈する。
-        // 今は同じ gate_token を流用するが、OAuth 導入時は
-        // Bearer 側だけアクセストークン検証へ差し替える
-        let gate_presented = headers
-            .iter()
-            .find(|(k, _)| k == "x-gate-token")
-            .map(|(_, v)| v.trim().to_string())
-            .filter(|v| !v.is_empty());
+    if profile.bearer_required {
         let bearer_presented = headers
             .iter()
             .find(|(k, _)| k == "authorization")
             .and_then(|(_, v)| v.trim().strip_prefix("Bearer ").map(|t| t.trim().to_string()))
             .filter(|v| !v.is_empty());
-        let stored = shared.gate_token_hash.lock().unwrap().clone();
-        let gate_ok = gate_presented.as_deref().is_some_and(|t| gate_token_matches(t, &stored));
         let token_name = bearer_presented.as_deref().and_then(|t| {
             shared.tokens.lock().unwrap().iter()
-                .find(|e| gate_token_matches(t, &e.token_hash))
+                .find(|e| token_matches(t, &e.token_hash))
                 .map(|e| e.name.clone())
         });
-        let bearer_ok = token_name.is_some()
-            || bearer_presented.as_deref().is_some_and(|t| gate_token_matches(t, &stored));
-        bearer_authed = bearer_ok;
-        if bearer_ok {
+        bearer_authed = token_name.is_some();
+        if let Some(name) = &token_name {
             set_log_prefix_mcp(true);
-            set_caller_label(token_name.as_deref().filter(|s| !s.is_empty()).unwrap_or("Bearer"));
+            set_caller_label(name);
         }
-        if !gate_ok && !bearer_ok && !path_only.starts_with("/oauth/") {
+        if !bearer_authed && !path_only.starts_with("/oauth/") {
             // 拒否のたびにログを出すと、インターネット側の
             // スキャンでログ欄とコンソールが埋まってしまう。
             // 最初の 1 件だけ詳細を出し、以降は窓 (60 秒) 内の
             // 件数を数えてサマリにまとめる。method / path は
             // 未検証の入力なので、印字可能 ASCII・長さ上限で
             // サニタイズしてから出す
-            use touchcursor_mcp::netprofile::{sanitize_for_log, GateLogEvent};
+            use touchcursor_mcp::netprofile::{sanitize_for_log, RefusalLogEvent};
             let now_secs = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            let event = GATE_REFUSAL_LOG.lock().unwrap().on_refusal(now_secs);
+            let event = PUBLIC_REFUSAL_LOG.lock().unwrap().on_refusal(now_secs);
             match event {
-                GateLogEvent::First | GateLogEvent::Summary(_) => {
+                RefusalLogEvent::First | RefusalLogEvent::Summary(_) => {
                     let detail = format!(
                         "{} {} from {}",
                         sanitize_for_log(&method, 16),
                         sanitize_for_log(&path, 64),
                         peer
                     );
-                    if let GateLogEvent::Summary(n) = event {
+                    if let RefusalLogEvent::Summary(n) = event {
                         log_line(&format!(
-                            "gate refused on public port: {} refusals in the last {}s (latest: {})",
+                            "bearer refused on public port: {} refusals in the last {}s (latest: {})",
                             n + 1,
-                            touchcursor_mcp::netprofile::GATE_LOG_WINDOW_SECS,
+                            touchcursor_mcp::netprofile::REFUSAL_LOG_WINDOW_SECS,
                             detail
                         ));
                     } else {
-                        log_line(&format!("gate refused on public port: {}", detail));
+                        log_line(&format!("bearer refused on public port: {}", detail));
                     }
                 }
-                GateLogEvent::Suppressed => {}
+                RefusalLogEvent::Suppressed => {}
             }
             let host = headers.iter().find(|(k,_)| k=="host").map(|(_,v)| v.trim().to_string()).unwrap_or_default();
             let head = format!("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer resource_metadata=\"https://{}/.well-known/oauth-protected-resource\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", host);
@@ -353,7 +340,7 @@ pub fn handle_conn(
         respond(&mut stream, "405 Method Not Allowed", b"method not allowed", "text/plain");
         return;
     }
-    if profile.gate_required && path_only.starts_with("/oauth/") {
+    if profile.bearer_required && path_only.starts_with("/oauth/") {
         // body read below handles
     } else if !(method == "POST" && path == "/mcp") {
         respond(&mut stream, "404 Not Found", b"not found", "text/plain");
@@ -400,7 +387,7 @@ pub fn handle_conn(
         }
     }
 
-    if profile.gate_required && path_only.starts_with("/oauth/") {
+    if profile.bearer_required && path_only.starts_with("/oauth/") {
         use crate::oauth::*;
         if method == "POST" && path_only == "/oauth/register" {
             let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or(serde_json::json!({}));
@@ -409,7 +396,7 @@ pub fn handle_conn(
             if redirects.is_empty() || !redirects.iter().all(|u| valid_redirect(u)) {
                 respond(&mut stream, "400 Bad Request", b"{\"error\":\"invalid_redirect_uri\"}", "application/json"); return;
             }
-            let Some(id) = touchcursor_mcp::netprofile::generate_gate_token() else { respond(&mut stream, "500 Internal Server Error", b"error", "text/plain"); return; };
+            let Some(id) = touchcursor_mcp::netprofile::generate_token() else { respond(&mut stream, "500 Internal Server Error", b"error", "text/plain"); return; };
             let mut map = CLIENTS.lock().unwrap();
             let m = map.get_or_insert_with(Default::default);
             if m.len() >= 32 { respond(&mut stream, "400 Bad Request", b"{\"error\":\"too_many_clients\"}", "application/json"); return; }
@@ -439,7 +426,7 @@ pub fn handle_conn(
             if !approved {
                 respond(&mut stream, "403 Forbidden", b"denied", "text/plain"); return;
             }
-            let Some(code) = touchcursor_mcp::netprofile::generate_gate_token() else { respond(&mut stream, "500 Internal Server Error", b"error", "text/plain"); return; };
+            let Some(code) = touchcursor_mcp::netprofile::generate_token() else { respond(&mut stream, "500 Internal Server Error", b"error", "text/plain"); return; };
             CODES.lock().unwrap().get_or_insert_with(Default::default).insert(code.clone(), Code { client_id: cid, challenge, redirect: redirect.clone(), expires: now() + 60 });
             let sep = if redirect.contains('?') { "&" } else { "?" }; let loc = format!("{}{}code={}&state={}", redirect, sep, code, urlencode(&state));
             log_line(&format!("oauth authorize: {}", client_name)); let head = format!("HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", loc);
@@ -459,13 +446,12 @@ pub fn handle_conn(
             let calc = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest);
             if calc != entry.challenge { respond(&mut stream, "400 Bad Request", b"{\"error\":\"invalid_verifier\"}", "application/json"); return; }
             let client_name = CLIENTS.lock().unwrap().as_ref().and_then(|m| m.get(&entry.client_id)).map(|c| c.name.clone()).unwrap_or_else(|| "oauth".into());
-            let Some(token) = touchcursor_mcp::netprofile::generate_gate_token() else { respond(&mut stream, "500 Internal Server Error", b"error", "text/plain"); return; };
-            let hash = touchcursor_mcp::netprofile::hash_gate_token(&token);
+            let Some(token) = touchcursor_mcp::netprofile::generate_token() else { respond(&mut stream, "500 Internal Server Error", b"error", "text/plain"); return; };
+            let hash = touchcursor_mcp::netprofile::hash_token(&token);
             shared.tokens.lock().unwrap().push(touchcursor_mcp::authledger::TokenEntry { name: client_name, token_hash: hash, added_at: touchcursor_mcp::authledger::format_added_at(now() as i64) });
             let keys = shared.keys.lock().unwrap().clone();
-            let gate = shared.gate_token_hash.lock().unwrap().clone();
             let toks = shared.tokens.lock().unwrap().clone();
-            crate::config::persist_auth(&keys, &gate, &toks);
+            crate::config::persist_auth(&keys, &toks);
             let body = serde_json::json!({"access_token": token, "token_type": "Bearer"});
             log_line("oauth token issued"); respond(&mut stream, "200 OK", body.to_string().as_bytes(), "application/json"); return;
         }
@@ -600,7 +586,7 @@ pub fn run_server(shared: Arc<Shared>) {
 }
 
 /// 公開口の待ち受け（標準MCPクライアント用。プロファイルは
-/// 127.0.0.1 bind + ゲート必須 + ペアリング不可)
+/// 127.0.0.1 bind + Bearer 必須 + ペアリング不可)
 pub fn run_public_server(shared: Arc<Shared>) {
     let profile = ListenerProfile::public(shared.public_port);
     serve(shared, profile, false);
@@ -658,9 +644,9 @@ fn serve(shared: Arc<Shared>, profile: ListenerProfile, is_main: bool) {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    if profile.gate_required {
+    if profile.bearer_required {
         log_line(&format!(
-            "[TouchCursorMCP] listening on {} (public, gated)",
+            "[TouchCursorMCP] listening on {} (public, bearer)",
             addr
         ));
     } else {
@@ -692,7 +678,7 @@ fn serve(shared: Arc<Shared>, profile: ListenerProfile, is_main: bool) {
                     // 拒否ログはレート制限する (H-4: 上限に
                     // 張り付いたまま接続が来続けると、ログ欄と
                     // コンソールが拒否行で埋まる)
-                    use touchcursor_mcp::netprofile::GateLogEvent;
+                    use touchcursor_mcp::netprofile::RefusalLogEvent;
                     let now_secs = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_secs())
@@ -704,21 +690,21 @@ fn serve(shared: Arc<Shared>, profile: ListenerProfile, is_main: bool) {
                     };
                     let event = refusal_log.lock().unwrap().on_refusal(now_secs);
                     match event {
-                        GateLogEvent::First => log_line(&format!(
+                        RefusalLogEvent::First => log_line(&format!(
                             "connection refused: too many concurrent connections on {} port (limit {})",
                             profile.name, limit
                         )),
                         // Summary(n) の n は前の窓で抑えた件数。
-                        // ゲート拒否ログと揃えて、窓内の総数
+                        // 拒否ログと揃えて、窓内の総数
                         // (抑えた分＋最初の 1 件) で出す
-                        GateLogEvent::Summary(n) => log_line(&format!(
+                        RefusalLogEvent::Summary(n) => log_line(&format!(
                             "connection refused: {} refusals in the last {}s on {} port (too many concurrent connections, limit {})",
                             n + 1,
-                            touchcursor_mcp::netprofile::GATE_LOG_WINDOW_SECS,
+                            touchcursor_mcp::netprofile::REFUSAL_LOG_WINDOW_SECS,
                             profile.name,
                             limit
                         )),
-                        GateLogEvent::Suppressed => {}
+                        RefusalLogEvent::Suppressed => {}
                     }
                     continue;
                 }

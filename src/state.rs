@@ -133,10 +133,8 @@ pub struct Shared {
     pub public_enabled: bool,
     /// 公開口のポート番号 (起動時に ini から読み込む)
     pub public_port: u16,
-    /// ゲートトークンの SHA-256 ハッシュ (未発行なら空)。
-    /// 発行/無効化はその場で差し替える (ピッカーが ini へも
-    /// 書き戻す)。公開口のゲート判定が参照する
-    pub gate_token_hash: Mutex<String>,
+    /// 名前付き Bearer トークン (手動発行・OAuth 発行)。
+    /// ハッシュのみ保持し、公開口の Bearer 認証が参照する
     pub tokens: Mutex<Vec<touchcursor_mcp::authledger::TokenEntry>>,
     /// ピッカー「UIA」タブの表示状態: 最後に成功した UIA 取得の
     /// スナップショットと、手動取得の失敗理由。RPC (ui_list /
