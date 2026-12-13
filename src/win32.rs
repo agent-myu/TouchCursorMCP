@@ -148,6 +148,17 @@ pub fn local_time_hms() -> String {
     }
 }
 
+/// ローカル日時 "YYYY-MM-DD HH:MM:SS" (crash.log の時刻印用)
+pub fn local_datetime() -> String {
+    unsafe {
+        let t = GetLocalTime();
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+            t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+        )
+    }
+}
+
 // ---------- 入力注入 ----------
 // INPUT / MOUSEINPUT / KEYBDINPUT と MOUSEEVENTF_* / KEYEVENTF_*
 // 定数は windows クレートのものを使う (INPUT 系はレイアウトが

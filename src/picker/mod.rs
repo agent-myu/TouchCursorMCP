@@ -12,6 +12,7 @@ use touchcursor_mcp::uia;
 use touchcursor_mcp::update;
 
 use crate::config::{persist_auth, persist_bool_flag, persist_bind_port, persist_callout_colors, persist_frame_settings, persist_hotkey, persist_public_settings, persist_scope_settings};
+use crate::crashlog::startup_mark;
 use crate::pairing::begin_pairing_cooldown;
 use crate::state::{
     drain_log_queue, log_line, register_log_edit, register_log_wake, trim_log_edit,
@@ -955,6 +956,7 @@ pub fn run(shared: Arc<Shared>) {
             return;
         }
         *MAIN_HWND.lock().unwrap() = hwnd;
+        startup_mark("picker window created");
         // 共有範囲を示す赤枠オーバーレイ。クリック透過＋最前面で、
         // 中身はリージョンで枠だけに抜く。自プロセスの窓なので
         // 窓列挙 (自窓除外) には混ざらない。位置と表示は
@@ -1376,6 +1378,7 @@ pub fn run(shared: Arc<Shared>) {
         // どちらのタブを見ていても常に読めるよう、apply_tab の
         // 表示/非表示の対象にはしない
         child(hwnd, "STATIC", "待機中", 0, 16, 486, 368, 20, ID_STATUS);
+        startup_mark("picker controls created");
         // 初期選択は画面全体。ただし前回範囲の記憶があれば、
         // preselect_last_scope がそちらへ合わせ直す。
         // 両リストとも、対応するモードを選ぶまで隠しておく
@@ -1473,9 +1476,11 @@ pub fn run(shared: Arc<Shared>) {
         // ホットキーは常時登録 (開始・範囲選択・キャプチャ
         // 切替は未共有時にも効く必要があるため)
         register_all_hotkeys(hwnd);
+        startup_mark("hotkeys registered");
         // チェックが入っている場合だけ、前回範囲で共有を
         // 自動開始する (対象が無ければ開始せず状態行に出す)
         try_auto_start(hwnd);
+        startup_mark("message loop start");
         let mut msg = Msg::default();
         loop {
             let r = GetMessageW(&mut msg, 0, 0, 0);

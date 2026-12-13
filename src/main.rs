@@ -8,6 +8,7 @@
 #![windows_subsystem = "windows"]
 
 mod config;
+mod crashlog;
 mod oauth;
 mod pairing;
 mod picker;
@@ -29,6 +30,13 @@ use server::run_server;
 use state::{Shared, UiaViewState};
 
 fn main() {
+    // コンソールが無い状態での panic を crash.log に残す
+    // (無言終了の切り分け用。--stdio 側も同じフックで拾う)
+    crashlog::install_panic_hook();
+    crashlog::startup_mark(&format!(
+        "main start (v{})",
+        env!("CARGO_PKG_VERSION")
+    ));
     if std::env::args().any(|a| a == "--stdio") {
         stdio_proxy::run();
         return;
@@ -45,6 +53,7 @@ fn main() {
     // TC には落とせない、という線引きは単独常駐仕様の判断
     // どおり)
     if !win32::acquire_single_instance() {
+        crashlog::startup_mark("single instance already held; exiting");
         // 既存インスタンスが起動の途中 (窓がまだ無い) かもしれ
         // ないので、少しだけ待って探す
         for _ in 0..20 {
@@ -57,9 +66,11 @@ fn main() {
         }
         return;
     }
+    crashlog::startup_mark("single instance acquired");
     // ini が無ければ load_config が既定を書く (TouchCursorMCP自身の記録)。
     // 初回でもそのまま起動し、鍵は窓でのペアリング承認で登録する
     let loaded = load_config();
+    crashlog::startup_mark("config loaded");
     // 更新で退避した *.old が残っていたら掃除する (前回プロセスは
     // 終わっているので、この時点なら消せる)
     updater::cleanup_stale_old();
@@ -187,5 +198,6 @@ fn main() {
             std::thread::spawn(move || server::run_public_server(s));
         }
     }
+    crashlog::startup_mark("picker run start");
     picker::run(Arc::clone(&shared));
 }
