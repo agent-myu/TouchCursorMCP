@@ -296,7 +296,11 @@
       <p>OAuth 対応クライアントは、公開口の Discovery から登録と認可を始めます。認可時には PC 上に承認ダイアログが出て、クライアント名が自己申告であること、リダイレクト先、接続元が表示されます。内容を確認して許可した場合だけ、クライアント名でトークンが発行されます。</p>
       <p>拒否した後は60秒のクールダウンが入り、その間の認可要求はダイアログを出さずに拒否されます。発行済みトークンは名前付きトークンと同じ一覧で管理でき、削除すれば失効します。</p>
       <div class="warning"><strong>外への出し方は持ち主の管轄です。</strong>通常は <code>tailscale serve</code> で tailnet 内だけに出す形を想定しています。インターネットへ出す <code>tailscale funnel</code> は、本当に必要なときだけ使ってください。公開口を使わないときは、転送側も止めておくと安全です。</div>
-      <div class="capture-slot"><strong>画面例：公開タブとOAuth承認ダイアログ</strong>トークン名、接続元、リダイレクト先はダミー表示か伏せた状態で撮影します。</div>
+      <figure class="narrow">
+        <img src="manual/public-tab.png" alt="TouchCursorMCP の公開タブ。公開ポートを有効にするチェック、ポート入力、再起動して反映ボタン、名前付きトークンの一覧、名前入力と発行ボタンが並んでいる">
+        <figcaption>公開タブの例。公開ポートは既定で無効です。有効化とポート変更は再起動後に反映されます。</figcaption>
+      </figure>
+      <div class="capture-slot"><strong>画面例：OAuth承認ダイアログ</strong>接続元とリダイレクト先はダミー表示か伏せた状態で撮影します。</div>
     </section>
 
     <section id="permissions">
@@ -400,7 +404,7 @@
         <li>共有タブ（撮影済み）</li>
         <li>認証タブ（撮影済み・ダミー表示）</li>
         <li>ペアリング承認ダイアログ</li>
-        <li>公開タブ</li>
+        <li>公開タブ（撮影済み）</li>
         <li>OAuth承認ダイアログ</li>
         <li>UIAタブ</li>
         <li>ログタブ</li>
