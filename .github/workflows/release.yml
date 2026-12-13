@@ -29,6 +29,9 @@ jobs:
           Copy-Item target/release/TouchCursorMCP.exe, target/release/mcp-call.exe, SPEC.md package/
           Copy-Item docs/manual.html, docs/ports-8377-8378.png, docs/auth-tokens.png, docs/FOR-AI.md package/docs/
           Copy-Item docs/manual package/docs/ -Recurse
+          New-Item -ItemType Directory -Force package/skill/scripts | Out-Null
+          Copy-Item skill/SKILL.md package/skill/
+          Copy-Item skill/scripts/mcp_call.py package/skill/scripts/
           Compress-Archive -Path package/* -DestinationPath TouchCursorMCP.zip
 
       - name: Create or update release
