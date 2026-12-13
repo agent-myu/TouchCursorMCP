@@ -682,15 +682,6 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
     let checked = |on: bool| if on { MF_CHECKED } else { 0 };
     let grayed = |enabled: bool| if enabled { 0 } else { MF_GRAYED_DISABLED };
 
-    // 固定行も行定義から文言とホットキー表記を作る
-    let open_row = &OP_FIXED_ROWS[0];
-    let mut open_label = open_row.name.to_string();
-    let open_spec = hotkey_spec(open_row.hotkey_id);
-    if !open_spec.trim().is_empty() {
-        open_label = format!("{} ({})", open_label, touchcursor_mcp::hotkey::display_hotkey(&open_spec));
-    }
-    AppendMenuW(menu, 0, ID_TRAY_OPEN as usize, wide(&open_label).as_ptr());
-
     // タブ別サブメニューは操作盤の行定義 (OP_SECTIONS) から
     // 生成する。表示オンの行をそのまま並べ、ホットキーが
     // あれば文言に添える (例: 共有を止める (Shift+F1))
@@ -739,6 +730,14 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
         AppendMenuW(menu, MF_POPUP, sub as usize, wide(sec_name).as_ptr());
     }
 
+    // 固定行も行定義から文言とホットキー表記を作る
+    let open_row = &OP_FIXED_ROWS[0];
+    let mut open_label = open_row.name.to_string();
+    let open_spec = hotkey_spec(open_row.hotkey_id);
+    if !open_spec.trim().is_empty() {
+        open_label = format!("{} ({})", open_label, touchcursor_mcp::hotkey::display_hotkey(&open_spec));
+    }
+    AppendMenuW(menu, 0, ID_TRAY_OPEN as usize, wide(&open_label).as_ptr());
     AppendMenuW(menu, 0, ID_TRAY_EXIT as usize, wide("終了").as_ptr());
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
