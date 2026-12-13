@@ -74,9 +74,10 @@ pub fn scope_limit_rect(shared: &Shared, scope: &str) -> Option<uia::UiRect> {
 
 /// 「最小化中の窓の前面化を許可する」設定 (持ち主の
 /// チェック) が入っているか。このチェックが門番するのは
-/// 前面への復元 (restore) だけで、一覧への表示はチェックに
-/// 関わらず常時行う (最小化中の窓の存在は見える。ただし
-/// 中身の読み取りと通常の操作は最小化中は許可しない)
+/// 前面への復元 (restore) と、monitor / region での
+/// ui_list への表示 (無効な間は最小化中の窓の存在自体を
+/// 出さない)。中身の読み取りと通常の操作は最小化中は
+/// 許可しない
 fn include_minimized(shared: &Shared) -> bool {
     *shared.uia_include_minimized.lock().unwrap()
 }
