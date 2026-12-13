@@ -1346,7 +1346,10 @@ pub fn run(shared: Arc<Shared>) {
         {
             // 行定義は tray.rs の OP_SECTIONS / OP_FIXED_ROWS
             // が単一ソース (トレイメニューも同じ定義から作る)
-            let mut y = 60;
+            // 凡例 (y=44、高さ15) と最初の節見出しが被らないよう
+            // 間隔を空ける (最下行の下端は 432 で状態行 y=486
+            // まで十分空く)
+            let mut y = 66;
             for (sec_id, sec_name, rows) in OP_SECTIONS {
                 child(hwnd, "STATIC", sec_name, 0, 16, y, 368, 20, *sec_id);
                 y += 20;
