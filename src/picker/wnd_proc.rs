@@ -45,6 +45,13 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             // する (TC の設定ウィンドウと同じ。リストボックス
             // 用の CTLCOLORLISTBOX は、ピッカーが一覧を持つ
             // ための同方式の拡張)
+            // 入力待ちバナーだけは地より目立つ色で答える
+            if msg == WM_CTLCOLORSTATIC && GetDlgCtrlID(l) == ID_HOTKEY_BANNER {
+                let (bg, text) = *BANNER_COLORS.lock().unwrap();
+                SetTextColor(w as isize, text);
+                SetBkColor(w as isize, bg);
+                return *BANNER_BRUSH.lock().unwrap();
+            }
             let (bg, text) = *THEME_COLORS.lock().unwrap();
             SetTextColor(w as isize, text);
             SetBkColor(w as isize, bg);

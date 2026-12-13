@@ -220,6 +220,9 @@ const ID_COLOR_WIDTH_EDIT: i32 = 325;
 const ID_COLOR_WIDTH_SPIN: i32 = 326;
 /// 設定タブ「×で閉じたらトレイに常駐する」チェック
 const ID_CLOSE_TO_TRAY: i32 = 327;
+/// ホットキー入力待ち中の案内バナー (タブ非依存、入力待ちの
+/// 間だけタブ帯の下に重ねて表示する)
+const ID_HOTKEY_BANNER: i32 = 328;
 /// 操作タブ (操作盤) の節見出しと各行。
 /// 行は (名前, 実行, トレイ表示, ホットキー表示, 変更) の組
 const ID_HK_SEC_SHARE: i32 = 500;
@@ -600,6 +603,11 @@ static CUST_COLORS: Mutex<[u32; 16]> = Mutex::new([0; 16]);
 /// bg_brush / bg_color / text_color に相当)
 static THEME_BRUSH: Mutex<isize> = Mutex::new(0);
 static THEME_COLORS: Mutex<(u32, u32)> = Mutex::new((0, 0));
+/// 入力待ちバナーの背景ブラシと (背景色, 文字色)。地より
+/// 少し目立つ色にして、picker_apply_theme がテーマに合わせて
+/// 差し替える
+static BANNER_BRUSH: Mutex<isize> = Mutex::new(0);
+static BANNER_COLORS: Mutex<(u32, u32)> = Mutex::new((0, 0));
 static DIALOG_HWND: Mutex<Hwnd> = Mutex::new(0);
 /// 色の設定ウィンドウ (開いている間だけ) と編集中の色
 /// (枠色, 地色, 文字色)。OK するまで実設定・ini には触らない
@@ -758,6 +766,21 @@ unsafe fn picker_apply_theme(hwnd: Hwnd) {
         *b = new_brush;
     }
     *THEME_COLORS.lock().unwrap() = (bg, text);
+    // バナーは地より一段明るい (ライトでは薄黄) 色で目立たせる
+    let (banner_bg, banner_text) = if dark {
+        (0x0038_3838, 0x00FF_FFFF)
+    } else {
+        (0x00CC_F2FF, 0x0000_0000) // #FFF2CC / 黒
+    };
+    let banner_brush = CreateSolidBrush(banner_bg);
+    {
+        let mut b = BANNER_BRUSH.lock().unwrap();
+        if *b != 0 {
+            DeleteObject(*b);
+        }
+        *b = banner_brush;
+    }
+    *BANNER_COLORS.lock().unwrap() = (banner_bg, banner_text);
     let theme_name = if dark { wide("DarkMode_Explorer") } else { wide("") };
     let mut all: Vec<Hwnd> = Vec::new();
     EnumChildWindows(hwnd, theme_collect_child as *const () as usize, &mut all as *mut Vec<Hwnd> as isize);
@@ -1370,6 +1393,22 @@ pub fn run(shared: Arc<Shared>) {
         // どちらのタブを見ていても常に読めるよう、apply_tab の
         // 表示/非表示の対象にはしない
         child(hwnd, "STATIC", "待機中", 0, 16, 486, 368, 20, ID_STATUS);
+        // ホットキー入力待ちの案内バナー。タブ非依存なので
+        // apply_tab の対象に入れず、入力待ちの開始/終了で
+        // 出し分ける (tray.rs の set_hotkey_banner)。最後に
+        // 作って Z 順の最前面に置き、初期状態は非表示
+        let banner = child(
+            hwnd,
+            "STATIC",
+            "\n設定したいキーを押してください\n　Esc: キャンセル\n　Backspace: 無効化",
+            0x00000001 | 0x00000080 | 0x00800000, // SS_CENTER | SS_NOPREFIX | WS_BORDER
+            8,
+            44,
+            384,
+            76,
+            ID_HOTKEY_BANNER,
+        );
+        ShowWindow(banner, 0);
         // 初期選択は画面全体。ただし前回範囲の記憶があれば、
         // preselect_last_scope がそちらへ合わせ直す。
         // 両リストとも、対応するモードを選ぶまで隠しておく

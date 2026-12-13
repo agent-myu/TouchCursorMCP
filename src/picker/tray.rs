@@ -352,6 +352,22 @@ pub(super) unsafe fn unregister_all_hotkeys(hwnd: Hwnd) {
     }
 }
 
+/// 入力待ちバナーの表示/非表示。表示時は Z 順最前面へ
+/// 持ち上げ、フォーカスは奪わない (SWP_NOACTIVATE)
+pub(super) unsafe fn set_hotkey_banner(hwnd: Hwnd, show: bool) {
+    let banner = GetDlgItem(hwnd, ID_HOTKEY_BANNER);
+    if banner == 0 {
+        return;
+    }
+    if show {
+        // HWND_TOP / SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW
+        SetWindowPos(banner, 0, 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0010 | 0x0040);
+        InvalidateRect(banner, std::ptr::null(), 1);
+    } else {
+        ShowWindow(banner, 0);
+    }
+}
+
 /// キー入力待ちを始める。入力待ち中の誤発火防止に全登録を
 /// 外す (終了時に戻す)
 pub(super) unsafe fn begin_hotkey_capture(hwnd: Hwnd, id: i32) {
@@ -363,6 +379,7 @@ pub(super) unsafe fn begin_hotkey_capture(hwnd: Hwnd, id: i32) {
         end_hotkey_capture(hwnd, None);
     }
     *HOTKEY_CAPTURING.lock().unwrap() = Some(id);
+    set_hotkey_banner(hwnd, true);
     unregister_all_hotkeys(hwnd);
     if let Some(def) = hotkey_def(id) {
         SetWindowTextW(GetDlgItem(hwnd, def.4), wide("キー入力待ち…").as_ptr());
@@ -378,6 +395,7 @@ pub(super) unsafe fn end_hotkey_capture(hwnd: Hwnd, spec: Option<String>) {
     let Some(id) = HOTKEY_CAPTURING.lock().unwrap().take() else {
         return;
     };
+    set_hotkey_banner(hwnd, false);
     let Some(def) = hotkey_def(id) else {
         register_all_hotkeys(hwnd);
         return;
