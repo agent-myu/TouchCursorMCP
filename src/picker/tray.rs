@@ -384,7 +384,7 @@ pub(super) unsafe fn begin_hotkey_capture(hwnd: Hwnd, id: i32) {
     set_hotkey_banner(hwnd, true);
     unregister_all_hotkeys(hwnd);
     if let Some(def) = hotkey_def(id) {
-        SetWindowTextW(GetDlgItem(hwnd, def.4), wide("キー入力待ち…").as_ptr());
+        SetWindowTextW(GetDlgItem(hwnd, def.4), wide("入力中").as_ptr());
         set_status(hwnd, &format!("「{}」に使うキーを押してください", def.1));
     }
     SetFocus(hwnd);
