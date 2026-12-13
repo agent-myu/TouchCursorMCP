@@ -720,6 +720,16 @@ pub(super) unsafe fn region_select_action(_hwnd: Hwnd) {
 
 /// 共有を止める (ボタン・トレイ・キルスイッチで共用)。
 /// ホットキーは常時登録なのでここでは外さない
+pub(super) const ID_TRAY_SHELL_TOGGLE: i32 = 9190;
+
+pub(super) fn stop_shell() {
+    let s = shared();
+    *s.shell_enabled.lock().unwrap() = false;
+    crate::config::persist_shell_enabled(false);
+    s.shell_manager.kill_all();
+    log_line("shell execution stopped");
+}
+
 pub(super) unsafe fn stop_sharing(hwnd: Hwnd) {
     flash_reset(hwnd);
     close_callout();
@@ -815,6 +825,10 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
     if !open_spec.trim().is_empty() {
         open_label = format!("{} ({})", open_label, touchcursor_mcp::hotkey::display_hotkey(&open_spec));
     }
+    let shell_on = *s.shell_enabled.lock().unwrap();
+    let f15_on = *s.allow_settings_operation.lock().unwrap();
+    let shell_flags = checked(shell_on) | grayed(!f15_on);
+    AppendMenuW(menu, shell_flags, ID_TRAY_SHELL_TOGGLE as usize, wide("シェル受付").as_ptr());
     AppendMenuW(menu, 0, ID_TRAY_OPEN as usize, wide(&open_label).as_ptr());
     AppendMenuW(menu, 0, ID_TRAY_EXIT as usize, wide("終了").as_ptr());
     let mut pt = POINT::default();
@@ -853,8 +867,23 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
             let on = !*shared().show_console.lock().unwrap();
             set_console_shown(hwnd, on);
         }
+        ID_TRAY_SHELL_TOGGLE => {
+            let s = shared();
+            if !*s.allow_settings_operation.lock().unwrap() {
+                let mut guard = s.shell_enabled.lock().unwrap();
+                let next = !*guard;
+                *guard = next;
+                drop(guard);
+                crate::config::persist_shell_enabled(next);
+                if !next {
+                    s.shell_manager.kill_all();
+                }
+                log_line(if next { "shell execution enabled" } else { "shell execution disabled" });
+            }
+        }
         ID_TRAY_EXIT => {
             shared().sharing.store(false, std::sync::atomic::Ordering::SeqCst);
+            shared().shell_manager.kill_all();
             tray_remove(hwnd);
             DestroyWindow(hwnd);
         }

@@ -106,9 +106,16 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             // 止める／ピンは何もしない
             match w as i32 {
                 HOTKEY_ID_KILL => {
-                    if shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
+                    let was_sharing = shared().sharing.load(std::sync::atomic::Ordering::Relaxed);
+                    let was_shell = *shared().shell_enabled.lock().unwrap();
+                    if was_sharing || was_shell {
                         log_line("kill hotkey pressed");
+                    }
+                    if was_sharing {
                         stop_sharing(hwnd);
+                    }
+                    if was_shell {
+                        stop_shell();
                     }
                 }
                 HOTKEY_ID_PIN => {

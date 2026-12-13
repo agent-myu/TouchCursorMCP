@@ -7,6 +7,7 @@ mod keyboard;
 mod misc;
 mod overlay_tools;
 mod pointer;
+mod shell_tools;
 mod uia_tools;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -122,8 +123,18 @@ pub fn check_point_input_target(shared: &Shared, x: i32, y: i32) -> Result<(), S
 /// scope_epoch} を付ける入口。scope_epoch は共有開始・停止で
 /// +1 される世代番号で、操作側が範囲の切り替わりを検知する
 /// ためのもの (batch の op は内側を直接通るので二重に付かない)
-pub fn call_tool(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_json::Value {
-    let mut result = call_tool_inner(shared, name, args);
+pub fn call_tool(
+    shared: &Shared,
+    caller: &crate::server::Caller,
+    name: &str,
+    args: &serde_json::Value,
+) -> serde_json::Value {
+    let mut result = match name {
+        "exec" => shell_tools::tool_exec(shared, caller, name, args),
+        "exec_result" => shell_tools::tool_exec_result(shared, caller, name, args),
+        "exec_cancel" => shell_tools::tool_exec_cancel(shared, caller, name, args),
+        _ => call_tool_inner(shared, name, args),
+    };
     if let Some(obj) = result.as_object_mut() {
         obj.insert(
             "structuredContent".to_string(),
@@ -224,11 +235,11 @@ if name == "mouse_up" {
     }
 }
 
-pub fn tools_list() -> serde_json::Value {
+pub fn tools_list(shared: &Shared, caller: &crate::server::Caller) -> serde_json::Value {
     let s = |props: serde_json::Value, req: serde_json::Value| {
         serde_json::json!({"type": "object", "properties": props, "required": req})
     };
-    serde_json::json!({
+    let mut val = serde_json::json!({
         "tools": [
             {"name": "screenshot", "description": "Capture the whole screen (scaled). Returns an image. Optional {x, y, w, h} captures only that sub-rectangle, relative to the top-left of the captured area (the sharing scope), clipped to it; the metadata reports the absolute left/top and size actually captured.",
              "inputSchema": s(serde_json::json!({"max_width": {"type": "integer"}, "format": {"type": "string", "enum": ["jpeg", "png"]}, "x": {"type": "integer"}, "y": {"type": "integer"}, "w": {"type": "integer"}, "h": {"type": "integer"}}), serde_json::json!([]))},
@@ -277,5 +288,30 @@ pub fn tools_list() -> serde_json::Value {
             {"name": "batch", "description": "Run several input tools in order as one call: {\"ops\": [{\"tool\": \"click\", \"args\": {...}}, ...]}. Only input tools are allowed (click, mouse_move, scroll, drag, mouse_down, mouse_up, key, type_text, activate_window). Each op goes through the normal dispatch (sharing gate, scope checks, action log). At most 64 ops per call. Stops at the first error; the result lists every op as ok / error / skipped.",
              "inputSchema": s(serde_json::json!({"ops": {"type": "array", "items": {"type": "object", "properties": {"tool": {"type": "string"}, "args": {"type": "object"}}, "required": ["tool"]}}}), serde_json::json!(["ops"]))}
         ]
-    })
+    });
+    if *shared.shell_enabled.lock().unwrap() {
+        if let crate::server::Caller::Key { shell_profile: Some(max_p), .. } = caller {
+            if let Some(arr) = val.get_mut("tools").and_then(|v| v.as_array_mut()) {
+                arr.push(serde_json::json!({
+                    "name": "exec",
+                    "description": format!("Run a non-interactive shell command on DE100 over SSH (max allowed profile for this key: {}). Waits briefly for fast commands and returns {{job_id, status, exit_code, stdout, stderr, truncated}} or {{job_id, status: \"running\"}} for longer jobs.", max_p.as_str()),
+                    "inputSchema": s(serde_json::json!({
+                        "command": {"type": "string"},
+                        "profile": {"type": "string", "enum": ["read", "work", "admin"]}
+                    }), serde_json::json!(["command"]))
+                }));
+                arr.push(serde_json::json!({
+                    "name": "exec_result",
+                    "description": "Fetch the status and output of a previously started shell job by job_id.",
+                    "inputSchema": s(serde_json::json!({"job_id": {"type": "string"}}), serde_json::json!(["job_id"]))
+                }));
+                arr.push(serde_json::json!({
+                    "name": "exec_cancel",
+                    "description": "Cancel a running shell job by job_id and terminate its worker process.",
+                    "inputSchema": s(serde_json::json!({"job_id": {"type": "string"}}), serde_json::json!(["job_id"]))
+                }));
+            }
+        }
+    }
+    val
 }

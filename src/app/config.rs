@@ -583,3 +583,25 @@ pub fn persist_hotkey(key: &str, spec: &str) {
 pub fn persist_bool_flag(key: &str, on: bool) {
     persist_ini_updates(&[(key, if on { "1".to_string() } else { "0".to_string() })]);
 }
+
+static SHELL_INI_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// mcp-shell.ini を読み込む。無ければ既定内容で作成する。
+pub fn load_shell_config() -> touchcursor_mcp::shell::ShellConfig {
+    let path = exe_dir().join("mcp-shell.ini");
+    if !path.exists() {
+        let _ = std::fs::write(&path, touchcursor_mcp::shell::DEFAULT_SHELL_INI);
+        crate::state::log_line(&format!("wrote default shell ini: {}", path.display()));
+    }
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    touchcursor_mcp::shell::parse_shell_ini(&text)
+}
+
+pub fn persist_shell_enabled(enabled: bool) {
+    let _guard = SHELL_INI_LOCK.lock().unwrap();
+    let path = exe_dir().join("mcp-shell.ini");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|_| touchcursor_mcp::shell::DEFAULT_SHELL_INI.to_string());
+    let val = if enabled { "1" } else { "0" }.to_string();
+    write_ini(&path, &ini::apply_updates(&text, &[("shell_enabled", val)]));
+}

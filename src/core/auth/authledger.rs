@@ -16,6 +16,9 @@ pub struct KeyEntry {
     pub added_at: String,
     /// "pairing" / "manual"
     pub source: String,
+    /// シェル実行の許可上限プロファイル ("read" | "work" | "admin")。
+    /// 省略・None はシェル実行不可
+    pub shell_profile: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +79,11 @@ pub fn parse(text: &str) -> Result<Ledger, String> {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string(),
+                shell_profile: k
+                    .get("shell_profile")
+                    .and_then(Value::as_str)
+                    .map(|x| x.trim().to_ascii_lowercase())
+                    .filter(|x| matches!(x.as_str(), "read" | "work" | "admin")),
             });
         }
     }
@@ -98,12 +106,15 @@ pub fn serialize(ledger: &Ledger) -> String {
         .keys
         .iter()
         .map(|k| {
-            json!({
-                "name": k.name,
-                "public_key": STANDARD.encode(k.key.to_bytes()),
-                "added_at": k.added_at,
-                "source": k.source,
-            })
+            let mut obj = serde_json::Map::new();
+            obj.insert("name".into(), json!(k.name));
+            obj.insert("public_key".into(), json!(STANDARD.encode(k.key.to_bytes())));
+            obj.insert("added_at".into(), json!(k.added_at));
+            obj.insert("source".into(), json!(k.source));
+            if let Some(p) = &k.shell_profile {
+                obj.insert("shell_profile".into(), json!(p));
+            }
+            Value::Object(obj)
         })
         .collect();
     let v = json!({
@@ -166,6 +177,7 @@ mod tests {
                 key,
                 added_at: "2026-12-12T08:40:00+09:00".into(),
                 source: "manual".into(),
+                shell_profile: Some("work".into()),
             }],
             tokens: vec![TokenEntry { name: "agy".into(), token_hash: "def".into(), added_at: "".into() }],
         };

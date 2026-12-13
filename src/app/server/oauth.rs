@@ -32,14 +32,14 @@ pub(super) fn handle_preflight_and_discovery(
 // CORS プリフライト: ブラウザ上のクライアントが /oauth/* と
 // Discovery を叩く前の OPTIONS。認証は要らない (実リクエスト
 // 側で Bearer / 承認ダイアログが守る)
-if profile.bearer_required && method == "OPTIONS"
+if profile.is_public && method == "OPTIONS"
     && (path_only.starts_with("/oauth/") || path_only.starts_with("/.well-known/"))
 {
     respond_extra(stream, "204 No Content", b"", "text/plain",
         &format!("{}Access-Control-Max-Age: 600\r\n", CORS_HEADERS));
     return true;
 }
-if profile.bearer_required && method == "GET" && (path_only == "/.well-known/oauth-protected-resource" || path_only == "/.well-known/oauth-authorization-server") {
+if profile.is_public && method == "GET" && (path_only == "/.well-known/oauth-protected-resource" || path_only == "/.well-known/oauth-authorization-server") {
     // Host は base URL へそのまま埋め込むので、形を絞る
     let host = find_header(headers, "host").trim().to_string();
     if !touchcursor_mcp::netprofile::valid_host_header(&host) {

@@ -210,6 +210,10 @@ pub struct Shared {
     /// 範囲選択オーバーレイの HWND (出ている間だけ)。F15 の
     /// 許可対象照合用 (範囲の囲い直しまで任せるため)
     pub region_overlay_hwnd: Mutex<i64>,
+    /// mcp-shell の有効/無効 (画面共有 sharing とは独立、mcp-shell.ini に保存)
+    pub shell_enabled: Mutex<bool>,
+    /// mcp-shell のワーカー・結果リングバッファ管理
+    pub shell_manager: std::sync::Arc<crate::shell_jobs::ShellManager>,
 }
 
 /// ピンの上限。これを超えたら追加せず状態行で通知する

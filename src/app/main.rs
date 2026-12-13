@@ -13,6 +13,8 @@ mod auth;
 mod picker;
 mod rpc;
 mod server;
+mod shell_helper;
+mod shell_jobs;
 mod stdio_proxy;
 mod state;
 mod tools;
@@ -33,6 +35,10 @@ fn main() {
     crashlog::install_panic_hook();
     if std::env::args().any(|a| a == "--stdio") {
         stdio_proxy::run();
+        return;
+    }
+    if std::env::args().any(|a| a == "--shell-helper") {
+        shell_helper::run();
         return;
     }
     // 窓を作る前に DPI 対応を宣言する (Per-Monitor V2)。スケーリング
@@ -62,6 +68,9 @@ fn main() {
     // ini が無ければ load_config が既定を書く (TouchCursorMCP自身の記録)。
     // 初回でもそのまま起動し、鍵は窓でのペアリング承認で登録する
     let loaded = load_config();
+    let shell_cfg = config::load_shell_config();
+    let shell_enabled_init = shell_cfg.enabled;
+    let shell_manager = Arc::new(shell_jobs::ShellManager::new(shell_cfg));
     // 更新で退避した *.old が残っていたら掃除する (前回プロセスは
     // 終わっているので、この時点なら消せる)
     updater::cleanup_stale_old();
@@ -156,6 +165,8 @@ fn main() {
         settings_hwnd: Mutex::new(0),
         color_dialog_hwnd: Mutex::new(0),
         region_overlay_hwnd: Mutex::new(0),
+        shell_enabled: Mutex::new(shell_enabled_init),
+        shell_manager,
         uia_view: Mutex::new(UiaViewState {
             seq: 0,
             snapshot: None,

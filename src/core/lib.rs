@@ -7,6 +7,7 @@ pub mod limits;
 pub mod logtext;
 pub mod net;
 pub mod scope;
+pub mod shell;
 pub mod trayimg;
 pub mod uia;
 pub mod update;

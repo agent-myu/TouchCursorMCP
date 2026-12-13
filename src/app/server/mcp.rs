@@ -16,6 +16,20 @@ use super::{find_header, log_auth_failure, now_unix_secs, respond};
 
 // ---------- HTTP / JSON-RPC ----------
 
+/// 認証済みの呼び出し元。tools/list の出し分けや exec の上限判定に使う
+#[derive(Clone, Debug)]
+pub enum Caller {
+    Key {
+        key_id: String,
+        name: String,
+        shell_profile: Option<touchcursor_mcp::shell::ShellProfile>,
+    },
+    Bearer {
+        #[allow(dead_code)]
+        name: String,
+    },
+}
+
 fn negotiate_protocol_version(req: &serde_json::Value) -> &'static str {
     let want = req.pointer("/params/protocolVersion").and_then(|v| v.as_str()).unwrap_or("");
     match want {
@@ -25,7 +39,7 @@ fn negotiate_protocol_version(req: &serde_json::Value) -> &'static str {
     }
 }
 
-pub fn handle_rpc(shared: &Shared, req: &serde_json::Value) -> Option<serde_json::Value> {
+pub fn handle_rpc(shared: &Shared, caller: &Caller, req: &serde_json::Value) -> Option<serde_json::Value> {
     let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
     let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
     if method.starts_with("notifications/") {
@@ -38,12 +52,12 @@ pub fn handle_rpc(shared: &Shared, req: &serde_json::Value) -> Option<serde_json
             "serverInfo": {"name": "TouchCursorMCP", "version": env!("CARGO_PKG_VERSION")}
         }),
         "ping" => serde_json::json!({}),
-        "tools/list" => tools_list(),
+        "tools/list" => tools_list(shared, caller),
         "tools/call" => {
             let params = req.get("params").cloned().unwrap_or(serde_json::json!({}));
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(serde_json::json!({}));
-            call_tool(shared, name, &args)
+            call_tool(shared, caller, name, &args)
         }
         _ => {
             return Some(serde_json::json!({
@@ -65,7 +79,7 @@ pub(super) fn handle_health(
     method: &str,
     path: &str,
     headers: &[(String, String)],
-    bearer_authed: bool,
+    bearer_name: Option<&str>,
 ) {
     // 生存確認。素性 (名前・版・起動モード) は認証が通った
     // ときだけ返す (C1): 標準口は既定で全インターフェース
@@ -76,7 +90,7 @@ pub(super) fn handle_health(
     // 返る情報も版数だけなので、リプレイ記録はしない
     // (時刻窓 120 秒の検証のみ)。署名が通らなければ無認証と
     // 同じ扱いで、詳細は出さない
-    let signed = !profile.bearer_required && !find_header(headers, "x-signature").trim().is_empty() && {
+    let signed = profile.allow_signature && !find_header(headers, "x-signature").trim().is_empty() && {
         let keys: Vec<_> = shared.keys.lock().unwrap().iter().map(|e| e.key).collect();
         let now = now_unix_secs() as i64;
         let ts: i64 = find_header(headers, "x-timestamp").parse().unwrap_or(0);
@@ -92,7 +106,11 @@ pub(super) fn handle_health(
                 now,
             )
     };
-    let body = if bearer_authed || signed {
+    if profile.is_public && bearer_name.is_none() && !signed {
+        respond(stream, "401 Unauthorized", b"unauthorized", "text/plain");
+        return;
+    }
+    let body = if bearer_name.is_some() || signed {
         serde_json::json!({
             "ok": true,
             "name": "TouchCursorMCP",
@@ -118,7 +136,7 @@ pub(super) fn handle_mcp_post(
     body: &[u8],
     peer: &str,
     has_signature: bool,
-    bearer_authed: bool,
+    bearer_name: Option<&str>,
 ) {
     // 署名のある経路では、JSON パースより先に署名検証と
     // リプレイ判定を済ませる (M-4 追補: ダミーの X-Signature
@@ -126,7 +144,8 @@ pub(super) fn handle_mcp_post(
     // 経路を閉じる。検証は生の本文だけでできる)。
     // 署名の無い経路は本文が 4KB 上限なので、先にパースして
     // ペアリングだけを受け、それ以外は 401 で落とす
-    if has_signature {
+    let mut key_caller: Option<Caller> = None;
+    if has_signature && profile.allow_signature {
         let keys: Vec<_> = shared.keys.lock().unwrap().iter().map(|e| e.key).collect();
         if keys.is_empty() {
             respond(stream, "503 Service Unavailable", b"no authorized keys configured", "text/plain");
@@ -169,6 +188,15 @@ pub(super) fn handle_mcp_post(
                 if let Ok(arr) = <[u8; 32]>::try_from(raw.as_slice()) {
                     if let Some(e) = shared.keys.lock().unwrap().iter().find(|e| e.key.to_bytes() == arr) {
                         set_caller_label(&e.name);
+                        let shell_profile = e
+                            .shell_profile
+                            .as_deref()
+                            .and_then(touchcursor_mcp::shell::ShellProfile::parse);
+                        key_caller = Some(Caller::Key {
+                            key_id: STANDARD.encode(arr),
+                            name: e.name.clone(),
+                            shell_profile,
+                        });
                     }
                 }
             }
@@ -210,7 +238,10 @@ pub(super) fn handle_mcp_post(
         respond(stream, "200 OK", &bytes, "application/json");
         return;
     }
-    if !has_signature && !bearer_authed {
+    let caller = match (key_caller, bearer_name) {
+        (Some(c), _) => c,
+        (None, Some(name)) => Caller::Bearer { name: name.to_string() },
+        (None, None) => {
         // 署名なしでペアリング以外は受けない。鍵が未登録の間は
         // 従来どおり 503 で「まず鍵を登録せよ」と分かる形にする
         if shared.keys.lock().unwrap().is_empty() {
@@ -219,9 +250,10 @@ pub(super) fn handle_mcp_post(
             log_auth_failure(&format!("unsigned request rejected (from {})", peer));
             respond(stream, "401 Unauthorized", b"unauthorized", "text/plain");
         }
-        return;
-    }
-    match handle_rpc(shared, &req) {
+            return;
+        }
+    };
+    match handle_rpc(shared, &caller, &req) {
         Some(res) => {
             let bytes = serde_json::to_vec(&res).unwrap_or_default();
             respond(stream, "200 OK", &bytes, "application/json");

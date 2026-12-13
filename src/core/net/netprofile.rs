@@ -21,8 +21,12 @@ pub struct ListenerProfile {
     pub bind: String,
     /// 待ち受けポート
     pub port: u16,
-    /// Bearer トークンの提示を必須にするか (公開口のみ)
-    pub bearer_required: bool,
+    /// 公開口かどうか (OAuth / Discovery / ヘッダ制限 / 接続上限の分岐用)
+    pub is_public: bool,
+    /// Bearer トークン認証を受け付けるか (公開口のみ)
+    pub allow_bearer: bool,
+    /// 登録鍵による署名認証を受け付けるか (標準口・公開口の両方)
+    pub allow_signature: bool,
     /// この口からペアリング申請 (pair_request / pair_status) を
     /// 受け付けるか
     pub allow_pairing: bool,
@@ -35,19 +39,24 @@ impl ListenerProfile {
             name: "main",
             bind: bind.to_string(),
             port,
-            bearer_required: false,
+            is_public: false,
+            allow_bearer: false,
+            allow_signature: true,
             allow_pairing: true,
         }
     }
 
-    /// 公開口（標準MCPクライアント用。ループバックにだけ bind し、
-    /// Bearer 認証を通ったものだけを後段へ進める)
+    /// 公開口（標準MCPクライアント用＋署名認証クライアント用。
+    /// ループバックにだけ bind し、Bearer または登録鍵の署名認証を
+    /// 通ったものだけを後段へ進める)
     pub fn public(port: u16) -> ListenerProfile {
         ListenerProfile {
             name: "public",
             bind: "127.0.0.1".to_string(),
             port,
-            bearer_required: true,
+            is_public: true,
+            allow_bearer: true,
+            allow_signature: true,
             allow_pairing: false,
         }
     }
@@ -315,11 +324,15 @@ mod tests {
         let m = ListenerProfile::main("0.0.0.0", 8377);
         assert_eq!(m.bind, "0.0.0.0");
         assert_eq!(m.port, 8377);
-        assert!(!m.bearer_required);
+        assert!(!m.is_public);
+        assert!(!m.allow_bearer);
+        assert!(m.allow_signature);
         assert!(m.allow_pairing);
         let p = ListenerProfile::public(8378);
         assert_eq!(p.bind, "127.0.0.1");
-        assert!(p.bearer_required);
+        assert!(p.is_public);
+        assert!(p.allow_bearer);
+        assert!(p.allow_signature);
         assert!(!p.allow_pairing);
     }
 
