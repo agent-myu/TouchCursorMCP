@@ -364,6 +364,22 @@ def main() -> None:
     if tool == "health":
         hurl = url.rsplit("/mcp", 1)[0] + "/health"
         hreq = urllib.request.Request(hurl, method="GET")
+        # 鍵があれば署名して、名前・版・モードまで返してもらう
+        # (無認証では {"ok":true} だけ)。鍵が無い・読めない場合は
+        # 無認証の生存確認として続ける
+        if os.path.exists(key_file):
+            try:
+                seed = load_seed(key_file)
+            except SystemExit:
+                seed = None
+            if seed is not None:
+                pub = ed25519_public_key(seed)
+                ts = int(time.time())
+                payload = f"{ts}\nGET\n/health\n{hashlib.sha256(b'').hexdigest()}".encode()
+                sig = ed25519_sign(seed, payload)
+                hreq.add_header("X-Key-Id", base64.b64encode(pub).decode())
+                hreq.add_header("X-Signature", base64.b64encode(sig).decode())
+                hreq.add_header("X-Timestamp", str(ts))
         try:
             with _OPENER.open(hreq, timeout=10) as resp:
                 print(resp.status, resp.read().decode())

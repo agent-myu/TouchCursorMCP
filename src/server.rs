@@ -371,17 +371,51 @@ pub fn handle_conn(
         }
     }
     if method == "GET" && path == "/health" {
-        // 生存確認に加え、接続前に相手の素性 (名前・版・起動
-        // モード) を確認できるようにする (C1)。ポート競合時に
-        // 別物を掴んでいないかの切り分けと、skill の新しさと
-        // サーバー版の突き合わせに使う。公開口では Bearer を
-        // 通った後でしかここへ来ない
-        let body = serde_json::json!({
-            "ok": true,
-            "name": "TouchCursorMCP",
-            "version": env!("CARGO_PKG_VERSION"),
-            "mode": if shared.standalone { "standalone" } else { "companion" },
-        });
+        // 生存確認。素性 (名前・版・起動モード) は認証が通った
+        // ときだけ返す (C1): 標準口は既定で全インターフェース
+        // 待ち受けなので、無認証で版数を出すと LAN から古い版を
+        // 使っていることが分かってしまう。認証は Bearer (公開口)
+        // か、登録鍵による署名 (標準口。署名対象は通常どおり
+        // "時刻\nGET\n/health\n空本文の SHA-256")。読み取り専用で
+        // 返る情報も版数だけなので、リプレイ記録はしない
+        // (時刻窓 120 秒の検証のみ)。署名が通らなければ無認証と
+        // 同じ扱いで、詳細は出さない
+        let header = |name: &str| {
+            headers
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
+        let signed = !profile.bearer_required && {
+            let keys: Vec<_> = shared.keys.lock().unwrap().iter().map(|e| e.key).collect();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let ts: i64 = header("x-timestamp").parse().unwrap_or(0);
+            !keys.is_empty()
+                && auth::verify(
+                    &keys,
+                    &header("x-key-id"),
+                    &header("x-signature"),
+                    ts,
+                    &method,
+                    &path,
+                    b"",
+                    now,
+                )
+        };
+        let body = if bearer_authed || signed {
+            serde_json::json!({
+                "ok": true,
+                "name": "TouchCursorMCP",
+                "version": env!("CARGO_PKG_VERSION"),
+                "mode": if shared.standalone { "standalone" } else { "companion" },
+            })
+        } else {
+            serde_json::json!({"ok": true})
+        };
         respond(&mut stream, "200 OK", body.to_string().as_bytes(), "application/json");
         return;
     }

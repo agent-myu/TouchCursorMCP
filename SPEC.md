@@ -1,4 +1,4 @@
-# TouchCursorMCP 仕様 (v0.24.1-rc.5)
+# TouchCursorMCP 仕様 (v0.24.1-rc.6)
 
 TouchCursor とは別プロジェクトの拡張。AIエージェントがこの PC を画面を見ながら
 操作するための橋。設計の経緯は TouchCursor ゴール側の
@@ -209,11 +209,12 @@ TouchCursor とは別プロジェクトの拡張。AIエージェントがこの
     （標準口は署名必須、公開口は Bearer 可。下記）
   - POST /mcp … pair_request / pair_status（ペアリング用、認証なし。
     標準口のみ）
-  - GET /health … 認証なしの生存確認（公開口では Bearer 必須）。
-    応答は `{"ok":true,"name":"TouchCursorMCP","version":"…",
-    "mode":"standalone"|"companion"}` で、接続前に相手の素性と
-    版を確認できる（ポート競合時の切り分け、skill との版の
-    突き合わせ用）
+  - GET /health … 生存確認（公開口では Bearer 必須）。無認証では
+    `{"ok":true}` のみ。認証が通ったとき（公開口の Bearer、または
+    標準口で登録鍵の署名。署名対象は `時刻\nGET\n/health\n
+    空本文のSHA-256`）だけ `name`／`version`／`mode`
+    （`standalone`|`companion`）も返す。標準口は既定で全
+    インターフェース待ち受けのため、版数を無認証で出さない
   - initialize の protocolVersion は 2025-06-18 / 2025-03-26 /
     2024-11-05 でネゴシエーションする。notifications/* は
     202 で受けて返事しない。GET / DELETE /mcp は 405

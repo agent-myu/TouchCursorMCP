@@ -285,10 +285,19 @@ fn main() {
         return;
     }
 
-    // --- health: 認証なし ---
+    // --- health: 鍵があれば署名して詳細 (名前・版・モード) まで
+    // 返してもらう。無ければ無認証の生存確認のみ ---
     if positional[0] == "health" {
         let health_url = url.replace("/mcp", "/health");
-        match http_raw(&health_url, "GET", &[], b"") {
+        let mut headers: Vec<(&str, String)> = Vec::new();
+        if let Ok(seed) = read_seed(&key_file) {
+            let ts = now_secs();
+            let (pub_b64, sig_b64) = auth::sign(&seed, ts, "GET", "/health", b"");
+            headers.push(("X-Key-Id", pub_b64));
+            headers.push(("X-Signature", sig_b64));
+            headers.push(("X-Timestamp", ts.to_string()));
+        }
+        match http_raw(&health_url, "GET", &headers, b"") {
             Ok((status, body)) => {
                 println!("{} {}", status, String::from_utf8_lossy(&body));
             }
