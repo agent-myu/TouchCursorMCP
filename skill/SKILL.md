@@ -1,9 +1,8 @@
 # Operate the user's Windows PC via TouchCursorMCP
 
-Use this when the user asks myu to look at or operate their Windows PC
-(the Surface Go 3) through the TouchCursorMCP bridge
-(repo: agent-myu/TouchCursorMCP; design notes in
-`~/workspace/goals/touch-cursor-rust-touch-app/files/TouchCursor-MCP構想.md`).
+Use this when the user asks you to look at or operate their Windows PC
+through TouchCursorMCP (repo: agent-myu/TouchCursorMCP). For the
+general operating notes, see `docs/FOR-AI.md` in that repo.
 
 ## Preconditions
 
@@ -12,18 +11,18 @@ Use this when the user asks myu to look at or operate their Windows PC
   seed in a local file outside this repo; the client reads it from
   there).
   If the key is not registered yet, run the client's `pair` command:
-  the bridge shows a 6-digit code on the PC, the user compares it with
+  TouchCursorMCP shows a 6-digit code on the PC, the user compares it with
   the code the client prints and clicks 許可 — no ini editing needed.
-- The bridge is reachable from the operator's machine, by whichever
+- TouchCursorMCP is reachable from the operator's machine, by whichever
   route that environment allows:
   - **localhost** — the client runs on the PC itself, or an SSH tunnel
-    forwards the bridge port (8377) to the operator's machine; the
+    forwards the standard port (8377) to the operator's machine; the
     default `TCMCP_URL` then works unchanged.
   - **Direct** — set `TCMCP_URL` to the PC's Tailscale/LAN address.
   - **Via proxy** — the client honours `http_proxy` / `https_proxy`,
     for environments that can only reach tailnet (100.x) addresses
     through a tunnel proxy.
-  Check `health` first and say plainly when the bridge is unreachable
+  Check `health` first and say plainly when TouchCursorMCP is unreachable
   instead of guessing.
 - While connected, TouchCursor shows "MCP中" and the user can take back
   control at any moment from its tray ("MCPを終了"). The local user
@@ -32,7 +31,7 @@ Use this when the user asks myu to look at or operate their Windows PC
 ## Public port (for standard MCP clients)
 
 Besides the standard port (8377, Ed25519 signature — the default
-for operators who can hold a key), the bridge can listen on a
+for operators who can hold a key), TouchCursorMCP can listen on a
 public port (default `127.0.0.1:8378`) for standard MCP clients
 that cannot sign. It is disabled by default; the owner enables it
 in the picker's "公開" tab, and the change takes effect after a
@@ -40,7 +39,7 @@ restart. The port binds loopback only, so reaching it from
 elsewhere is the owner's setup — typically `tailscale serve`
 (tailnet-only); `tailscale funnel` (internet) only when a client
 outside the tailnet needs it. When the public port is not in use,
-turn that forwarding off too: if the bridge is stopped while the
+turn that forwarding off too: if TouchCursorMCP is stopped while the
 forwarding stays on, another local service that grabs the same
 port could be exposed unintentionally.
 
@@ -79,10 +78,10 @@ port could be exposed unintentionally.
   `pair_status` return JSON-RPC error -32000). Register keys via
   the tailnet (standard) port only.
 
-## Pairing from this VM: read the code from a log file
+## Pairing when command output is delayed: read the code from a log file
 
-In this environment, a command's output reaches myu only when the
-process exits — so running `pair` in the foreground hides the 6-digit
+In some agent environments, a command's output reaches you only when
+the process exits — so running `pair` in the foreground hides the 6-digit
 code until the pairing is already over. The PC dialog expires after
 120 s, and an expiry (or a denial) starts a 60 s cooldown before the
 next `pair_request` is accepted. One pairing was lost to exactly this
@@ -94,7 +93,7 @@ and show it to the user immediately so they can compare it with the
 PC dialog and click 許可 in time:
 
 ```text
-python3 -u .../mcp_call.py pair '{"name":"myu"}' > /tmp/pair.log 2>&1   # background
+python3 -u .../mcp_call.py pair '{"name":"<your agent name>"}' > /tmp/pair.log 2>&1   # background
 sleep 4; cat /tmp/pair.log   # → "pairing code: NNNNNN"
 ```
 
@@ -105,7 +104,7 @@ Run with plain `python3` — the client is standard-library only
 PyNaCl / venv is needed):
 
 ```text
-python3 ~/workspace/custom-skills/touchcursor-mcp/scripts/mcp_call.py [--url URL] [--key-file PATH] <tool> [json-args]
+python3 scripts/mcp_call.py [--url URL] [--key-file PATH] <tool> [json-args]
 ```
 
 The key defaults to the dedicated seed file `~/.ssh/mcp_ed25519_seed`
@@ -188,8 +187,9 @@ scope boundary was switched since your last call — re-orient
 (list_windows / screenshot) before acting on old coordinates.
 The client prints it as a JSON line after the content.
 
-Screenshots are saved under `~/workspace/touchcursor-mcp-shots/` and the
-script prints the path — read that file to actually see the screen.
+Screenshots are saved under `~/workspace/touchcursor-mcp-shots/` by
+default and the script prints the path — read that file to actually
+see the screen.
 
 Partial captures: `screenshot` and `screenshot_window` accept optional
 `{"x": .., "y": .., "w": .., "h": ..}` (each element optional; omitted
@@ -258,7 +258,7 @@ minimized window returns an error instead of a black image.
 UI Automation (`ui_list` / `ui_detail` / `ui_invoke`): these read the
 OS element tree instead of pixels, so they can see elements that are
 covered by other windows or scrolled off-screen. That is exactly why
-they sit behind two owner checkboxes in the bridge window, both off
+they sit behind two owner checkboxes in the TouchCursorMCP window, both off
 by default: "読取を有効にする" (read) gates `ui_list` / `ui_detail`,
 and "操作を有効にする" (operate) additionally gates `ui_invoke`.
 Operate is subordinate to read: turning read off also unchecks and
@@ -272,7 +272,7 @@ for reading or operation while minimized. The one thing that can
 be done with them is bringing them to the front with `ui_invoke`
 action `"restore"`, and only when the owner has enabled
 "最小化中の窓を前面に移動可能にする" (allow bringing minimized
-windows to the front) in the bridge window. After a restore the
+windows to the front) in the TouchCursorMCP window. After a restore the
 normal scope rules judge the window by its real rectangle.
 Region scope works by a center rule: `ui_list` lists
 only windows overlapping the shared region, and `ui_detail` /
@@ -313,8 +313,8 @@ overlap the region).
 
 ## Working loop
 
-Secrets and `type_text`: the bridge keeps an audit log on the PC
-(console and the bridge window's log tab) that normally includes
+Secrets and `type_text`: TouchCursorMCP keeps an audit log on the PC
+(console and the TouchCursorMCP window's log tab) that normally includes
 what `type_text` typed (first 100 characters, plus the total
 length). When typing a password, a one-time code, or anything
 else secret, pass `"secure": true` — the log then records only
@@ -341,7 +341,7 @@ interleave with it.
 The IME behaviour is app-dependent (all verified 2026-12-05):
 - **Chrome**: the IMM layer is honoured. `ime_status` tracks the
   user's toggle (open flips, conversion mode follows), and the
-  bridge's close-while-typing makes katakana land clean even with
+  TouchCursorMCP's close-while-typing makes katakana land clean even with
   the IME on, restoring the IME afterwards.
 - **New Notepad**: the IMM layer is ignored. `ime_status` does NOT
   track the real TSF-side state (it read open/hiragana while the app
@@ -351,7 +351,7 @@ The IME behaviour is app-dependent (all verified 2026-12-05):
 - **Consoles (PowerShell)**: text always lands unchanged.
 
 The reliable way to control the IME state is the toggle key itself:
-`key: "kanji"` (bridge v0.4.4+) sends the hankaku/zenkaku key through
+`key: "kanji"` (TouchCursorMCP v0.4.4+) sends the hankaku/zenkaku key through
 the real input path and flips the TSF-side state even in the new
 Notepad — verified both ways (tray indicator A <-> あ, and typing
 composing or not accordingly). Caveat: while an IME composition is
@@ -375,6 +375,6 @@ captured through the cover.
 - Never type passwords, one-time codes, or payment details, and stop
   and report if a UAC prompt, payment screen, or anything unexpected
   appears (the secure desktop cannot be captured or driven anyway).
-- The bridge enforces the sharing scope from its ini (`scope=window`
+- TouchCursorMCP enforces the sharing scope from its ini (`scope=window`
   restricts captures and clicks to one shared window). Respect refusals;
   widening the scope is the user's change to make on the PC.

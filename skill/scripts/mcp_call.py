@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""TouchCursorMCP を myu 側から呼ぶクライアント。
+"""TouchCursorMCP をエージェント側から呼ぶクライアント。
 
 使い方:
   mcp_call.py health
-  mcp_call.py pair [{"name":"myu"}]
+  mcp_call.py pair [{"name":"<your agent name>"}]
   mcp_call.py list_windows
   mcp_call.py screenshot
   mcp_call.py screenshot_window '{"title_contains":"メモ帳"}'
@@ -22,7 +22,7 @@ nyans の tc_mcp.py 由来) なので PyNaCl は不要。
 pair は初回の鍵登録: TouchCursorMCPに要求を送り、コードを表示するので、
 PC の画面のコードと一致を確認して「許可」を押してもらう。
 screenshot 系は画像を ~/workspace/touchcursor-mcp-shots/ に保存し、
-そのパスを表示する (myu はそれを読んで画面を見る)。
+そのパスを表示する (エージェントはそれを読んで画面を見る)。
 保存した画像がたまったら (100 件以上または 50MB 以上)、保存のたびに
 蓄積を知らせる notice を出すので、ユーザーに古いものを消してよいか
 尋ねること。自動では消さない。断られたらしばらく再通知しない
