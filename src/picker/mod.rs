@@ -1331,8 +1331,11 @@ pub fn run(shared: Arc<Shared>) {
             for (sec_id, sec_name, rows) in OP_SECTIONS {
                 child(hwnd, "STATIC", sec_name, 0, 16, y, 368, 20, *sec_id);
                 y += 20;
-                for row in *rows {
-                    child(hwnd, "STATIC", row.name, 0, 16, y + 2, 150, 17, row.row_id);
+                for (i, row) in rows.iter().enumerate() {
+                    // 節の下の行はツリー記号でぶら下げる (操作盤の
+                    // 表示だけ。トレイメニューの文言には付けない)
+                    let mark = if i + 1 == rows.len() { "┗ " } else { "┣ " };
+                    child(hwnd, "STATIC", &format!("{}{}", mark, row.name), 0, 16, y + 2, 152, 17, row.row_id);
                     child(hwnd, "BUTTON", &op_exec_text(row.exec_id), 0, 170, y, 44, 20, row.exec_id);
                     let tray_check = child(hwnd, "BUTTON", "", 0x00000003, 218, y, 20, 20, row.tray_id); // BS_AUTOCHECKBOX
                     if tray_show_value(row.tray_key) {
