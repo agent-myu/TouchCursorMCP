@@ -498,7 +498,6 @@ pub(super) unsafe fn open_color_dialog(owner: Hwnd) {
         return;
     }
     *COLOR_HWND.lock().unwrap() = dlg;
-    set_dark_titlebar(dlg, system_dark_mode());
     // 色ボタンは右側に 2x2 (4マス目は強調枠の太さ)
     child(dlg, "BUTTON", "枠色", 0, 216, 20, 60, 32, ID_CALLOUT_COLOR);
     child(dlg, "BUTTON", "地色", 0, 284, 20, 60, 32, ID_CALLOUT_BG);
