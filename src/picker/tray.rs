@@ -195,6 +195,8 @@ pub(super) unsafe fn tray_remove(hwnd: Hwnd) {
 /// 文言・トレイ表示キー・ホットキーが両者でズレない
 pub(super) struct OpRow {
     pub name: &'static str,
+    /// ツリー記号 (┣／┗) ラベルの ID (固定行は 0 = 記号なし)
+    pub mark_id: i32,
     pub row_id: i32,
     pub exec_id: i32,
     pub tray_id: i32,
@@ -209,27 +211,27 @@ pub(super) struct OpRow {
 /// (節見出しID, 節名, 行の並び)
 pub(super) const OP_SECTIONS: &[(i32, &str, &[OpRow])] = &[
     (ID_HK_SEC_SHARE, "共有", &[
-        OpRow { name: "共有を開始（前回範囲）", row_id: ID_HK_ROW_START, exec_id: ID_HK_EXEC_START, tray_id: ID_HK_TRAY_START, tray_key: "tray_show_start", hotkey_id: HOTKEY_ID_START, tray_cmd: ID_TRAY_START },
-        OpRow { name: "共有を止める", row_id: ID_HK_ROW_STOP, exec_id: ID_HK_EXEC_STOP, tray_id: ID_HK_TRAY_STOP, tray_key: "tray_show_stop", hotkey_id: HOTKEY_ID_KILL, tray_cmd: ID_TRAY_STOP },
-        OpRow { name: "範囲選択", row_id: ID_HK_ROW_REGION, exec_id: ID_HK_EXEC_REGION, tray_id: ID_HK_TRAY_REGION, tray_key: "tray_show_region", hotkey_id: HOTKEY_ID_REGION, tray_cmd: ID_TRAY_REGION },
-        OpRow { name: "ピンを追加", row_id: ID_HK_ROW_PIN, exec_id: ID_PIN_ADD, tray_id: ID_HK_TRAY_PIN, tray_key: "tray_show_pin", hotkey_id: HOTKEY_ID_PIN, tray_cmd: ID_TRAY_PIN_ADD },
-        OpRow { name: "ピン・吹き出しをすべて消す", row_id: ID_HK_ROW_CLEAR, exec_id: ID_HK_EXEC_CLEAR, tray_id: ID_HK_TRAY_CLEAR, tray_key: "tray_show_clear", hotkey_id: HOTKEY_ID_CLEAR, tray_cmd: ID_TRAY_CLEAR },
-        OpRow { name: "吹き出しをキャプチャに含める", row_id: ID_HK_ROW_CAPTURE, exec_id: ID_HK_EXEC_CAPTURE, tray_id: ID_HK_TRAY_CAPTURE, tray_key: "tray_show_capture", hotkey_id: HOTKEY_ID_CAPTURE, tray_cmd: ID_TRAY_CAPTURE },
+        OpRow { name: "共有を開始（前回範囲）", mark_id: ID_HK_MARK_START, row_id: ID_HK_ROW_START, exec_id: ID_HK_EXEC_START, tray_id: ID_HK_TRAY_START, tray_key: "tray_show_start", hotkey_id: HOTKEY_ID_START, tray_cmd: ID_TRAY_START },
+        OpRow { name: "共有を止める", mark_id: ID_HK_MARK_STOP, row_id: ID_HK_ROW_STOP, exec_id: ID_HK_EXEC_STOP, tray_id: ID_HK_TRAY_STOP, tray_key: "tray_show_stop", hotkey_id: HOTKEY_ID_KILL, tray_cmd: ID_TRAY_STOP },
+        OpRow { name: "範囲選択", mark_id: ID_HK_MARK_REGION, row_id: ID_HK_ROW_REGION, exec_id: ID_HK_EXEC_REGION, tray_id: ID_HK_TRAY_REGION, tray_key: "tray_show_region", hotkey_id: HOTKEY_ID_REGION, tray_cmd: ID_TRAY_REGION },
+        OpRow { name: "ピンを追加", mark_id: ID_HK_MARK_PIN, row_id: ID_HK_ROW_PIN, exec_id: ID_PIN_ADD, tray_id: ID_HK_TRAY_PIN, tray_key: "tray_show_pin", hotkey_id: HOTKEY_ID_PIN, tray_cmd: ID_TRAY_PIN_ADD },
+        OpRow { name: "ピン・吹き出しをすべて消す", mark_id: ID_HK_MARK_CLEAR, row_id: ID_HK_ROW_CLEAR, exec_id: ID_HK_EXEC_CLEAR, tray_id: ID_HK_TRAY_CLEAR, tray_key: "tray_show_clear", hotkey_id: HOTKEY_ID_CLEAR, tray_cmd: ID_TRAY_CLEAR },
+        OpRow { name: "吹き出しをキャプチャに含める", mark_id: ID_HK_MARK_CAPTURE, row_id: ID_HK_ROW_CAPTURE, exec_id: ID_HK_EXEC_CAPTURE, tray_id: ID_HK_TRAY_CAPTURE, tray_key: "tray_show_capture", hotkey_id: HOTKEY_ID_CAPTURE, tray_cmd: ID_TRAY_CAPTURE },
     ]),
     (ID_HK_SEC_UIA, "UIA", &[
-        OpRow { name: "読取を有効にする", row_id: ID_HK_ROW_UIA_READ, exec_id: ID_HK_EXEC_UIA_READ, tray_id: ID_HK_TRAY_UIA_READ, tray_key: "tray_show_uia_read", hotkey_id: 0, tray_cmd: ID_TRAY_UIA_READ },
-        OpRow { name: "操作を有効にする", row_id: ID_HK_ROW_UIA_INVOKE, exec_id: ID_HK_EXEC_UIA_INVOKE, tray_id: ID_HK_TRAY_UIA_INVOKE, tray_key: "tray_show_uia_invoke", hotkey_id: 0, tray_cmd: ID_TRAY_UIA_INVOKE },
-        OpRow { name: "最小化窓の前面化を許可", row_id: ID_HK_ROW_UIA_MIN, exec_id: ID_HK_EXEC_UIA_MIN, tray_id: ID_HK_TRAY_UIA_MIN, tray_key: "tray_show_uia_minimized", hotkey_id: 0, tray_cmd: ID_TRAY_UIA_MIN },
+        OpRow { name: "読取を有効にする", mark_id: ID_HK_MARK_UIA_READ, row_id: ID_HK_ROW_UIA_READ, exec_id: ID_HK_EXEC_UIA_READ, tray_id: ID_HK_TRAY_UIA_READ, tray_key: "tray_show_uia_read", hotkey_id: 0, tray_cmd: ID_TRAY_UIA_READ },
+        OpRow { name: "操作を有効にする", mark_id: ID_HK_MARK_UIA_INVOKE, row_id: ID_HK_ROW_UIA_INVOKE, exec_id: ID_HK_EXEC_UIA_INVOKE, tray_id: ID_HK_TRAY_UIA_INVOKE, tray_key: "tray_show_uia_invoke", hotkey_id: 0, tray_cmd: ID_TRAY_UIA_INVOKE },
+        OpRow { name: "最小化窓の前面化を許可", mark_id: ID_HK_MARK_UIA_MIN, row_id: ID_HK_ROW_UIA_MIN, exec_id: ID_HK_EXEC_UIA_MIN, tray_id: ID_HK_TRAY_UIA_MIN, tray_key: "tray_show_uia_minimized", hotkey_id: 0, tray_cmd: ID_TRAY_UIA_MIN },
     ]),
     (ID_HK_SEC_LOG, "ログ", &[
-        OpRow { name: "コンソールを表示する", row_id: ID_HK_ROW_LOG, exec_id: ID_HK_EXEC_LOG, tray_id: ID_HK_TRAY_LOG, tray_key: "tray_show_log", hotkey_id: 0, tray_cmd: ID_TRAY_CONSOLE },
+        OpRow { name: "コンソールを表示する", mark_id: ID_HK_MARK_LOG, row_id: ID_HK_ROW_LOG, exec_id: ID_HK_EXEC_LOG, tray_id: ID_HK_TRAY_LOG, tray_key: "tray_show_log", hotkey_id: 0, tray_cmd: ID_TRAY_CONSOLE },
     ]),
 ];
 
 /// トレイ固定表示の行 (操作盤では実行ボタンも押せる)
 pub(super) const OP_FIXED_ROWS: &[OpRow] = &[
-    OpRow { name: "共有の設定を開く", row_id: ID_HK_ROW_OPEN, exec_id: ID_HK_EXEC_OPEN, tray_id: ID_HK_TRAY_OPEN, tray_key: "", hotkey_id: HOTKEY_ID_OPEN, tray_cmd: ID_TRAY_OPEN },
-    OpRow { name: "終了", row_id: ID_HK_ROW_EXIT, exec_id: ID_HK_EXEC_EXIT, tray_id: ID_HK_TRAY_EXIT, tray_key: "", hotkey_id: 0, tray_cmd: ID_TRAY_EXIT },
+    OpRow { name: "共有の設定を開く", mark_id: 0, row_id: ID_HK_ROW_OPEN, exec_id: ID_HK_EXEC_OPEN, tray_id: ID_HK_TRAY_OPEN, tray_key: "", hotkey_id: HOTKEY_ID_OPEN, tray_cmd: ID_TRAY_OPEN },
+    OpRow { name: "終了", mark_id: 0, row_id: ID_HK_ROW_EXIT, exec_id: ID_HK_EXEC_EXIT, tray_id: ID_HK_TRAY_EXIT, tray_key: "", hotkey_id: 0, tray_cmd: ID_TRAY_EXIT },
 ];
 
 /// トグル行の現在値 (トグルでない行は None)

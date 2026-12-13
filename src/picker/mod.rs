@@ -199,9 +199,11 @@ const ID_PIN_LABEL: i32 = 295;
 const ID_PIN_CHANGE: i32 = 296;
 /// 「ピンを追加」ボタン (操作タブ、共有中のみ有効)
 const ID_PIN_ADD: i32 = 297;
-/// 「操作」タブ: 列見出し (実行／表示／ホットキー) と各行
+/// 「操作」タブ: 列見出し (実行／ホットキー) と各行。
+/// トレイ表示チェックは行名の前に置くので、見出しの代わりに
+/// 左端へ「☑ はトレイに表示」の凡例を出す
 const ID_HK_HEADING_EXEC: i32 = 310;
-const ID_HK_HEADING_TRAY: i32 = 329;
+const ID_HK_LEGEND_TRAY: i32 = 329;
 const ID_HK_HEADING_HOTKEY: i32 = 330;
 const ID_HK_TRAY_STOP: i32 = 311;
 const ID_HK_TRAY_PIN: i32 = 312;
@@ -263,6 +265,18 @@ const ID_HK_TRAY_UIA_MIN: i32 = 592;
 const ID_HK_ROW_LOG: i32 = 600;
 const ID_HK_EXEC_LOG: i32 = 601;
 const ID_HK_TRAY_LOG: i32 = 602;
+/// 節配下の行のツリー記号 (┣／┗) ラベル。行名・チェックとは
+/// 別コントロールなので専用 ID を持つ (固定行は記号なし = 0)
+const ID_HK_MARK_START: i32 = 640;
+const ID_HK_MARK_STOP: i32 = 641;
+const ID_HK_MARK_REGION: i32 = 642;
+const ID_HK_MARK_PIN: i32 = 643;
+const ID_HK_MARK_CLEAR: i32 = 644;
+const ID_HK_MARK_CAPTURE: i32 = 645;
+const ID_HK_MARK_UIA_READ: i32 = 646;
+const ID_HK_MARK_UIA_INVOKE: i32 = 647;
+const ID_HK_MARK_UIA_MIN: i32 = 648;
+const ID_HK_MARK_LOG: i32 = 649;
 /// 固定行 (共有の設定を開く／終了) の実行ボタン
 const ID_HK_EXEC_OPEN: i32 = 631;
 const ID_HK_EXEC_EXIT: i32 = 632;
@@ -270,7 +284,10 @@ const ID_OPEN_LABEL: i32 = 633;
 const ID_OPEN_CHANGE: i32 = 634;
 /// 操作タブの全コントロール (apply_tab の表示切替用)
 const HK_ALL_IDS: &[i32] = &[
-    ID_HK_HEADING_EXEC, ID_HK_HEADING_TRAY, ID_HK_HEADING_HOTKEY,
+    ID_HK_HEADING_EXEC, ID_HK_LEGEND_TRAY, ID_HK_HEADING_HOTKEY,
+    ID_HK_MARK_START, ID_HK_MARK_STOP, ID_HK_MARK_REGION, ID_HK_MARK_PIN,
+    ID_HK_MARK_CLEAR, ID_HK_MARK_CAPTURE, ID_HK_MARK_UIA_READ,
+    ID_HK_MARK_UIA_INVOKE, ID_HK_MARK_UIA_MIN, ID_HK_MARK_LOG,
     ID_HK_SEC_SHARE, ID_HK_SEC_UIA, ID_HK_SEC_LOG,
     ID_HK_ROW_START, ID_HK_EXEC_START, ID_HK_TRAY_START, ID_START_LABEL, ID_START_CHANGE,
     ID_HK_ROW_STOP, ID_HK_EXEC_STOP, ID_HK_TRAY_STOP, ID_KILL_LABEL, ID_KILL_CHANGE,
@@ -1323,12 +1340,15 @@ pub fn run(shared: Arc<Shared>) {
         // トレイメニューはタブ別サブメニューでこの写し。
         // 設定を開く／終了は
         // トレイから消せると戻る導線が無くなるので固定オン
-        // 列見出しは各列の左端に揃える (実行 x=170 / 表示 x=218 /
-        // ホットキー x=244)。行名の列に見出しは付けない。
-        // ホットキー表示は 3 キー組み合わせでも切れないよう幅 90
-        child(hwnd, "STATIC", "実行", 0, 170, 44, 44, 15, ID_HK_HEADING_EXEC);
-        child(hwnd, "STATIC", "表示", 0, 218, 44, 50, 15, ID_HK_HEADING_TRAY);
-        child(hwnd, "STATIC", "ホットキー", 0, 244, 44, 90, 15, ID_HK_HEADING_HOTKEY);
+        // トレイ表示チェックは行名の前 (ツリー記号の直後) に置く:
+        // 「┣ ☑ 共有を開始」。列は 記号 x=16 / チェック x=33 /
+        // 行名 x=51 (幅148、最長行が切れない幅) / 実行 x=202 /
+        // ホットキー x=239 (幅95、3 キー組み合わせでも切れない) /
+        // 変更 x=338。見出しは実行・ホットキーだけを各列の左端に
+        // 揃え、左端にはチェックの凡例を出す
+        child(hwnd, "STATIC", "☑ はトレイに表示", 0, 16, 44, 170, 15, ID_HK_LEGEND_TRAY);
+        child(hwnd, "STATIC", "実行", 0, 202, 44, 34, 15, ID_HK_HEADING_EXEC);
+        child(hwnd, "STATIC", "ホットキー", 0, 239, 44, 95, 15, ID_HK_HEADING_HOTKEY);
         {
             // 行定義は tray.rs の OP_SECTIONS / OP_FIXED_ROWS
             // が単一ソース (トレイメニューも同じ定義から作る)
@@ -1339,31 +1359,33 @@ pub fn run(shared: Arc<Shared>) {
                 for (i, row) in rows.iter().enumerate() {
                     // 節の下の行はツリー記号でぶら下げる (操作盤の
                     // 表示だけ。トレイメニューの文言には付けない)
-                    let mark = if i + 1 == rows.len() { "┗ " } else { "┣ " };
-                    child(hwnd, "STATIC", &format!("{}{}", mark, row.name), 0, 16, y + 2, 152, 17, row.row_id);
-                    child(hwnd, "BUTTON", &op_exec_text(row.exec_id), 0, 170, y, 44, 20, row.exec_id);
-                    let tray_check = child(hwnd, "BUTTON", "", 0x00000003, 218, y, 20, 20, row.tray_id); // BS_AUTOCHECKBOX
+                    let mark = if i + 1 == rows.len() { "┗" } else { "┣" };
+                    child(hwnd, "STATIC", mark, 0, 16, y + 2, 15, 17, row.mark_id);
+                    let tray_check = child(hwnd, "BUTTON", "", 0x00000003, 33, y, 16, 20, row.tray_id); // BS_AUTOCHECKBOX
                     if tray_show_value(row.tray_key) {
                         SendMessageW(tray_check, BM_SETCHECK as u32, 1, 0);
                     }
+                    child(hwnd, "STATIC", row.name, 0, 51, y + 2, 148, 17, row.row_id);
+                    child(hwnd, "BUTTON", &op_exec_text(row.exec_id), 0, 202, y, 34, 20, row.exec_id);
                     if row.hotkey_id != 0 {
                         let def = HOTKEY_DEFS.iter().find(|d| d.0 == row.hotkey_id).unwrap();
-                        child(hwnd, "STATIC", &touchcursor_mcp::hotkey::display_hotkey(&hotkey_spec(row.hotkey_id)), 0, 244, y + 2, 90, 17, def.3);
+                        child(hwnd, "STATIC", &touchcursor_mcp::hotkey::display_hotkey(&hotkey_spec(row.hotkey_id)), 0, 239, y + 2, 95, 17, def.3);
                         child(hwnd, "BUTTON", "変更", 0, 338, y, 46, 20, def.4);
                     }
                     y += 26;
                 }
             }
-            // 固定行 (トレイ表示は切り替え不可、実行は押せる)
+            // 固定行 (ツリー記号なしでチェック＋行名を節の行に
+            // 揃える。トレイ表示は切り替え不可、実行は押せる)
             for row in OP_FIXED_ROWS {
-                child(hwnd, "STATIC", row.name, 0, 16, y + 2, 150, 17, row.row_id);
-                child(hwnd, "BUTTON", &op_exec_text(row.exec_id), 0, 170, y, 44, 20, row.exec_id);
-                let c = child(hwnd, "BUTTON", "", 0x00000003, 218, y, 20, 20, row.tray_id);
+                let c = child(hwnd, "BUTTON", "", 0x00000003, 33, y, 16, 20, row.tray_id);
                 SendMessageW(c, BM_SETCHECK as u32, 1, 0);
                 EnableWindow(c, 0);
+                child(hwnd, "STATIC", row.name, 0, 51, y + 2, 148, 17, row.row_id);
+                child(hwnd, "BUTTON", &op_exec_text(row.exec_id), 0, 202, y, 34, 20, row.exec_id);
                 if row.hotkey_id != 0 {
                     let def = HOTKEY_DEFS.iter().find(|d| d.0 == row.hotkey_id).unwrap();
-                    child(hwnd, "STATIC", &touchcursor_mcp::hotkey::display_hotkey(&hotkey_spec(row.hotkey_id)), 0, 244, y + 2, 90, 17, def.3);
+                    child(hwnd, "STATIC", &touchcursor_mcp::hotkey::display_hotkey(&hotkey_spec(row.hotkey_id)), 0, 239, y + 2, 95, 17, def.3);
                     child(hwnd, "BUTTON", "変更", 0, 338, y, 46, 20, def.4);
                 }
                 y += 26;
