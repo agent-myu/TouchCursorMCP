@@ -5,6 +5,11 @@ use std::sync::Mutex;
 pub struct Client { pub name: String, pub redirects: Vec<String> }
 pub struct Code { pub client_id: String, pub challenge: String, pub redirect: String, pub expires: u64 }
 
+/// DCR で受け付けるクライアント登録の上限。枠を埋められても
+/// 承認済みトークンの保持者は無影響で、新規登録ができなく
+/// なるだけなので、追い出しやレート制限はせず上限で拒否する
+pub const MAX_CLIENTS: usize = 10;
+
 pub static CLIENTS: Mutex<Option<HashMap<String, Client>>> = Mutex::new(None);
 pub static CODES: Mutex<Option<HashMap<String, Code>>> = Mutex::new(None);
 
@@ -16,6 +21,26 @@ pub fn valid_redirect(u: &str) -> bool {
 }
 pub fn urlencode(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{:02X}", b) }).collect() }
 pub static AUTHORIZE_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// authorize を拒否した後のクールダウン (秒)。ペアリングの
+/// 拒否後クールダウンと同じ考え方で、ダイアログ連打による
+/// うっかり承認を防ぐ。接続元では分けず全体に効かせる
+/// (serve 経由では接続元が一律になるため)
+pub const AUTHORIZE_COOLDOWN_SECS: u64 = 60;
+static AUTHORIZE_COOLDOWN_UNTIL: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+pub fn begin_authorize_cooldown() {
+    *AUTHORIZE_COOLDOWN_UNTIL.lock().unwrap() =
+        Some(std::time::Instant::now() + std::time::Duration::from_secs(AUTHORIZE_COOLDOWN_SECS));
+}
+
+pub fn authorize_in_cooldown() -> bool {
+    AUTHORIZE_COOLDOWN_UNTIL
+        .lock()
+        .unwrap()
+        .map(|t| std::time::Instant::now() < t)
+        .unwrap_or(false)
+}
 
 pub fn query_param(q: &str, key: &str) -> Option<String> {
     for part in q.split('&') {

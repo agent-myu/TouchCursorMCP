@@ -1,4 +1,4 @@
-# TouchCursorMCP 仕様 (v0.24.0-rc.1)
+# TouchCursorMCP 仕様 (v0.24.0-rc.2)
 
 TouchCursor とは別プロジェクトの拡張。AIエージェントがこの PC を画面を見ながら
 操作するための橋。設計の経緯は TouchCursor ゴール側の
@@ -214,7 +214,8 @@ TouchCursor とは別プロジェクトの拡張。AIエージェントがこの
     2024-11-05 でネゴシエーションする。notifications/* は
     202 で受けて返事しない。GET / DELETE /mcp は 405
     （SSE とセッション終了は提供しない）。Origin ヘッダ付きの
-    リクエストは 403（DNS リバインディング防止）
+    リクエストは 403（DNS リバインディング防止。公開口の
+    `/oauth/*` のみ免除、下記 CORS 参照）
 - 本文 (Content-Length) の上限は 1MB。上限を超えたら、認証の前に
   本文を読まずに 413 で切断する (巨大な長さを宣言してメモリを
   食わせる未認証 DoS への対策)。署名ヘッダの無いリクエスト
@@ -268,21 +269,34 @@ TouchCursor とは別プロジェクトの拡張。AIエージェントがこの
 - OAuth 2.1（公開口のみ。標準口では開かない）：
   - Discovery：`GET /.well-known/oauth-protected-resource` と
     `GET /.well-known/oauth-authorization-server`（未認証可。
-    base URL は Host ヘッダから `https://<host>` で構築）
+    base URL は Host ヘッダから `https://<host>` で構築。
+    Host は英数字・ドット・ハイフン＋任意のポートのみ許可し、
+    違反は 400。WWW-Authenticate へ埋め込む場合も同じ）
   - Dynamic Client Registration：`POST /oauth/register`。
     redirect_uris は https、または http://localhost /
     http://127.0.0.1 のみ。クライアント登録はメモリ上のみで
-    再起動で消え、上限 32 件
+    再起動で消え、上限 10 件（超えたら拒否。枠を埋められても
+    承認済みトークンの保持者は無影響で、新規登録ができなく
+    なるだけ、という割り切り）
   - 認可：`GET /oauth/authorize`。redirect_uri 完全一致と
     PKCE S256 が必須。PC 上に承認ダイアログを出し（同時 1 件
-    まで、競合時は 429）、許可されたら 60 秒有効・1 回
-    使い切りの code で 302 リダイレクトする。オーナーコード
-    のような入力はなく、承認はダイアログの OK のみ
+    まで、競合時は 429。承認待ちに制限時間はない）、
+    ダイアログにはクライアント名（自己申告である旨）・
+    リダイレクト先・接続元を表示する。拒否すると 60 秒の
+    クールダウンに入り、その間の authorize はダイアログを
+    出さず 429 で拒否する（連打によるうっかり承認への対策）。
+    許可されたら 60 秒有効・1 回使い切りの code で 302
+    リダイレクトする。オーナーコードのような入力はなく、
+    承認はダイアログの OK のみ
   - トークン：`POST /oauth/token`。grant_type /
     redirect_uri / client_id の一致と code_verifier の
     SHA-256（base64url）を検証し、アクセストークンを発行して
     クライアント名で台帳 `tokens[]` へハッシュ保存する。
     `expires_in` は付けない（無期限という実挙動と合わせる）
+  - CORS：`/oauth/*` と Discovery は Origin 検証を免除し、
+    `Access-Control-Allow-Origin: *` 等と OPTIONS プリフライト
+    応答を付ける（ブラウザ上のクライアント向け。発行は承認
+    ダイアログと PKCE で守る）。`/mcp` の Origin 拒否は維持
 - stdio プロキシ：`TouchCursorMCP.exe --stdio` で起動すると
   窓を出さず、標準 MCP クライアントから受けた JSON-RPC を
   Bearer 付きで公開口へ転送する。環境変数 `TCMCP_URL`

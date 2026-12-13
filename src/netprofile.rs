@@ -97,6 +97,44 @@ pub fn token_matches(presented: &str, stored_hash: &str) -> bool {
     a.ct_eq(b).into()
 }
 
+/// Host ヘッダが URL へそのまま埋め込める形か。公開口では
+/// Discovery の base URL と WWW-Authenticate に Host を
+/// `https://<host>` として埋め込むため、英数字・ドット・
+/// ハイフンからなるホスト名 (ラベル 1〜63 文字、全体
+/// 253 文字以内) と任意の `:ポート` (1〜65535) だけを
+/// 許可する。引用符・空白・スラッシュ等が混ざるとヘッダや
+/// URL の構造を壊せるので、違反は呼び出し側で 400 にする
+pub fn valid_host_header(host: &str) -> bool {
+    let host = host.trim();
+    if host.is_empty() || host.len() > 259 {
+        return false;
+    }
+    let name = match host.split_once(':') {
+        Some((name, port)) => {
+            // ポートは数字のみ・1〜65535 (先行ゼロは許す)
+            if port.is_empty()
+                || port.len() > 5
+                || !port.bytes().all(|b| b.is_ascii_digit())
+                || port.parse::<u32>().map_or(true, |n| !(1..=65535).contains(&n))
+            {
+                return false;
+            }
+            name
+        }
+        None => host,
+    };
+    if name.is_empty() || name.len() > 253 {
+        return false;
+    }
+    name.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
 /// Bearer トークン等の新規発行 (OS の乱数 24 バイトを hex 化
 /// した 48 文字)。乱数が取れなければ None
 pub fn generate_token() -> Option<String> {
@@ -296,6 +334,50 @@ mod tests {
         assert!(parse_public_enabled("1"));
         assert!(!parse_public_enabled("0"));
         assert!(!parse_public_enabled(""));
+    }
+
+    #[test]
+    fn host_header_validation() {
+        for ok in [
+            "example.com",
+            "host.tailnet.ts.net",
+            "localhost",
+            "127.0.0.1",
+            "example.com:8378",
+            "localhost:443",
+            "a-b.c-d.example:1",
+            "example.com:65535",
+        ] {
+            assert!(valid_host_header(ok), "{ok}");
+        }
+        for ng in [
+            "",
+            " ",
+            "exam ple.com",
+            "example.com/path",
+            "example.com\"",
+            "example.com\r\nX-Evil: 1",
+            "user@example.com",
+            "[::1]",
+            "[::1]:8378",
+            ".example.com",
+            "example.com.",
+            "example..com",
+            "-example.com",
+            "example-.com",
+            "example.com:",
+            "example.com:0",
+            "example.com:65536",
+            "example.com:abc",
+            "example.com:80:80",
+            "exam_ple.com",
+            "あ.example.com",
+        ] {
+            assert!(!valid_host_header(ng), "{ng:?}");
+        }
+        // ラベル長・全体長の上限
+        assert!(!valid_host_header(&format!("{}.com", "a".repeat(64))));
+        assert!(valid_host_header(&format!("{}.com", "a".repeat(63))));
     }
 
     #[test]

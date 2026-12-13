@@ -55,15 +55,31 @@ pub fn handle_rpc(shared: &Shared, req: &serde_json::Value) -> Option<serde_json
 }
 
 pub fn respond(stream: &mut TcpStream, status: &str, body: &[u8], content_type: &str) {
+    respond_extra(stream, status, body, content_type, "")
+}
+
+/// 追加ヘッダ付きの応答。`extra` は "名前: 値\r\n" の並び
+pub fn respond_extra(stream: &mut TcpStream, status: &str, body: &[u8], content_type: &str, extra: &str) {
     let head = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n",
         status,
         content_type,
+        extra,
         body.len()
     );
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(body);
     let _ = stream.flush();
+}
+
+/// OAuth / Discovery 応答用の CORS ヘッダ。ブラウザ上の MCP
+/// クライアントからも /oauth/token 等を使えるようにする。
+/// Cookie 等の資格情報は使わず、トークン発行は承認ダイアログ
+/// と PKCE で守られているため、Origin は絞らない
+const CORS_HEADERS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nAccess-Control-Expose-Headers: WWW-Authenticate\r\n";
+
+pub fn respond_cors(stream: &mut TcpStream, status: &str, body: &[u8], content_type: &str) {
+    respond_extra(stream, status, body, content_type, CORS_HEADERS);
 }
 
 /// 本文サイズの上限。これを超える Content-Length は、認証の前に
@@ -256,15 +272,30 @@ pub fn handle_conn(
     // OAuth 発行) が合わない接続は、/health を含めて何も
     // 見せずに落とす (存在自体を隠すのが役目)
     let (path_only, query) = match path.split_once('?') { Some((p,q))=>(p.to_string(),q.to_string()), None=>(path.clone(),String::new()) };
+    // CORS プリフライト: ブラウザ上のクライアントが /oauth/* と
+    // Discovery を叩く前の OPTIONS。認証は要らない (実リクエスト
+    // 側で Bearer / 承認ダイアログが守る)
+    if profile.bearer_required && method == "OPTIONS"
+        && (path_only.starts_with("/oauth/") || path_only.starts_with("/.well-known/"))
+    {
+        respond_extra(&mut stream, "204 No Content", b"", "text/plain",
+            &format!("{}Access-Control-Max-Age: 600\r\n", CORS_HEADERS));
+        return;
+    }
     if profile.bearer_required && method == "GET" && (path_only == "/.well-known/oauth-protected-resource" || path_only == "/.well-known/oauth-authorization-server") {
+        // Host は base URL へそのまま埋め込むので、形を絞る
         let host = headers.iter().find(|(k,_)| k=="host").map(|(_,v)| v.trim().to_string()).unwrap_or_default();
+        if !touchcursor_mcp::netprofile::valid_host_header(&host) {
+            respond_cors(&mut stream, "400 Bad Request", b"invalid host", "text/plain");
+            return;
+        }
         let base = format!("https://{}", host);
         let body = if path_only.contains("protected") {
             serde_json::json!({"resource": format!("{}/mcp", base), "authorization_servers": [base]})
         } else {
             serde_json::json!({"issuer": base, "authorization_endpoint": format!("{}/oauth/authorize", base), "token_endpoint": format!("{}/oauth/token", base), "registration_endpoint": format!("{}/oauth/register", base), "response_types_supported": ["code"], "grant_types_supported": ["authorization_code"], "code_challenge_methods_supported": ["S256"]})
         };
-        respond(&mut stream, "200 OK", body.to_string().as_bytes(), "application/json");
+        respond_cors(&mut stream, "200 OK", body.to_string().as_bytes(), "application/json");
         return;
     }
     let mut bearer_authed = false;
@@ -318,8 +349,13 @@ pub fn handle_conn(
                 }
                 RefusalLogEvent::Suppressed => {}
             }
+            // Host は WWW-Authenticate へ埋め込むので、形を絞る
             let host = headers.iter().find(|(k,_)| k=="host").map(|(_,v)| v.trim().to_string()).unwrap_or_default();
-            let head = format!("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer resource_metadata=\"https://{}/.well-known/oauth-protected-resource\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", host);
+            if !touchcursor_mcp::netprofile::valid_host_header(&host) {
+                respond_cors(&mut stream, "400 Bad Request", b"invalid host", "text/plain");
+                return;
+            }
+            let head = format!("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer resource_metadata=\"https://{}/.well-known/oauth-protected-resource\"\r\n{}Content-Length: 0\r\nConnection: close\r\n\r\n", host, CORS_HEADERS);
             let _ = stream.write_all(head.as_bytes());
             return;
         }
@@ -329,8 +365,12 @@ pub fn handle_conn(
         return;
     }
     // Origin 検証 (DNS リバインディング防止)。ブラウザ由来の
-    // Origin が付いていたら拒否する (標準クライアントは付けない)
-    if headers.iter().any(|(k, v)| k == "origin" && !v.trim().is_empty()) {
+    // Origin が付いていたら拒否する (標準クライアントは付けない)。
+    // ただし公開口の /oauth/* はブラウザ上のクライアントからも
+    // 使えるよう免除する (発行は承認ダイアログと PKCE が守る)。
+    // /mcp の拒否は維持する
+    let oauth_path = profile.bearer_required && path_only.starts_with("/oauth/");
+    if !oauth_path && headers.iter().any(|(k, v)| k == "origin" && !v.trim().is_empty()) {
         respond(&mut stream, "403 Forbidden", b"origin not allowed", "text/plain");
         return;
     }
@@ -394,15 +434,15 @@ pub fn handle_conn(
             let name: String = v.get("client_name").and_then(|x| x.as_str()).unwrap_or("client").chars().filter(|c| !c.is_control()).take(40).collect();
             let redirects: Vec<String> = v.get("redirect_uris").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
             if redirects.is_empty() || !redirects.iter().all(|u| valid_redirect(u)) {
-                respond(&mut stream, "400 Bad Request", b"{\"error\":\"invalid_redirect_uri\"}", "application/json"); return;
+                respond_cors(&mut stream, "400 Bad Request", b"{\"error\":\"invalid_redirect_uri\"}", "application/json"); return;
             }
-            let Some(id) = touchcursor_mcp::netprofile::generate_token() else { respond(&mut stream, "500 Internal Server Error", b"error", "text/plain"); return; };
+            let Some(id) = touchcursor_mcp::netprofile::generate_token() else { respond_cors(&mut stream, "500 Internal Server Error", b"error", "text/plain"); return; };
             let mut map = CLIENTS.lock().unwrap();
             let m = map.get_or_insert_with(Default::default);
-            if m.len() >= 32 { respond(&mut stream, "400 Bad Request", b"{\"error\":\"too_many_clients\"}", "application/json"); return; }
+            if m.len() >= MAX_CLIENTS { respond_cors(&mut stream, "400 Bad Request", b"{\"error\":\"too_many_clients\"}", "application/json"); return; }
             m.insert(id.clone(), Client { name: name.clone(), redirects: redirects.clone() });
             let body = serde_json::json!({"client_id": id, "client_name": name, "redirect_uris": redirects});
-            log_line(&format!("oauth register: {}", name)); respond(&mut stream, "201 Created", body.to_string().as_bytes(), "application/json"); return;
+            log_line(&format!("oauth register: {}", name)); respond_cors(&mut stream, "201 Created", body.to_string().as_bytes(), "application/json"); return;
         }
         if method == "GET" && path_only == "/oauth/authorize" {
             let cid = query_param(&query, "client_id").unwrap_or_default();
@@ -414,48 +454,62 @@ pub fn handle_conn(
                 let map = CLIENTS.lock().unwrap();
                 match map.as_ref().and_then(|m| m.get(&cid)) {
                     Some(c) if c.redirects.contains(&redirect) => c.name.clone(),
-                    _ => { respond(&mut stream, "400 Bad Request", b"invalid client/redirect", "text/plain"); return; }
+                    _ => { respond_cors(&mut stream, "400 Bad Request", b"invalid client/redirect", "text/plain"); return; }
                 }
             };
             if challenge.is_empty() || method_q != "S256" {
-                respond(&mut stream, "400 Bad Request", b"PKCE S256 required", "text/plain"); return;
+                respond_cors(&mut stream, "400 Bad Request", b"PKCE S256 required", "text/plain"); return;
             }
-            if AUTHORIZE_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) { respond(&mut stream, "429 Too Many Requests", b"busy", "text/plain"); return; }
-            let approved = crate::win32::confirm_box(0, &format!("{} が接続を要求しています。許可しますか？", client_name), "TouchCursorMCP");
+            // 拒否直後のクールダウン中はダイアログを出さない
+            // (連打でうっかり承認させる手口への対策)
+            if authorize_in_cooldown() {
+                log_line(&format!("oauth authorize refused: cooldown ({} from {})", client_name, peer));
+                respond_cors(&mut stream, "429 Too Many Requests", b"cooldown", "text/plain"); return;
+            }
+            if AUTHORIZE_BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) { respond_cors(&mut stream, "429 Too Many Requests", b"busy", "text/plain"); return; }
+            // 名前は自己申告なので、リダイレクト先と接続元も
+            // 見せて判断材料にする (serve 経由では接続元は
+            // 127.0.0.1 になる)
+            let peer_disp = if peer.is_empty() { "不明" } else { &peer };
+            let approved = crate::win32::confirm_box(0, &format!(
+                "「{}」が接続を要求しています。許可しますか？\n\n名前は自己申告です。\nリダイレクト先: {}\n接続元: {}\n\n許可すると、この名前でトークンが発行されます。",
+                client_name, redirect, peer_disp), "TouchCursorMCP");
             AUTHORIZE_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
             if !approved {
-                respond(&mut stream, "403 Forbidden", b"denied", "text/plain"); return;
+                begin_authorize_cooldown();
+                log_line(&format!("oauth authorize denied: cooldown {}s ({} from {})", AUTHORIZE_COOLDOWN_SECS, client_name, peer));
+                respond_cors(&mut stream, "403 Forbidden", b"denied", "text/plain"); return;
             }
-            let Some(code) = touchcursor_mcp::netprofile::generate_token() else { respond(&mut stream, "500 Internal Server Error", b"error", "text/plain"); return; };
+            let Some(code) = touchcursor_mcp::netprofile::generate_token() else { respond_cors(&mut stream, "500 Internal Server Error", b"error", "text/plain"); return; };
             CODES.lock().unwrap().get_or_insert_with(Default::default).insert(code.clone(), Code { client_id: cid, challenge, redirect: redirect.clone(), expires: now() + 60 });
             let sep = if redirect.contains('?') { "&" } else { "?" }; let loc = format!("{}{}code={}&state={}", redirect, sep, code, urlencode(&state));
-            log_line(&format!("oauth authorize: {}", client_name)); let head = format!("HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", loc);
+            log_line(&format!("oauth authorize: {}", client_name)); let head = format!("HTTP/1.1 302 Found\r\nLocation: {}\r\n{}Content-Length: 0\r\nConnection: close\r\n\r\n", loc, CORS_HEADERS);
             let _ = stream.write_all(head.as_bytes()); return;
         }
         if method == "POST" && path_only == "/oauth/token" {
             let text = String::from_utf8_lossy(&body).to_string();
             let code = form_param(&text, "code").unwrap_or_default();
             let verifier = form_param(&text, "code_verifier").unwrap_or_default();
-            if form_param(&text, "grant_type").as_deref() != Some("authorization_code") || verifier.len() < 43 { respond(&mut stream, "400 Bad Request", b"{\"error\":\"invalid_request\"}", "application/json"); return; }
+            if form_param(&text, "grant_type").as_deref() != Some("authorization_code") || verifier.len() < 43 { respond_cors(&mut stream, "400 Bad Request", b"{\"error\":\"invalid_request\"}", "application/json"); return; }
             let entry = CODES.lock().unwrap().as_mut().and_then(|m| m.remove(&code));
-            let Some(entry) = entry else { respond(&mut stream, "400 Bad Request", b"{\"error\":\"invalid_grant\"}", "application/json"); return; };
-            if form_param(&text, "redirect_uri").as_deref() != Some(entry.redirect.as_str()) || form_param(&text, "client_id").as_deref() != Some(entry.client_id.as_str()) { respond(&mut stream, "400 Bad Request", b"{\"error\":\"invalid_grant\"}", "application/json"); return; }
-            if entry.expires < now() { respond(&mut stream, "400 Bad Request", b"{\"error\":\"expired\"}", "application/json"); return; }
+            let Some(entry) = entry else { respond_cors(&mut stream, "400 Bad Request", b"{\"error\":\"invalid_grant\"}", "application/json"); return; };
+            if form_param(&text, "redirect_uri").as_deref() != Some(entry.redirect.as_str()) || form_param(&text, "client_id").as_deref() != Some(entry.client_id.as_str()) { respond_cors(&mut stream, "400 Bad Request", b"{\"error\":\"invalid_grant\"}", "application/json"); return; }
+            if entry.expires < now() { respond_cors(&mut stream, "400 Bad Request", b"{\"error\":\"expired\"}", "application/json"); return; }
             use sha2::{Digest, Sha256};
             let digest = Sha256::digest(verifier.as_bytes());
             let calc = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest);
-            if calc != entry.challenge { respond(&mut stream, "400 Bad Request", b"{\"error\":\"invalid_verifier\"}", "application/json"); return; }
+            if calc != entry.challenge { respond_cors(&mut stream, "400 Bad Request", b"{\"error\":\"invalid_verifier\"}", "application/json"); return; }
             let client_name = CLIENTS.lock().unwrap().as_ref().and_then(|m| m.get(&entry.client_id)).map(|c| c.name.clone()).unwrap_or_else(|| "oauth".into());
-            let Some(token) = touchcursor_mcp::netprofile::generate_token() else { respond(&mut stream, "500 Internal Server Error", b"error", "text/plain"); return; };
+            let Some(token) = touchcursor_mcp::netprofile::generate_token() else { respond_cors(&mut stream, "500 Internal Server Error", b"error", "text/plain"); return; };
             let hash = touchcursor_mcp::netprofile::hash_token(&token);
             shared.tokens.lock().unwrap().push(touchcursor_mcp::authledger::TokenEntry { name: client_name, token_hash: hash, added_at: touchcursor_mcp::authledger::format_added_at(now() as i64) });
             let keys = shared.keys.lock().unwrap().clone();
             let toks = shared.tokens.lock().unwrap().clone();
             crate::config::persist_auth(&keys, &toks);
             let body = serde_json::json!({"access_token": token, "token_type": "Bearer"});
-            log_line("oauth token issued"); respond(&mut stream, "200 OK", body.to_string().as_bytes(), "application/json"); return;
+            log_line("oauth token issued"); respond_cors(&mut stream, "200 OK", body.to_string().as_bytes(), "application/json"); return;
         }
-        respond(&mut stream, "404 Not Found", b"not found", "text/plain"); return;
+        respond_cors(&mut stream, "404 Not Found", b"not found", "text/plain"); return;
     }
     let header = |name: &str| {
         headers
