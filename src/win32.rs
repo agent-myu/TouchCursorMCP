@@ -773,6 +773,12 @@ pub fn is_iconic(hwnd: i64) -> bool {
     unsafe { IsIconic(hwnd_of(hwnd as Hwnd)).as_bool() }
 }
 
+/// 窓が表示されているか (非表示・トレイ常駐で隠れている間は false。
+/// 最小化中は true のままなので、必要なら is_iconic と併用する)
+pub fn is_visible(hwnd: i64) -> bool {
+    unsafe { IsWindowVisible(hwnd_of(hwnd as Hwnd)).as_bool() }
+}
+
 /// 窓の「通常時」の矩形 (最小化されていても復元後の位置を返す)。
 /// 最小化窓に対する scope 判定 (復元したら共有矩形と重なるか) に使う
 pub fn window_normal_rect(hwnd: i64) -> Option<Rect> {

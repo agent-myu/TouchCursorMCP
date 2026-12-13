@@ -271,10 +271,11 @@ pub(super) unsafe fn apply_preview_region(ph: Hwnd, cw: i32, ch: i32, thick: i32
 
 /// プレビュー枠を、ピッカーで選択中の候補に合わせる (250ms タイマ
 /// から update_frame と一緒に呼ばれる)。共有中は実線の赤枠が
-/// 出るのでプレビューは隠す。矩形選択オーバーレイの表示中と、
-/// 「共有」以外のタブの表示中も隠す (候補は共有タブのもの
-/// なので)。候補はモードごとに: 窓リストの選択行 / モニタの
-/// 選択 / 選択済みの自由矩形 / 画面全体 (プライマリ画面)
+/// 出るのでプレビューは隠す。矩形選択オーバーレイの表示中も
+/// 隠す。タブによらず常時表示するが、ピッカー窓自体が非表示
+/// (×でトレイ常駐)・最小化のときは隠す。候補はモードごとに:
+/// 窓リストの選択行 / モニタの選択 / 選択済みの自由矩形 /
+/// 画面全体 (プライマリ画面)
 pub(super) unsafe fn update_preview() {
     let ph = *PREVIEW_HWND.lock().unwrap();
     if ph == 0 {
@@ -283,7 +284,8 @@ pub(super) unsafe fn update_preview() {
     let s = shared();
     let main = *MAIN_HWND.lock().unwrap();
     let target: Option<win32::Rect> = if main == 0
-        || current_tab(main) != TAB_SHARE as isize
+        || !win32::is_visible(main as i64)
+        || win32::is_iconic(main as i64)
         || s.sharing.load(std::sync::atomic::Ordering::Relaxed)
         || *REGION_HWND.lock().unwrap() != 0
     {
