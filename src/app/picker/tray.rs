@@ -33,7 +33,7 @@ pub(super) fn set_autostart(on: bool) -> Result<(), String> {
     // キーのハンドルを閉じ損ねるため)
     let exe_value = if on {
         let exe = std::env::current_exe()
-            .map_err(|e| format!("自分の exe パスが分かりません: {}", e))?;
+            .map_err(|e| format!("実行ファイルのパスを取得できませんでした: {}", e))?;
         Some(wide(&format!("\"{}\"", exe.display())))
     } else {
         None
@@ -53,18 +53,18 @@ pub(super) fn set_autostart(on: bool) -> Result<(), String> {
             None,
         );
         if rc != ERROR_SUCCESS {
-            return Err(format!("Run キーを開けませんでした ({})", rc.0));
+            return Err(format!("自動起動の設定（レジストリ）を開けませんでした（{}）", rc.0));
         }
         let name = wide(RUN_VALUE_NAME);
         let result = if let Some(value) = &exe_value {
             let bytes = std::slice::from_raw_parts(value.as_ptr() as *const u8, value.len() * 2);
             let rc = RegSetValueExW(key, PCWSTR(name.as_ptr()), None, REG_SZ, Some(bytes));
-            if rc == ERROR_SUCCESS { Ok(()) } else { Err(format!("登録に失敗しました ({})", rc.0)) }
+            if rc == ERROR_SUCCESS { Ok(()) } else { Err(format!("登録に失敗しました（{}）", rc.0)) }
         } else {
             let rc = RegDeleteValueW(key, PCWSTR(name.as_ptr()));
             // 値が無い (ERROR_FILE_NOT_FOUND = 2) のは解除済み
             // ということなので成功扱い
-            if rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND { Ok(()) } else { Err(format!("解除に失敗しました ({})", rc.0)) }
+            if rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND { Ok(()) } else { Err(format!("解除に失敗しました（{}）", rc.0)) }
         };
         let _ = RegCloseKey(key);
         result
@@ -435,7 +435,7 @@ pub(super) unsafe fn end_hotkey_capture(hwnd: Hwnd, spec: Option<String>) {
     if ok {
         set_status(hwnd, &format!("「{}」のキーを変更しました", def.1));
     } else {
-        set_status(hwnd, &format!("「{}」のキーを変更しました（登録失敗：競合しています）", def.1));
+        set_status(hwnd, &format!("「{}」のキーを変更しました（登録失敗: 競合しています）", def.1));
     }
 }
 

@@ -286,7 +286,7 @@ pub(super) unsafe fn add_manual_key(hwnd: Hwnd) {
     }
 }
 
-/// 「UIA」タブの「最後の取得：…」ラベルへ文面を出す
+/// 「UIA」タブの「最後の取得: …」ラベルへ文面を出す
 pub(super) unsafe fn set_uia_label(hwnd: Hwnd, text: &str) {
     SetWindowTextW(GetDlgItem(hwnd, ID_UIA_LAST_LABEL), wide(text).as_ptr());
 }
@@ -367,7 +367,7 @@ pub(super) unsafe fn sync_uia_view(hwnd: Hwnd) {
         *UIA_FETCH_BUSY.lock().unwrap() = false;
         EnableWindow(GetDlgItem(hwnd, ID_UIA_FETCH_LIST), 1);
         if let Some(reason) = &err {
-            set_uia_label(hwnd, &format!("最後の取得：{}", reason));
+            set_uia_label(hwnd, &format!("最後の取得: {}", reason));
         } else if let Some(snap) = &snap {
             refill_uia_table(hwnd, snap);
         }
@@ -413,7 +413,7 @@ pub(super) unsafe fn start_manual_uia_fetch(hwnd: Hwnd, target: Option<i64>) {
     }
     EnableWindow(GetDlgItem(hwnd, ID_UIA_FETCH_LIST), 0);
     EnableWindow(GetDlgItem(hwnd, ID_UIA_FETCH_DETAIL), 0);
-    set_uia_label(hwnd, "最後の取得：取得中…");
+    set_uia_label(hwnd, "最後の取得: 取得中…");
     std::thread::spawn(move || {
         let s = shared();
         let scope = match manual_uia_gate(&s) {
@@ -549,9 +549,9 @@ pub(super) unsafe fn show_pair_dialog(owner: Hwnd) {
     *DIALOG_HWND.lock().unwrap() = dlg;
     *DIALOG_PAIRING_ID.lock().unwrap() = pairing_id;
     let who = if name.is_empty() {
-        "クライアントがペアリングを求めています".to_string()
+        "クライアントがペアリングを要求しています".to_string()
     } else {
-        format!("{} がペアリングを求めています", name)
+        format!("「{}」がペアリングを要求しています", name)
     };
     // SS_NOPREFIX (0x0080): クライアント申告の名前や接続元に
     // 含まれる '&' をニーモニックとして解釈させない (M-5)

@@ -116,7 +116,7 @@ pub struct Shared {
     /// Arc<AtomicBool> なのは sharing と同じ理由 (H-3: ワーカー
     /// がパターン実行直前に許可がまだ生きているか確認する)
     pub uia_invoke_enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// 最小化中の窓を前面に移動可能にするか。読み取りとは
+    /// 最小化中の窓の前面化を許可するか。読み取りとは
     /// 別のチェックボックス (ini の uia_include_minimized、
     /// 既定オフ) で、uia_enabled もオンのときだけ効く。
     /// 範囲 / モニタ scope で最小化窓への restore だけを
@@ -194,7 +194,7 @@ pub struct Shared {
     pub tray_show_uia_invoke: Mutex<bool>,
     pub tray_show_uia_minimized: Mutex<bool>,
     pub tray_show_log: Mutex<bool>,
-    /// 設定画面をエージェントの操作を許すか (F15、設定タブの
+    /// 設定画面のエージェント操作を許すか (F15、設定タブの
     /// チェックで切り替え、ini に保存される。既定オフ)。
     /// オン中は自窓ガードを設定窓・色設定ダイアログ・範囲
     /// 選択オーバーレイに対して解除し、その点は共有範囲

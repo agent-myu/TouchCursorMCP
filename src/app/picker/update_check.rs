@@ -35,7 +35,7 @@ pub(super) fn ask_update_confirm(hwnd: Hwnd, text: &str) -> bool {
     rx.recv().unwrap_or(false)
 }
 
-/// 「アップデートを確認」の実処理 (ワーカースレッドで動く。curl が
+/// 「更新を確認」の実処理 (ワーカースレッドで動く。curl が
 /// 数十秒掛かっても GUI を固めないため)。確認のダイアログは
 /// 窓のスレッドへ委譲する (ask_update_confirm)
 pub(super) fn run_update_check(hwnd: Hwnd) {
@@ -53,7 +53,7 @@ pub(super) fn run_update_check(hwnd: Hwnd) {
     };
     if !update::is_newer(&tag, current) {
         unsafe {
-            post_update(hwnd, 1, format!("最新版です (v{})", current));
+            post_update(hwnd, 1, format!("最新版です（v{}）", current));
         }
         return;
     }

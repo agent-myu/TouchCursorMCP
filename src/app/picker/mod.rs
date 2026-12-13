@@ -153,7 +153,7 @@ const ID_UIA_INVOKE: i32 = 236;
 const ID_CONSOLE: i32 = 237;
 /// 「ログ」タブのログ表示 (読み取り専用の編集コントロール)
 const ID_LOG_EDIT: i32 = 238;
-/// 「UIA」タブの「最後の取得：…」ラベル
+/// 「UIA」タブの「最後の取得: …」ラベル
 const ID_UIA_LAST_LABEL: i32 = 240;
 /// 「UIA」タブの「窓一覧を取得」ボタン
 const ID_UIA_FETCH_LIST: i32 = 241;
@@ -161,11 +161,11 @@ const ID_UIA_FETCH_LIST: i32 = 241;
 const ID_UIA_FETCH_DETAIL: i32 = 242;
 /// 「UIA」タブの取得内容テーブル (ListView)
 const ID_UIA_TABLE: i32 = 243;
-/// 「UIA」タブの「最小化中の窓を前面に移動可能にする」チェック
+/// 「UIA」タブの「最小化中の窓の前面化を許可する」チェック
 const ID_UIA_MINIMIZED: i32 = 244;
 /// 「設定」タブのバージョン/モード表示 (STATIC)
 const ID_SET_VERSION: i32 = 250;
-/// 「設定」タブの「アップデートを確認」ボタン
+/// 「設定」タブの「更新を確認」ボタン
 const ID_SET_UPDATE: i32 = 251;
 /// 「設定」タブの更新状態表示 (STATIC)
 const ID_SET_UPDATE_STATUS: i32 = 252;
@@ -224,7 +224,7 @@ const ID_CLOSE_TO_TRAY: i32 = 327;
 /// ホットキー入力待ち中の案内バナー (タブ非依存、入力待ちの
 /// 間だけタブ帯の下に重ねて表示する)
 const ID_HOTKEY_BANNER: i32 = 328;
-/// 設定タブ「設定画面をエージェントの操作を許す」チェック (F15)
+/// 設定タブ「設定画面のエージェント操作を許す」チェック (F15)
 const ID_ALLOW_SETTINGS_OP: i32 = 330;
 /// 認証タブ: 現在状態を囲う枠と、F15 オン中の注意書き (2行目)
 const ID_AUTH_STATE_BOX: i32 = 331;
@@ -233,7 +233,7 @@ const ID_AUTH_NOTICE: i32 = 332;
 const ID_PUB_STATE_BOX: i32 = 333;
 const ID_PUB_NOTICE: i32 = 334;
 /// F15 オン中に認証・公開タブの状態枠へ出す文言 (持ち主指定)
-const SETTINGS_OP_NOTICE: &str = "設定画面をエージェントの操作を許す、だが断る。";
+const SETTINGS_OP_NOTICE: &str = "設定画面のエージェント操作を許す、だが断る。";
 /// 操作タブ (操作盤) の節見出しと各行。
 /// 行は (名前, 実行, トレイ表示, ホットキー表示, 変更) の組
 const ID_HK_SEC_SHARE: i32 = 500;
@@ -1106,7 +1106,7 @@ pub fn run(shared: Arc<Shared>) {
         let stop = child(hwnd, "BUTTON", "共有を止める", 0, 254, 44, 130, 30, ID_STOP);
         child(hwnd, "STATIC", "共有する範囲", 0, 16, 84, 200, 20, ID_SCOPE_LABEL);
         let r_screen = child(hwnd, "BUTTON", "画面全体", 0x00000009 | 0x00020000, 16, 108, 76, 22, ID_RADIO_SCREEN);
-        let _r_window = child(hwnd, "BUTTON", "ウィンドウのみ", 0x00000009, 96, 108, 104, 22, ID_RADIO_WINDOW);
+        let _r_window = child(hwnd, "BUTTON", "窓のみ", 0x00000009, 96, 108, 104, 22, ID_RADIO_WINDOW);
         let _r_region = child(hwnd, "BUTTON", "範囲選択", 0x00000009, 204, 108, 96, 22, ID_RADIO_REGION);
         let _r_monitor = child(hwnd, "BUTTON", "モニタ", 0x00000009, 304, 108, 80, 22, ID_RADIO_MONITOR);
         // 一覧は高さ 100 (約5行)。空いた分に吹き出し設定を置く
@@ -1115,7 +1115,7 @@ pub fn run(shared: Arc<Shared>) {
         let mlist = child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 134, 368, 100, ID_MONITOR_LIST);
         child(hwnd, "STATIC", "範囲: 未選択", 0, 16, 242, 140, 20, ID_REGION_LABEL);
         let region_btn = child(hwnd, "BUTTON", "範囲選択", 0, 164, 238, 104, 28, ID_REGION_SELECT);
-        let pin_add_share = child(hwnd, "BUTTON", "ピン追加", 0, 276, 238, 108, 28, ID_PIN_ADD_SHARE);
+        let pin_add_share = child(hwnd, "BUTTON", "ピンを追加", 0, 276, 238, 108, 28, ID_PIN_ADD_SHARE);
         // 前回範囲での自動開始 (既定オフ)。オフの間は起動して
         // も共有は自動で始まらず、従来どおり開始ボタンから。
         // 枠設定と同じく共有中でも切り替えられ、変更はその場
@@ -1160,7 +1160,7 @@ pub fn run(shared: Arc<Shared>) {
         SetWindowTextW(width_edit, wide(&cur_width.to_string()).as_ptr());
         // --- 「認証」タブ ---
         // 1行目は現在状態の枠 (F15)。枠内1行目が「現在: 〜」、
-        // 「設定画面をエージェントの操作を許す」がオンの間は
+        // 「設定画面のエージェント操作を許す」がオンの間は
         // 2行目に注意書きが出て、資格情報ボタンは無効化される
         child(hwnd, "BUTTON", "", 0x00000007, 16, 44, 368, 56, ID_AUTH_STATE_BOX); // BS_GROUPBOX
         child(hwnd, "STATIC", "", 0, 28, 58, 344, 20, ID_AUTH_STATE);
@@ -1185,7 +1185,7 @@ pub fn run(shared: Arc<Shared>) {
         let name_edit = child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 350, 240, 22, ID_KEY_MANUAL_NAME);
         // EM_SETCUEBANNER: 名前欄だと分かる薄文字
         SendMessageW(name_edit, 0x1501, 1, wide("名前（省略可）").as_ptr() as isize);
-        child(hwnd, "BUTTON", "名前を付けて登録", 0, 264, 349, 120, 24, ID_KEY_MANUAL_ADD);
+        child(hwnd, "BUTTON", "公開鍵を登録", 0, 264, 349, 120, 24, ID_KEY_MANUAL_ADD);
         // --- 「公開」タブ ---
         // 公開ポート（標準MCPクライアント用）の節。有効化と
         // ポートと名前付きトークンの管理だけを置き、外への転送
@@ -1230,7 +1230,7 @@ pub fn run(shared: Arc<Shared>) {
         // (グレー) になり、チェックも外れた状態になる
         child(hwnd, "STATIC", "┗", 0, 32, 106, 16, 22, 283);
         child(hwnd, "BUTTON", "操作を有効にする", 0x00000003, 48, 106, 336, 22, ID_UIA_INVOKE); // BS_AUTOCHECKBOX
-        // 最小化中の窓を前面に移動可能にするか (既定オフ)。
+        // 最小化中の窓の前面化を許可するか (既定オフ)。
         // 最小化中の窓は範囲 / モニタ scope でも ui_list には
         // 常に出る (存在の表示は許可の対象外) ので、この
         // チェックが門番するのは ui_invoke の restore
@@ -1241,11 +1241,11 @@ pub fn run(shared: Arc<Shared>) {
         // 操作と同じく読み取りの下位で、読み取りがオフの間は
         // 無効化され、チェックも外れる
         child(hwnd, "STATIC", "┗", 0, 32, 130, 16, 22, 284);
-        child(hwnd, "BUTTON", "最小化中の窓を前面に移動可能にする", 0x00000003, 48, 130, 336, 22, ID_UIA_MINIMIZED); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "最小化中の窓の前面化を許可する", 0x00000003, 48, 130, 336, 22, ID_UIA_MINIMIZED); // BS_AUTOCHECKBOX
         // 最後の取得の表示。RPC (ui_list / ui_detail) と、この
         // タブの手動取得の両方がここへ出す (Shared の
         // uia_view 経由で、タイマが反映する)
-        child(hwnd, "STATIC", "最後の取得：まだありません", 0, 16, 164, 368, 20, ID_UIA_LAST_LABEL);
+        child(hwnd, "STATIC", "最後の取得: まだありません", 0, 16, 164, 368, 20, ID_UIA_LAST_LABEL);
         child(hwnd, "BUTTON", "窓一覧を取得", 0, 16, 190, 150, 28, ID_UIA_FETCH_LIST);
         child(hwnd, "BUTTON", "選択した窓の要素を取得", 0, 174, 190, 210, 28, ID_UIA_FETCH_DETAIL);
         // 取得内容の表 (レポート形式の ListView)。列は
@@ -1403,19 +1403,19 @@ pub fn run(shared: Arc<Shared>) {
             20,
             ID_SET_VERSION,
         );
-        child(hwnd, "BUTTON", "アップデートで RC 版も対象にする", 0x00000003, 16, 68, 368, 22, ID_UPDATE_RC); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "更新で RC 版も対象にする", 0x00000003, 16, 68, 368, 22, ID_UPDATE_RC); // BS_AUTOCHECKBOX
         // 状況テキスト (左) とボタン (右) を同じ行に置く
         // (TC の設定画面の行の並びに合わせる)
         child(hwnd, "STATIC", "", 0, 16, 98, 196, 42, ID_SET_UPDATE_STATUS);
-        child(hwnd, "BUTTON", "アップデートを確認", 0, 220, 100, 164, 28, ID_SET_UPDATE);
+        child(hwnd, "BUTTON", "更新を確認", 0, 220, 100, 164, 28, ID_SET_UPDATE);
         child(hwnd, "BUTTON", "Windows の起動時に自動で立ち上げる", 0x00000003, 16, 152, 330, 22, ID_SET_AUTOSTART); // BS_AUTOCHECKBOX
         // ×でトレイ常駐 (単独モードのみ効く。お供モードでは
         // トレイが無いので現行どおり終了)
         child(hwnd, "BUTTON", "×で閉じたらトレイに常駐する", 0x00000003, 16, 178, 330, 22, ID_CLOSE_TO_TRAY); // BS_AUTOCHECKBOX
-        // 設定画面をエージェントの操作を許す (F15、既定オフ)。
+        // 設定画面のエージェント操作を許す (F15、既定オフ)。
         // オン中は自窓ガードを設定窓等に対して解除するが、
         // 承認ダイアログは常時拒否、資格情報ボタンは無効化
-        child(hwnd, "BUTTON", "設定画面をエージェントの操作を許す", 0x00000003, 16, 204, 368, 22, ID_ALLOW_SETTINGS_OP); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "設定画面のエージェント操作を許す", 0x00000003, 16, 204, 368, 22, ID_ALLOW_SETTINGS_OP); // BS_AUTOCHECKBOX
         if autostart_enabled() {
             SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_SETCHECK as u32, 1, 0);
         }

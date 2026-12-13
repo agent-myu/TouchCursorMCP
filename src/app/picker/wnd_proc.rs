@@ -257,7 +257,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     };
                     *s.last_scope.lock().unwrap() = Some(saved.clone());
                     persist_scope_settings(Some(&saved), *s.auto_start_scope.lock().unwrap());
-                    set_status(hwnd, "共有中： 範囲選択（範囲を変更しました）");
+                    set_status(hwnd, "共有中: 範囲選択（範囲を変更しました）");
                     log_line(&format!(
                         "sharing region changed: ({}, {}) {}x{}",
                         r.left,
@@ -485,13 +485,13 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     s.scope_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     set_sharing_ui(hwnd, true);
                     let label = if window_mode {
-                        "共有中： ウィンドウのみ".to_string()
+                        "共有中: 窓のみ".to_string()
                     } else if region_mode {
-                        "共有中： 範囲選択".to_string()
+                        "共有中: 範囲選択".to_string()
                     } else if monitor_mode {
-                        format!("共有中： モニタ {}", *s.shared_monitor_index.lock().unwrap())
+                        format!("共有中: モニタ {}", *s.shared_monitor_index.lock().unwrap())
                     } else {
-                        "共有中： 画面全体".to_string()
+                        "共有中: 画面全体".to_string()
                     };
                     set_status(hwnd, &label);
                     if window_mode {
@@ -570,7 +570,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     stop_sharing(hwnd);
                 }
                 ID_SET_UPDATE => {
-                    // 「アップデートを確認」: 実処理はワーカースレッドで
+                    // 「更新を確認」: 実処理はワーカースレッドで
                     // 行い、結果は WM_APP_UPDATE で受け取る
                     let mut busy = UPDATE_BUSY.lock().unwrap();
                     if !*busy {

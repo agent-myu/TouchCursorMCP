@@ -1098,7 +1098,7 @@ pub(super) unsafe fn begin_pin_select(hwnd: Hwnd) {
         return;
     }
     if shared().pins.lock().unwrap().len() >= MAX_PINS {
-        set_status(hwnd, &format!("ピンは最大{}件までです（バッジをクリックするか全消ししてください）", MAX_PINS));
+        set_status(hwnd, &format!("ピンは最大{}件までです（バッジをクリックして削除するか、全消ししてください）", MAX_PINS));
         return;
     }
     if *REGION_HWND.lock().unwrap() != 0 {
@@ -1169,7 +1169,7 @@ unsafe fn place_pin(start: (i32, i32), cur: (i32, i32)) {
         return;
     }
     if s.pins.lock().unwrap().len() >= MAX_PINS {
-        set_status(main, &format!("ピンは最大{}件までです（バッジをクリックするか全消ししてください）", MAX_PINS));
+        set_status(main, &format!("ピンは最大{}件までです（バッジをクリックして削除するか、全消ししてください）", MAX_PINS));
         return;
     }
     // クロップ範囲: 点は周囲 320x320、矩形は余白 +24px。

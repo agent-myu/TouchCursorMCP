@@ -35,7 +35,7 @@ pub struct Config {
     /// 読み取りとは別のチェックボックスで、uia_enabled がオンの
     /// ときだけ効く)
     pub uia_invoke_enabled: bool,
-    /// 最小化中の窓を前面に移動可能にするか (既定オフ。
+    /// 最小化中の窓の前面化を許可するか (既定オフ。
     /// 範囲 / モニタ scope で、最小化窓への restore
     /// (ui_invoke) だけを許可する。一覧への表示もこの設定が
     /// オンなときだけ行い (M-1)、中身の読み取りや通常の
@@ -101,7 +101,7 @@ pub struct Config {
     pub tray_show_uia_invoke: bool,
     pub tray_show_uia_minimized: bool,
     pub tray_show_log: bool,
-    /// 設定画面をエージェントの操作を許すか (既定オフ、F15)。
+    /// 設定画面のエージェント操作を許すか (既定オフ、F15)。
     /// オン中は自窓ガードを設定窓等に対して解除するが、
     /// 承認ダイアログは常時拒否のままで、資格情報まわりの
     /// ボタンは無効化される

@@ -1,4 +1,4 @@
-//! 設定タブの「アップデートを確認」の実処理: GitHub の最新リリースを
+//! 設定タブの「更新を確認」の実処理: GitHub の最新リリースを
 //! 確認し、新しければ配布 zip を取得して exe を差し替える。
 //! 方式は TouchCursor のアップデート確認・MCP インストールと
 //! 同じ (curl.exe で releases/latest のリダイレクト先から
@@ -89,7 +89,7 @@ pub fn fetch_latest_tag(include_rc: bool) -> Result<String, String> {
         url.as_str(),
     ])?;
     if !out.status.success() {
-        return Err(curl_err("アップデート情報を取得できませんでした", &out));
+        return Err(curl_err("更新情報を取得できませんでした", &out));
     }
     let final_url = String::from_utf8_lossy(&out.stdout).trim().to_string();
     update::extract_tag(&final_url).ok_or_else(|| "最新版のタグを読み取れませんでした".to_string())
@@ -115,7 +115,7 @@ fn fetch_latest_tag_including_rc() -> Result<String, String> {
         url.as_str(),
     ])?;
     if !out.status.success() {
-        return Err(curl_err("アップデート情報を取得できませんでした", &out));
+        return Err(curl_err("更新情報を取得できませんでした", &out));
     }
     let atom = String::from_utf8_lossy(&out.stdout);
     update::extract_tag_from_atom(&atom)

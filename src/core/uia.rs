@@ -227,7 +227,7 @@ pub enum AcquireSource {
     Remote,
 }
 
-/// ピッカー「UIA」タブの「最後の取得：…」ラベルの文面。
+/// ピッカー「UIA」タブの「最後の取得: …」ラベルの文面。
 /// kind が ElementTree のときだけ title (対象窓) を使う
 pub fn describe_last_acquire(
     kind: AcquireKind,
@@ -243,10 +243,10 @@ pub fn describe_last_acquire(
     };
     match kind {
         AcquireKind::WindowList => {
-            format!("最後の取得：窓一覧（{}） {} · {} 件", source, time, count)
+            format!("最後の取得: 窓一覧（{}） {} · {} 件", source, time, count)
         }
         AcquireKind::ElementTree => format!(
-            "最後の取得：要素ツリー「{}」（{}） {} · {} 件{}",
+            "最後の取得: 要素ツリー「{}」（{}） {} · {} 件{}",
             title,
             source,
             time,
@@ -862,20 +862,20 @@ mod tests {
     fn describe_last_acquire_names_kind_source_and_count() {
         assert_eq!(
             describe_last_acquire(AcquireKind::WindowList, AcquireSource::Manual, "", "09:12:34", 5, false),
-            "最後の取得：窓一覧（手動） 09:12:34 · 5 件"
+            "最後の取得: 窓一覧（手動） 09:12:34 · 5 件"
         );
         assert_eq!(
             describe_last_acquire(AcquireKind::WindowList, AcquireSource::Remote, "", "09:12:34", 0, false),
-            "最後の取得：窓一覧（操作側） 09:12:34 · 0 件"
+            "最後の取得: 窓一覧（操作側） 09:12:34 · 0 件"
         );
         assert_eq!(
             describe_last_acquire(AcquireKind::ElementTree, AcquireSource::Remote, "メモ帳", "23:59:58", 42, false),
-            "最後の取得：要素ツリー「メモ帳」（操作側） 23:59:58 · 42 件"
+            "最後の取得: 要素ツリー「メモ帳」（操作側） 23:59:58 · 42 件"
         );
         // 打ち切りは末尾に申告が付く
         assert_eq!(
             describe_last_acquire(AcquireKind::ElementTree, AcquireSource::Manual, "設定", "00:00:01", 200, true),
-            "最後の取得：要素ツリー「設定」（手動） 00:00:01 · 200 件（打ち切り）"
+            "最後の取得: 要素ツリー「設定」（手動） 00:00:01 · 200 件（打ち切り）"
         );
     }
 }

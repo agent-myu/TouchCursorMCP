@@ -196,7 +196,7 @@ pub(super) unsafe fn start_with_saved(hwnd: Hwnd, saved: &scope::SavedScope, aut
                 Some(w) => {
                     *s.shared_hwnd.lock().unwrap() = Some(w.hwnd);
                     *s.scope.lock().unwrap() = "window".to_string();
-                    "ウィンドウのみ"
+                    "窓のみ"
                 }
                 None => {
                     set_status(hwnd, "前回の共有窓が見つからないため、開始しませんでした");
@@ -248,10 +248,10 @@ pub(super) unsafe fn start_with_saved(hwnd: Hwnd, saved: &scope::SavedScope, aut
     // 共有タブのラジオ・一覧も実態へ合わせる
     preselect_last_scope(hwnd);
     if auto {
-        set_status(hwnd, &format!("共有中： {}（前回の範囲で自動開始）", label));
+        set_status(hwnd, &format!("共有中: {}（前回の範囲で自動開始）", label));
         log_line(&format!("sharing started: {} (auto-start)", saved.kind));
     } else {
-        set_status(hwnd, &format!("共有中： {}（前回の範囲）", label));
+        set_status(hwnd, &format!("共有中: {}（前回の範囲）", label));
         log_line(&format!("sharing started: {} (previous scope)", saved.kind));
     }
     update_frame();
@@ -303,10 +303,10 @@ pub(super) unsafe fn start_region_sharing(hwnd: Hwnd) {
     set_sharing_ui(hwnd, true);
     preselect_last_scope(hwnd);
     if was_sharing {
-        set_status(hwnd, "共有中： 範囲選択（範囲を変更しました）");
+        set_status(hwnd, "共有中: 範囲選択（範囲を変更しました）");
         log_line(&format!("sharing region changed: ({}, {}) {}x{}", r.left, r.top, r.width(), r.height()));
     } else {
-        set_status(hwnd, "共有中： 範囲選択");
+        set_status(hwnd, "共有中: 範囲選択");
         log_line(&format!("sharing started: region ({}, {}) {}x{}", r.left, r.top, r.width(), r.height()));
     }
     update_frame();
