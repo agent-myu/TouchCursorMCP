@@ -220,18 +220,18 @@ pub(super) const OP_SECTIONS: &[(i32, &str, &[OpRow])] = &[
         OpRow { name: "認証タブを開く", row_id: ID_HK_ROW_AUTH, exec_id: ID_HK_EXEC_AUTH, tray_id: ID_HK_TRAY_AUTH, tray_key: "tray_show_auth", hotkey_id: 0, tray_cmd: ID_TRAY_AUTH_OPEN },
     ]),
     (ID_HK_SEC_PUBLIC, "公開", &[
-        OpRow { name: "公開口を有効にする（再起動で反映）", row_id: ID_HK_ROW_PUBLIC, exec_id: ID_HK_EXEC_PUBLIC, tray_id: ID_HK_TRAY_PUBLIC, tray_key: "tray_show_public", hotkey_id: 0, tray_cmd: ID_TRAY_PUBLIC },
+        OpRow { name: "公開口を有効化（再起動反映）", row_id: ID_HK_ROW_PUBLIC, exec_id: ID_HK_EXEC_PUBLIC, tray_id: ID_HK_TRAY_PUBLIC, tray_key: "tray_show_public", hotkey_id: 0, tray_cmd: ID_TRAY_PUBLIC },
     ]),
     (ID_HK_SEC_UIA, "UIA", &[
         OpRow { name: "読取を有効にする", row_id: ID_HK_ROW_UIA_READ, exec_id: ID_HK_EXEC_UIA_READ, tray_id: ID_HK_TRAY_UIA_READ, tray_key: "tray_show_uia_read", hotkey_id: 0, tray_cmd: ID_TRAY_UIA_READ },
         OpRow { name: "操作を有効にする", row_id: ID_HK_ROW_UIA_INVOKE, exec_id: ID_HK_EXEC_UIA_INVOKE, tray_id: ID_HK_TRAY_UIA_INVOKE, tray_key: "tray_show_uia_invoke", hotkey_id: 0, tray_cmd: ID_TRAY_UIA_INVOKE },
-        OpRow { name: "最小化中の窓を前面に移動可能にする", row_id: ID_HK_ROW_UIA_MIN, exec_id: ID_HK_EXEC_UIA_MIN, tray_id: ID_HK_TRAY_UIA_MIN, tray_key: "tray_show_uia_minimized", hotkey_id: 0, tray_cmd: ID_TRAY_UIA_MIN },
+        OpRow { name: "最小化窓の前面化を許可", row_id: ID_HK_ROW_UIA_MIN, exec_id: ID_HK_EXEC_UIA_MIN, tray_id: ID_HK_TRAY_UIA_MIN, tray_key: "tray_show_uia_minimized", hotkey_id: 0, tray_cmd: ID_TRAY_UIA_MIN },
     ]),
     (ID_HK_SEC_LOG, "ログ", &[
         OpRow { name: "コンソールを表示する", row_id: ID_HK_ROW_LOG, exec_id: ID_HK_EXEC_LOG, tray_id: ID_HK_TRAY_LOG, tray_key: "tray_show_log", hotkey_id: 0, tray_cmd: ID_TRAY_CONSOLE },
     ]),
     (ID_HK_SEC_SETTINGS, "設定", &[
-        OpRow { name: "アップデートで RC 版も対象にする", row_id: ID_HK_ROW_RC, exec_id: ID_HK_EXEC_RC, tray_id: ID_HK_TRAY_RC, tray_key: "tray_show_rc", hotkey_id: 0, tray_cmd: ID_TRAY_RC },
+        OpRow { name: "RC 版も更新対象にする", row_id: ID_HK_ROW_RC, exec_id: ID_HK_EXEC_RC, tray_id: ID_HK_TRAY_RC, tray_key: "tray_show_rc", hotkey_id: 0, tray_cmd: ID_TRAY_RC },
         OpRow { name: "×で閉じたらトレイに常駐する", row_id: ID_HK_ROW_CLOSE, exec_id: ID_HK_EXEC_CLOSE, tray_id: ID_HK_TRAY_CLOSE, tray_key: "tray_show_close_to_tray", hotkey_id: 0, tray_cmd: ID_TRAY_CLOSE_TO_TRAY },
     ]),
 ];

@@ -112,7 +112,11 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 HOTKEY_ID_START => start_sharing_last(hwnd),
                 HOTKEY_ID_REGION => region_select_action(hwnd),
                 HOTKEY_ID_CAPTURE => toggle_capture_included(hwnd),
-                HOTKEY_ID_CLEAR => clear_pins_and_callouts(hwnd),
+                HOTKEY_ID_CLEAR => {
+                    if shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
+                        clear_pins_and_callouts(hwnd);
+                    }
+                }
                 _ => {}
             }
             0
@@ -695,7 +699,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     set_close_to_tray(hwnd, on);
                 }
                 ID_HK_EXEC_OPEN => {
-                    win32::bring_to_front(hwnd);
+                    open_picker_tab(hwnd, 0);
                 }
                 ID_HK_EXEC_EXIT => {
                     // トレイの「終了」と同じ (固定行の実行ボタン)
@@ -967,6 +971,11 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             // 窓を隠すだけ。復帰はトレイから、終了もトレイから。
             // お供モードはトレイが無いので現行どおり終了
             if shared().standalone && *shared().close_to_tray.lock().unwrap() {
+                // 色の設定子窓が開いていたら一緒に閉じる
+                let color = *COLOR_HWND.lock().unwrap();
+                if color != 0 {
+                    DestroyWindow(color);
+                }
                 clear_pub_token_edit(hwnd);
                 ShowWindow(hwnd, 0); // SW_HIDE
             } else {
