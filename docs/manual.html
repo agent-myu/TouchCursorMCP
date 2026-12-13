@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TouchCursorMCP マニュアル</title>
+<meta name="description" content="TouchCursorMCP の持ち主向けマニュアル。共有範囲、認証、公開口、UI Automation、吹き出しとピン、ログと設定を画面例つきで説明します。">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --surface-2: #eef1f5;
+    --text: #1c2430;
+    --muted: #5d6878;
+    --border: #d8dee8;
+    --accent: #c6284d;
+    --accent-soft: #fdeef2;
+    --ok: #137547;
+    --warn-bg: #fff7e0;
+    --warn-border: #e3b505;
+    --code-bg: #edf0f4;
+    --shadow: 0 12px 32px rgba(20, 30, 50, .10);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #11151c;
+      --surface: #1a202a;
+      --surface-2: #232b38;
+      --text: #edf1f7;
+      --muted: #aab4c4;
+      --border: #354052;
+      --accent: #ff7b9c;
+      --accent-soft: #35202a;
+      --ok: #63d69a;
+      --warn-bg: #332b12;
+      --warn-border: #b98a04;
+      --code-bg: #252d3a;
+      --shadow: 0 12px 32px rgba(0, 0, 0, .35);
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", "Noto Sans JP", system-ui, sans-serif;
+    line-height: 1.75;
+  }
+  a { color: var(--accent); text-underline-offset: .18em; }
+  code, kbd {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: .92em;
+  }
+  code { background: var(--code-bg); border-radius: .35em; padding: .08em .35em; }
+  kbd {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-bottom-width: 2px;
+    border-radius: .35em;
+    padding: .02em .4em;
+    white-space: nowrap;
+  }
+  .layout {
+    display: grid;
+    grid-template-columns: 260px minmax(0, 880px);
+    gap: 36px;
+    max-width: 1220px;
+    margin: 0 auto;
+    padding: 32px 24px 72px;
+  }
+  nav {
+    position: sticky;
+    top: 24px;
+    align-self: start;
+    max-height: calc(100vh - 48px);
+    overflow: auto;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 18px;
+    box-shadow: var(--shadow);
+  }
+  nav strong { display: block; margin-bottom: 10px; }
+  nav a {
+    display: block;
+    color: var(--muted);
+    text-decoration: none;
+    padding: 4px 8px;
+    border-radius: 8px;
+  }
+  nav a:hover { color: var(--text); background: var(--surface-2); }
+  main { min-width: 0; }
+  .hero, section {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 22px;
+    box-shadow: var(--shadow);
+    padding: clamp(22px, 4vw, 42px);
+    margin-bottom: 24px;
+  }
+  .hero { border-top: 6px solid var(--accent); }
+  .eyebrow { color: var(--accent); font-weight: 700; letter-spacing: .08em; }
+  h1 { font-size: clamp(2rem, 5vw, 3.4rem); line-height: 1.2; margin: .25em 0 .4em; }
+  h2 { font-size: 1.65rem; line-height: 1.35; margin: 0 0 .7em; }
+  h3 { font-size: 1.18rem; margin: 1.6em 0 .5em; }
+  p { margin: .7em 0; }
+  ul, ol { padding-left: 1.4em; }
+  li + li { margin-top: .35em; }
+  .lead { font-size: 1.08rem; }
+  .muted { color: var(--muted); }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin: 20px 0; }
+  .card { background: var(--surface-2); border: 1px solid var(--border); border-radius: 16px; padding: 16px; }
+  .card strong { display: block; margin-bottom: 6px; }
+  .note, .warning {
+    border-radius: 14px;
+    padding: 14px 16px;
+    margin: 18px 0;
+  }
+  .note { background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
+  .warning { background: var(--warn-bg); border: 1px solid var(--warn-border); }
+  figure { margin: 22px 0; text-align: center; }
+  figure img {
+    max-width: 100%;
+    height: auto;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    box-shadow: var(--shadow);
+    background: var(--surface);
+  }
+  figure.narrow img { max-width: min(100%, 560px); }
+  figcaption { color: var(--muted); font-size: .92rem; margin-top: 10px; text-align: left; }
+  .capture-slot {
+    border: 2px dashed var(--border);
+    border-radius: 16px;
+    color: var(--muted);
+    padding: 28px 18px;
+    margin: 22px 0;
+    text-align: center;
+    background: color-mix(in srgb, var(--surface-2) 55%, transparent);
+  }
+  .capture-slot strong { display: block; color: var(--text); margin-bottom: 4px; }
+  table { width: 100%; border-collapse: collapse; margin: 18px 0; }
+  th, td { border: 1px solid var(--border); padding: 10px 12px; vertical-align: top; text-align: left; }
+  th { background: var(--surface-2); }
+  .table-wrap { overflow-x: auto; }
+  .steps > li { margin-bottom: .8em; }
+  .checklist { list-style: none; padding-left: 0; }
+  .checklist li::before { content: "□ "; color: var(--accent); font-weight: 700; }
+  footer { color: var(--muted); text-align: center; padding: 8px 0 24px; }
+  @media (max-width: 860px) {
+    .layout { grid-template-columns: 1fr; padding: 16px 12px 48px; }
+    nav { position: static; max-height: none; }
+    nav a { display: inline-block; }
+  }
+  @media print {
+    body { background: #fff; }
+    .layout { display: block; max-width: none; padding: 0; }
+    nav { display: none; }
+    .hero, section { box-shadow: none; break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+  <nav aria-label="目次">
+    <strong>目次</strong>
+    <a href="#overview">概要と安全モデル</a>
+    <a href="#start">起動と共有の開始</a>
+    <a href="#operation">操作盤とホットキー</a>
+    <a href="#auth">標準口とペアリング</a>
+    <a href="#public">公開口・トークン・OAuth</a>
+    <a href="#permissions">UIAとクリップボード</a>
+    <a href="#callout-pin">吹き出しとピン</a>
+    <a href="#log-settings">ログ・設定・トレイ</a>
+    <a href="#tools">エージェント側のツール</a>
+    <a href="#troubleshooting">困ったとき</a>
+    <a href="#capture-checklist">画面例の撮影メモ</a>
+  </nav>
+
+  <main>
+    <header class="hero">
+      <div class="eyebrow">TouchCursorMCP manual</div>
+      <h1>見せる範囲と、触れる範囲を<br>持ち主が決める</h1>
+      <p class="lead">TouchCursorMCP は、AIエージェントが Windows PC の画面を見て、キーボードとマウスを操作するための MCP サーバーです。操作できるのは、持ち主が選んだ共有範囲の中だけ。共有していない間は、画面も入力も渡りません。</p>
+      <p class="muted">対象は TouchCursorMCP v0.24 系です。画面例のチェック状態やホットキーは設定例で、実際の表示は持ち主の設定によって変わります。設計の詳細は <a href="../SPEC.md">SPEC.md</a>、エージェント向けの運用メモは <a href="FOR-AI.md">FOR-AI.md</a> が正です。</p>
+      <div class="cards">
+        <div class="card"><strong>共有範囲＝権限</strong>画面全体、1つの窓、矩形、モニタ1面から選びます。範囲外の窓の題名も渡しません。</div>
+        <div class="card"><strong>入口は2つ</strong>署名で入る標準口 8377 と、Bearer／OAuth で入る公開口 8378。どちらも同じ共有ゲートを通ります。</div>
+        <div class="card"><strong>いつでも止められる</strong>設定窓、トレイ、ホットキーから共有を止められます。止めれば操作は即座に切れます。</div>
+      </div>
+    </header>
+
+    <section id="overview">
+      <h2>概要と安全モデル</h2>
+      <p>TouchCursorMCP が持つのは、画面キャプチャという「目」、入力注入という「手」、HTTP で命令を受ける「口」です。何をするかの判断は、接続してきたエージェント側にあります。</p>
+      <ul>
+        <li><strong>共有が始まるまで何も渡りません。</strong>起動しただけでは、キャプチャも入力もできません。</li>
+        <li><strong>見えるものは枠の中の見た目そのままです。</strong>別の窓が重なっていれば、その重なりも写ります。覆い隠された内容が透けて見えることはありません。</li>
+        <li><strong>設定窓と承認ダイアログは持ち主だけが操作します。</strong>エージェントが自分の許可を広げる経路を作らないためです。</li>
+        <li><strong>操作はログに残ります。</strong>誰が、いつ、何をしたかを持ち主が後から確認できます。</li>
+        <li><strong>追加の許可は別々に分かれています。</strong>UI Automation とクリップボードは、既定ではオフです。</li>
+      </ul>
+      <div class="warning"><strong>パスワードや決済画面は扱わせないでください。</strong>共有範囲に秘密情報が入る場合は、範囲を狭めるか、共有を止めてから操作してください。エージェント側にも、そうした画面が出たら止めて報告する運用が前提です。</div>
+    </section>
+
+    <section id="start">
+      <h2>起動と共有の開始</h2>
+      <h3>単独モードとお供モード</h3>
+      <ul>
+        <li><strong>単独モード</strong>：TouchCursorMCP.exe を直接起動した場合。トレイアイコンを出して常駐します。</li>
+        <li><strong>お供モード</strong>：TouchCursor から起動された場合。TouchCursor が終われば TouchCursorMCP も終わります。トレイは TouchCursor 側が担います。</li>
+      </ul>
+      <p>どちらでも、設定、鍵、トークンは同じものを使います。TouchCursor と TouchCursorMCP は、相手を勝手に起動したり止めたりしません。</p>
+
+      <h3>共有を始める</h3>
+      <ol class="steps">
+        <li>「共有の設定」窓で <strong>共有</strong> タブを開きます。</li>
+        <li>共有範囲を選びます。</li>
+        <li>「共有を開始」を押します。範囲が実線の枠で表示され、窓の下部に共有中の状態が出ます。</li>
+        <li>終わるときは「共有を止める」、トレイ、または停止用ホットキーを使います。</li>
+      </ol>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>範囲</th><th>見える・触れる範囲</th><th>向いている使い方</th></tr></thead>
+          <tbody>
+            <tr><td>画面全体</td><td>画面すべて</td><td>複数のアプリをまたぐ作業</td></tr>
+            <tr><td>ウィンドウのみ</td><td>選んだ窓だけ。他の窓の題名も渡さない</td><td>1つのアプリだけを任せるとき</td></tr>
+            <tr><td>範囲選択</td><td>ドラッグで囲んだ固定矩形だけ</td><td>画面の一部だけを見せるとき</td></tr>
+            <tr><td>モニタ</td><td>選んだモニタ1面だけ</td><td>作業用モニタを丸ごと任せるとき</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>共有していない候補はドット線、共有中は実線で表示されます。範囲選択で共有している間は、もう一度囲い直すことで範囲を差し替えられます。そのとき、表示中の吹き出しとピンは消えます。</p>
+      <p>「起動時に前回の範囲で共有する」は既定でオフです。オンにした場合だけ、次回起動時に前回範囲で自動開始します。対象の窓やモニタが見つからなければ、別の範囲を黙って共有せず、自動開始を見送ります。</p>
+      <div class="capture-slot"><strong>画面例：共有タブ</strong>範囲の選択、開始／停止、枠の色と太さ、自動開始、ピン追加が見える状態で撮影します。</div>
+    </section>
+
+    <section id="operation">
+      <h2>操作盤とホットキー</h2>
+      <p><strong>操作</strong> タブは、共有、UIA、ログに関する操作を1か所に集めた操作盤です。各行のチェックは「トレイに表示するかどうか」、右側のボタンはその場で実行するためのものです。トレイメニューは、この操作盤の行をそのまま写した形になっています。</p>
+      <figure class="narrow">
+        <img src="manual/operation-tab.png" alt="TouchCursorMCP の操作タブ。共有、UIA、ログの各行にトレイ表示チェック、実行ボタン、ホットキー表示と変更ボタンが並んでいる">
+        <figcaption>操作タブの例。ホットキーは変更できるため、表示は設定によって異なります。共有中だけ使える行は、共有していない間は無効になります。</figcaption>
+      </figure>
+      <ul>
+        <li>共有の開始／停止、範囲選択、ピン追加、吹き出しとピンの全消し、吹き出しをキャプチャに含めるかどうかを扱えます。</li>
+        <li>UIA の読取／操作、最小化窓の前面化許可、コンソール表示は、元のタブの設定と同期します。</li>
+        <li>ホットキーは共有中かどうかによらず常時登録されます。「変更」を押して、設定したいキーを押してください。<kbd>Esc</kbd> でキャンセル、<kbd>Backspace</kbd> または <kbd>Delete</kbd> で無効化できます。</li>
+        <li>共有停止用ホットキーは、エージェントの操作を即座に切るための物理キルスイッチです。押しやすい組み合わせにしておくと安心です。</li>
+      </ul>
+    </section>
+
+    <section id="auth">
+      <h2>標準口とペアリング</h2>
+      <p>標準口は既定で <code>0.0.0.0:8377</code> で待ち受けます。接続するエージェントは Ed25519 の鍵ペアを持ち、リクエストごとに署名します。公開鍵を登録する手続きがペアリングです。</p>
+      <figure>
+        <img src="ports-8377-8378.png" alt="標準口8377と公開口8378の関係図">
+        <figcaption>標準口 8377 と公開口 8378 は、同じ共有ゲートとツール群へつながります。入口が違っても、共有範囲や許可の強さは変わりません。</figcaption>
+      </figure>
+      <h3>ペアリングの手順</h3>
+      <ol class="steps">
+        <li>登録済みの鍵がまだ無い初回は、そのまま受け付けます。2回目以降は、<strong>認証</strong> タブで「ペアリングを受け付ける」を押してから120秒以内に要求を送ってもらいます。</li>
+        <li>PC に、接続元の名前、6桁コード、接続元IP、公開鍵のフィンガープリントを含むダイアログが出ます。</li>
+        <li>接続側に表示された6桁コードと一致することを確認してから「許可」を押します。名前は自己申告なので、名前だけで判断しないでください。</li>
+        <li>許可されると公開鍵が台帳に登録され、以後は署名で認証されます。</li>
+      </ol>
+      <p>拒否または期限切れの後は60秒のクールダウンが入ります。登録済みの鍵は認証タブの一覧から削除でき、削除した時点で即座に無効になります。OpenSSH 形式の公開鍵を貼り付けて手動登録することもできます。</p>
+      <p>待ち受けIPとポートは認証タブで変更できます。変更は再起動後に反映されます。Tailscale 経由で使う場合は、待ち受けを tailnet のアドレスに絞ると、届く相手をさらに限定できます。</p>
+      <div class="capture-slot"><strong>画面例：認証タブとペアリング承認ダイアログ</strong>鍵のフィンガープリント、接続元IP、コードはダミー表示か伏せた状態で撮影します。</div>
+    </section>
+
+    <section id="public">
+      <h2>公開口・名前付きトークン・OAuth</h2>
+      <p>公開口は、署名できない標準MCPクライアント向けの入口です。既定では無効で、待ち受けは <code>127.0.0.1:8378</code> のみです。有効化とポート変更は、<strong>公開</strong> タブで設定して再起動後に反映されます。</p>
+      <figure>
+        <img src="auth-tokens.png" alt="鍵、名前付きトークン、OAuthによる発行と認証の全体像">
+        <figcaption>認証情報は、鍵と名前付きトークンの2枠で管理します。名前なしで通れる経路はありません。</figcaption>
+      </figure>
+      <h3>名前付きトークン</h3>
+      <ul>
+        <li>公開タブで名前を付けて発行します。平文は画面に表示せず、コピーボタンでクリップボードへ入れます。</li>
+        <li>台帳に保存されるのは SHA-256 ハッシュだけです。平文そのものは保存されません。</li>
+        <li>トークンには有効期限がありません。使わせたくなくなったら、一覧から削除してください。削除は即座に反映されます。</li>
+        <li>トークンの名前は、ログの接頭辞と吹き出しのラベルになります。誰のものか分かる名前を付けてください。</li>
+      </ul>
+      <h3>OAuth 2.1</h3>
+      <p>OAuth 対応クライアントは、公開口の Discovery から登録と認可を始めます。認可時には PC 上に承認ダイアログが出て、クライアント名が自己申告であること、リダイレクト先、接続元が表示されます。内容を確認して許可した場合だけ、クライアント名でトークンが発行されます。</p>
+      <p>拒否した後は60秒のクールダウンが入り、その間の認可要求はダイアログを出さずに拒否されます。発行済みトークンは名前付きトークンと同じ一覧で管理でき、削除すれば失効します。</p>
+      <div class="warning"><strong>外への出し方は持ち主の管轄です。</strong>通常は <code>tailscale serve</code> で tailnet 内だけに出す形を想定しています。インターネットへ出す <code>tailscale funnel</code> は、本当に必要なときだけ使ってください。公開口を使わないときは、転送側も止めておくと安全です。</div>
+      <div class="capture-slot"><strong>画面例：公開タブとOAuth承認ダイアログ</strong>トークン名、接続元、リダイレクト先はダミー表示か伏せた状態で撮影します。</div>
+    </section>
+
+    <section id="permissions">
+      <h2>UI Automation とクリップボード</h2>
+      <h3>UI Automation</h3>
+      <p>UI Automation は、画面画像ではなく、窓の中のボタンや項目を要素として読んだり操作したりする機能です。ほかの窓に隠れた要素や画面外の要素にも届くため、通常のピクセル操作とは別に許可を分けています。</p>
+      <ul>
+        <li><strong>読取を有効にする</strong>：要素の一覧、ツリー、本文の読み取りを許可します。</li>
+        <li><strong>操作を有効にする</strong>：要素への直接操作を許可します。読取がオフの間は効きません。</li>
+        <li><strong>最小化中の窓を前面に移動可能にする</strong>：最小化された窓を復元する操作を許可します。</li>
+      </ul>
+      <p>どれも既定はオフで、共有中でも切り替えでき、変更はすぐ反映されます。範囲選択で共有している場合は、要素の中心が共有矩形の中にあるものだけが対象になります。</p>
+      <div class="capture-slot"><strong>画面例：UIAタブ</strong>3つの許可チェックと、最後の取得結果の表が見える状態で撮影します。窓の題名に私的なものが含まれる場合は伏せます。</div>
+
+      <h3>クリップボード</h3>
+      <p>クリップボードの読み取りと書き込みは、<strong>設定</strong> タブで別々に許可します。どちらも既定はオフです。長文を正確に入れるには書き込み＋貼り付けが便利ですが、クリップボードには秘密情報が入り得るため、必要なときだけ許可してください。</p>
+      <p>読み取った内容はログに残さず、文字数だけを記録します。書き込みも、秘密として指定された場合は内容をログに出しません。</p>
+    </section>
+
+    <section id="callout-pin">
+      <h2>吹き出しとピン</h2>
+      <h3>吹き出し：エージェントから持ち主へ</h3>
+      <p>エージェントは、入力を注入せずに画面上へ吹き出しと強調枠を出せます。「このボタンですか？」と指し示すための機能です。吹き出しには呼び出し元の名前が付き、持ち主は × で閉じたり、ドラッグで動かしたりできます。強調枠はクリック透過なので、下の対象操作を邪魔しません。</p>
+      <p>既定では、吹き出しとピンはエージェントのキャプチャに写りません。共有タブの「吹き出しをキャプチャに含める」をオンにすると、表示中のものも含めてキャプチャに写るようになります。色と強調枠の太さは「色の設定」で変更できます。</p>
+
+      <h3>ピン：持ち主からエージェントへ</h3>
+      <p>ピンは逆向きの指差しです。共有中にピン追加を実行し、共有範囲の中をクリックすると点、ドラッグすると矩形をピン留めできます。エージェントは、その座標と配置時点の切り抜き画像を受け取ります。</p>
+      <ul>
+        <li>ピンは最大8件まで置けます。</li>
+        <li>バッジをクリックすると削除、ドラッグすると移動して再撮影されます。</li>
+        <li>共有を止める、または共有範囲を変更すると、ピンはすべて消えます。</li>
+        <li>窓共有のピンは、その窓の移動に追従します。</li>
+      </ul>
+      <div class="capture-slot"><strong>画面例：吹き出しとピン</strong>サンプル窓の上で、強調枠、吹き出し、ピンバッジが同時に見える状態で撮影します。</div>
+    </section>
+
+    <section id="log-settings">
+      <h2>ログ・設定・トレイ</h2>
+      <h3>ログ</h3>
+      <p><strong>ログ</strong> タブには、時刻つきで1アクション1行の監査ログが流れます。キャプチャ、クリック、キー入力、共有の開始／停止、認証の成否などが記録されます。文字入力は先頭100文字までで、秘密として指定された入力は文字数だけが残ります。</p>
+      <p>コンソール表示はログタブで切り替えられます。コンソールを隠してもログは流れ続け、再表示すると履歴ごと戻ります。</p>
+      <div class="capture-slot"><strong>画面例：ログタブ</strong>入力内容、接続元、鍵やトークンの名前が私的なものにならないよう、サンプル操作のログで撮影します。</div>
+
+      <h3>設定</h3>
+      <ul>
+        <li>現在のバージョンとモードを確認できます。</li>
+        <li>「アップデートを確認」で新しい版へ更新できます。RC版も対象にするかどうかを選べます。</li>
+        <li>Windows 起動時の自動起動、×で閉じたらトレイに常駐するかどうかを設定できます。</li>
+        <li>クリップボード読み取り／書き込みの許可もここにあります。</li>
+      </ul>
+      <div class="capture-slot"><strong>画面例：設定タブ</strong>バージョン、更新、自動起動、トレイ常駐、クリップボード許可が見える状態で撮影します。</div>
+
+      <h3>トレイ</h3>
+      <p>単独モードでは、トレイアイコンの色と枠で待機中／共有中／エラー／更新中を区別できます。右クリックメニューには、共有の設定を開く、操作盤の各行を写したサブメニュー、終了が並びます。操作タブでトレイ表示をオフにした行は、メニューにも出ません。</p>
+      <div class="capture-slot"><strong>画面例：トレイメニュー</strong>共有中と待機中の両方、できればサブメニューを開いた状態で撮影します。</div>
+    </section>
+
+    <section id="tools">
+      <h2>エージェント側のツール</h2>
+      <p>エージェントが使えるツールは23個です。持ち主が個々のツールを覚える必要はありませんが、どんな操作が可能かを知っておくと、共有範囲と許可の判断がしやすくなります。</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>分類</th><th>ツール</th><th>できること</th></tr></thead>
+          <tbody>
+            <tr><td>見る</td><td><code>screenshot</code>、<code>screenshot_window</code>、<code>list_windows</code>、<code>wait_for</code></td><td>共有範囲や窓のキャプチャ、窓一覧、窓の出現／消滅待ち</td></tr>
+            <tr><td>触る</td><td><code>click</code>、<code>mouse_move</code>、<code>scroll</code>、<code>mouse_down</code>、<code>mouse_up</code>、<code>drag</code>、<code>activate_window</code></td><td>ポインタ操作と窓の前面化。窓内座標指定も可能</td></tr>
+            <tr><td>打つ</td><td><code>type_text</code>、<code>key</code>、<code>ime_status</code></td><td>文字入力、キー入力、IME状態の読み取り</td></tr>
+            <tr><td>要素</td><td><code>ui_list</code>、<code>ui_detail</code>、<code>ui_text</code>、<code>ui_invoke</code></td><td>UI Automation による要素の読み取りと直接操作。許可が必要</td></tr>
+            <tr><td>指し示す</td><td><code>callout</code>、<code>get_pins</code></td><td>吹き出し表示と、持ち主が置いたピンの取得</td></tr>
+            <tr><td>受け渡す</td><td><code>clipboard_read</code>、<code>clipboard_write</code></td><td>クリップボードの読み書き。許可が必要</td></tr>
+            <tr><td>まとめる</td><td><code>batch</code></td><td>入力系ツールだけを順に実行。失敗したらそこで停止</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>すべての応答には、共有中かどうか、共有範囲の種類、範囲の世代番号が付きます。持ち主が範囲を切り替えたら、エージェントは古い座標を捨てて、改めて画面を確認する前提です。</p>
+    </section>
+
+    <section id="troubleshooting">
+      <h2>困ったとき</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>症状</th><th>確認すること</th></tr></thead>
+          <tbody>
+            <tr><td>エージェントが操作できない</td><td>共有を開始しているか、範囲が合っているか、鍵またはトークンが登録されているかを確認します。</td></tr>
+            <tr><td>ペアリングが受け付けられない</td><td>初回でなければ、認証タブで受け付けを開いてから120秒以内かを確認します。拒否・期限切れの直後は60秒待ってください。</td></tr>
+            <tr><td>公開口につながらない</td><td>公開タブで有効化して再起動したか、名前付きトークンまたはOAuthのトークンが削除されていないか、転送設定が生きているかを確認します。</td></tr>
+            <tr><td>キャプチャがエラーになる</td><td>共有している窓が最小化されていませんか。復元すればまた撮れます。</td></tr>
+            <tr><td>UIAやクリップボードが拒否される</td><td>対応する許可チェックがオフになっていないか確認します。UIA操作には読取の許可も必要です。</td></tr>
+            <tr><td>ポート使用中と表示される</td><td>別の TouchCursorMCP が既に待ち受けている可能性があります。勝手に別ポートへ逃げないため、既存のプロセスを確認してください。</td></tr>
+            <tr><td>文字入力が変換されてしまう</td><td>対象アプリのIME状態が影響します。長文や正確さが必要な場合は、クリップボード書き込みを許可して貼り付ける方法が確実です。</td></tr>
+            <tr><td>TouchCursorを止めても共有が残る</td><td>単独モードで常駐している TouchCursorMCP は、TouchCursor の終了では止まりません。設定窓、トレイ、停止用ホットキーから共有を止めてください。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="capture-checklist">
+      <h2>画面例の撮影メモ</h2>
+      <p class="muted">この節はマニュアル作成用の作業メモです。画面例がそろったら削除します。撮影時は、鍵のフィンガープリント、接続元IP、トークン名、ログの入力内容、窓の題名に私的な情報が含まれていないか確認してください。</p>
+      <ul class="checklist">
+        <li>操作タブ（撮影済み）</li>
+        <li>共有タブ</li>
+        <li>認証タブ</li>
+        <li>ペアリング承認ダイアログ</li>
+        <li>公開タブ</li>
+        <li>OAuth承認ダイアログ</li>
+        <li>UIAタブ</li>
+        <li>ログタブ</li>
+        <li>設定タブ</li>
+        <li>トレイメニュー</li>
+        <li>吹き出しとピン</li>
+        <li>TouchCursor側のMCPタブ</li>
+      </ul>
+    </section>
+  </main>
+</div>
+<footer>TouchCursorMCP manual — 設計の詳細は SPEC.md、エージェント向けの運用は FOR-AI.md を参照してください。</footer>
+</body>
+</html>
