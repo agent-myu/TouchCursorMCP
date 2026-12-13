@@ -217,6 +217,8 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             } else if w == 2 {
                 // 赤枠オーバーレイとプレビュー枠の追随 (250ms 間隔)
                 update_frame();
+                sync_callout_anchors();
+                sync_pin_anchors();
                 update_preview();
             } else {
                 refresh_pair_button(hwnd);

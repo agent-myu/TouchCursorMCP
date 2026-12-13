@@ -139,7 +139,12 @@ one per caller, several callers can show at once, labeled with
 the caller's key/token name; excluded from screenshots unless
 enabled in settings. Instead of x/y, `element_name` (with
 optional `control_type` / `title_contains` / `hwnd`) frames the
-exactly-one matching UIA element — only when UIA read is enabled)
+exactly-one matching UIA element — only when UIA read is enabled.
+With hwnd/title_contains and no element_name, x/y are relative to
+that window's top-left like click. The callout follows its anchor
+window (element/window target, or the shared window in window
+scope) when it moves, hides while minimized, and vanishes when
+the window closes; a bubble the owner dragged stays put)
 `get_pins {}` (fetch pins the owner placed on their screen —
 reverse callout. While sharing, the owner pins a point (click)
 or rectangle (drag) inside the scope via Shift+F2 / tray menu /
@@ -149,9 +154,12 @@ Returns {"pins": [{id, x, y, w, h, age_sec, crop_rect}]} text
 one PNG per pin in the same order; "include_images": false
 skips images, "id" fetches one pin, "clear": true removes all
 pins after fetching. Read-only, no operation permission needed.
-Pins vanish when sharing stops or the scope changes, or when
-the owner clicks the pin badge; dragging the badge moves
-the pin and re-captures it),
+In window scope pins also carry
+hwnd/rel_x/rel_y (relative to the shared window's top-left,
+ready for click {hwnd, x: rel_x, y: rel_y}) and follow the
+window when it moves. Pins vanish when sharing stops or the
+scope changes, or when the owner clicks the pin badge;
+dragging the badge moves the pin and re-captures it),
 `ui_text {"name": "..."}` (read one element's text via Text/Value
 pattern; password fields refused; read permission only)
 and `ui_invoke {"name": "...", "action": "invoke"}` (UI Automation —

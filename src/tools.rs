@@ -164,6 +164,16 @@ pub fn pointer_origin(
     scope: &str,
     args: &serde_json::Value,
 ) -> Result<Option<(i32, i32)>, String> {
+    Ok(pointer_target(shared, scope, args)?.map(|(_, origin)| origin))
+}
+
+/// pointer_origin と同じ解決で、対象窓の hwnd も返す
+/// (callout の追従先 anchor に使う)
+pub fn pointer_target(
+    shared: &Shared,
+    scope: &str,
+    args: &serde_json::Value,
+) -> Result<Option<(i64, (i32, i32))>, String> {
     let hwnd_arg = args.get("hwnd").and_then(|v| v.as_i64());
     let title_arg = args.get("title_contains").and_then(|v| v.as_str());
     if hwnd_arg.is_none() && title_arg.is_none() {
@@ -205,7 +215,7 @@ pub fn pointer_origin(
         return Err("window is minimized - restore it before operating".into());
     }
     match win32::window_rect(target.hwnd) {
-        Some(r) => Ok(Some((r.left, r.top))),
+        Some(r) => Ok(Some((target.hwnd, (r.left, r.top)))),
         None => Err("window is gone".into()),
     }
 }
@@ -1300,6 +1310,7 @@ fn call_tool_inner(shared: &Shared, name: &str, args: &serde_json::Value) -> ser
             // しないので閲覧のみでも使える。1人1個・複数人同時可、
             // 自動消滅、キャプチャには映らない
             let (mut x, mut y, mut ew, mut eh) = (get_i("x"), get_i("y"), None, None);
+            let mut anchor_hwnd: Option<i64> = None;
             if let Some(elem) = args.get("element_name").and_then(|v| v.as_str()) {
                 if let Err(e) = uia_gate(shared, &scope) { return err_logged(name, e); }
                 let target = match uia_target_window(shared, &scope, args) { Ok(w)=>w, Err(e)=>return err_logged(name,e) };
@@ -1308,6 +1319,23 @@ fn call_tool_inner(shared: &Shared, name: &str, args: &serde_json::Value) -> ser
                 let exact: Vec<_> = out.rows.into_iter().filter(|r| r.name==elem).collect();
                 if exact.len()!=1 { return err_logged(name, format!("element \"{}\" matched {} (need exactly 1)", elem, exact.len())); }
                 let r=exact[0].rect; x=Some(r.left); y=Some(r.top); ew=Some(r.width()); eh=Some(r.height());
+                anchor_hwnd = Some(target.hwnd);
+            } else if args.get("hwnd").is_some() || args.get("title_contains").is_some() {
+                // 窓指定あり: x / y は窓左上基準の相対座標として
+                // 絶対座標へ変換し、その窓へ追従させる
+                match pointer_target(shared, &scope, args) {
+                    Ok(Some((hwnd, (ox, oy)))) => {
+                        anchor_hwnd = Some(hwnd);
+                        x = x.map(|v| v + ox);
+                        y = y.map(|v| v + oy);
+                    }
+                    Ok(None) => {}
+                    Err(e) => return err_logged(name, e),
+                }
+            } else if scope == "window" {
+                // 窓指定なし＋窓共有: 座標は絶対のまま後方互換を
+                // 保ちつつ、共有窓への追従だけ自動で付ける
+                anchor_hwnd = *shared.shared_hwnd.lock().unwrap();
             }
             let (Some(x), Some(y)) = (x, y) else {
                 return err_logged(name, "x and y (or element_name) are required".into());
@@ -1330,7 +1358,7 @@ fn call_tool_inner(shared: &Shared, name: &str, args: &serde_json::Value) -> ser
                 Some(0) | None => 0, // 既定は無期限 (× / 次の callout / 共有停止まで)
                 Some(v) => v.clamp(500, 30000) as u32,
             };
-            request_callout(CalloutRequest { x, y, w, h, text: text.to_string(), duration_ms, label: crate::state::caller_label() });
+            request_callout(CalloutRequest { x, y, w, h, text: text.to_string(), duration_ms, label: crate::state::caller_label(), anchor_hwnd });
             log_line(&format!("callout: ({}, {}) {} chars", x, y, text.chars().count()));
             tool_text(serde_json::json!({"detail": "shown", "duration_ms": duration_ms}).to_string())
         }
@@ -1359,12 +1387,22 @@ fn call_tool_inner(shared: &Shared, name: &str, args: &serde_json::Value) -> ser
                 request_pin_clear();
             }
             log_line(&format!("get_pins: {} pin(s){}", pins.len(), if clear { " (cleared)" } else { "" }));
-            let meta: Vec<serde_json::Value> = pins.iter().map(|pin| serde_json::json!({
-                "id": pin.id, "x": pin.x, "y": pin.y, "w": pin.w, "h": pin.h,
-                "age_sec": pin.pinned_at.elapsed().as_secs(),
-                "crop_rect": {"left": pin.crop_rect.left, "top": pin.crop_rect.top,
-                              "right": pin.crop_rect.right, "bottom": pin.crop_rect.bottom},
-            })).collect();
+            let meta: Vec<serde_json::Value> = pins.iter().map(|pin| {
+                let mut m = serde_json::json!({
+                    "id": pin.id, "x": pin.x, "y": pin.y, "w": pin.w, "h": pin.h,
+                    "age_sec": pin.pinned_at.elapsed().as_secs(),
+                    "crop_rect": {"left": pin.crop_rect.left, "top": pin.crop_rect.top,
+                                  "right": pin.crop_rect.right, "bottom": pin.crop_rect.bottom},
+                });
+                // 窓共有のピンは相対座標も併記する。そのまま
+                // click {hwnd, x: rel_x, y: rel_y} に繋げられる
+                if let Some(hwnd) = pin.anchor_hwnd {
+                    m["hwnd"] = serde_json::json!(hwnd);
+                    m["rel_x"] = serde_json::json!(pin.rel_x);
+                    m["rel_y"] = serde_json::json!(pin.rel_y);
+                }
+                m
+            }).collect();
             let mut content = vec![serde_json::json!({
                 "type": "text",
                 "text": serde_json::json!({"pins": meta}).to_string(),
@@ -1574,9 +1612,9 @@ pub fn tools_list() -> serde_json::Value {
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name": {"type": "string"}, "name_contains": {"type": "boolean"}, "control_type": {"type": "string"}, "action": {"type": "string", "enum": ["invoke", "toggle", "expand", "collapse", "select", "set_value", "move", "restore"]}, "value": {"type": "string"}, "x": {"type": "integer"}, "y": {"type": "integer"}, "width": {"type": "integer"}, "height": {"type": "integer"}}), serde_json::json!(["name", "action"]))},
             {"name": "ui_text", "description": "Read the text content of ONE UI Automation element (Text pattern DocumentRange, falling back to Value pattern for single-line fields). Element is resolved like ui_invoke (name exact unless name_contains, optional control_type, within one window); zero or several matches fail. Password fields are always refused. max_chars defaults to 20000, capped at 100000; truncated flag set when cut. Content is never written to the action log (only the character count). Requires UI Automation read enabled by the owner; operation permission is NOT required.",
              "inputSchema": s(serde_json::json!({"hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "name": {"type": "string"}, "name_contains": {"type": "boolean"}, "control_type": {"type": "string"}, "max_chars": {"type": "integer"}}), serde_json::json!(["name"]))},
-                        {"name": "callout", "description": "Show a pointing callout (tooltip) on the owner's screen at x/y, optionally highlighting a w/h rectangle, with a short text (max 120 chars). It never injects input and never takes focus. duration_ms defaults to 0 (stays until closed by the user, replaced, or sharing stops); a positive value auto-expires it after 500-30000 ms. The highlight frame is click-through, but the bubble itself can be closed with its x button and dragged to move it. It replaces the caller's previous callout and is excluded from screenshots. Use it to guide the human to something they should look at or press themselves. Point must be inside the sharing scope.",
+                        {"name": "callout", "description": "Show a pointing callout (tooltip) on the owner's screen at x/y, optionally highlighting a w/h rectangle, with a short text (max 120 chars). It never injects input and never takes focus. duration_ms defaults to 0 (stays until closed by the user, replaced, or sharing stops); a positive value auto-expires it after 500-30000 ms. The highlight frame is click-through, but the bubble itself can be closed with its x button and dragged to move it. It replaces the caller's previous callout and is excluded from screenshots. Use it to guide the human to something they should look at or press themselves. Point must be inside the sharing scope. With hwnd/title_contains (and no element_name), x/y are relative to that window's top-left, like click. The callout follows its anchor window (the element/window target, or the shared window in window scope) when it moves, hides while it is minimized, and disappears when it closes; a bubble the owner dragged stays put (only the frame follows).",
              "inputSchema": s(serde_json::json!({"x": {"type": "integer"}, "y": {"type": "integer"}, "w": {"type": "integer"}, "h": {"type": "integer"}, "text": {"type": "string"}, "duration_ms": {"type": "integer"}, "element_name": {"type": "string"}, "hwnd": {"type": "integer"}, "title_contains": {"type": "string"}, "control_type": {"type": "string"}}), serde_json::json!(["text"]))},
-            {"name": "get_pins", "description": "Fetch pins the owner placed on their screen (reverse callout): while sharing, the owner can pin a point (click) or rectangle (drag) inside the sharing scope, and each pin keeps a cropped screenshot from when it was placed. Returns {\"pins\": [{id, x, y, w, h, age_sec, crop_rect}]} as text (w/h are 0 for a point pin; coordinates are absolute screen pixels), followed by one PNG image per pin in the same order unless include_images is false. Optional id fetches just that pin; clear=true removes all pins after fetching. Read-only; no operation permission needed. Pins are cleared when sharing stops or the scope changes, and the owner can click a pin badge to remove it.",
+            {"name": "get_pins", "description": "Fetch pins the owner placed on their screen (reverse callout): while sharing, the owner can pin a point (click) or rectangle (drag) inside the sharing scope, and each pin keeps a cropped screenshot from when it was placed. Returns {\"pins\": [{id, x, y, w, h, age_sec, crop_rect}]} as text (w/h are 0 for a point pin; coordinates are absolute screen pixels), followed by one PNG image per pin in the same order unless include_images is false. Optional id fetches just that pin; clear=true removes all pins after fetching. Read-only; no operation permission needed. In window scope each pin also carries hwnd/rel_x/rel_y (position relative to the shared window's top-left, ready for click {hwnd, x: rel_x, y: rel_y}) and the pin follows the window when it moves. Pins are cleared when sharing stops or the scope changes, and the owner can click a pin badge to remove it.",
              "inputSchema": s(serde_json::json!({"id": {"type": "integer"}, "include_images": {"type": "boolean"}, "clear": {"type": "boolean"}}), serde_json::json!([]))},
 {"name": "clipboard_read", "description": "Read the clipboard text (up to 100000 characters, truncated flag set when cut). Returns {text, truncated}; text is null when the clipboard holds no text. The content is never written to the action log (only the character count). Requires the owner to have enabled clipboard reading in the TouchCursorMCP window (Sharing tab); disabled by default.",
              "inputSchema": s(serde_json::json!({}), serde_json::json!([]))},

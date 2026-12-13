@@ -580,7 +580,21 @@ pub(super) unsafe fn begin_region_select() {
 
 // ---------- callout (F9): 指差し吹き出し ----------
 
-static CALLOUTS: std::sync::LazyLock<Mutex<std::collections::HashMap<String, (Hwnd, Hwnd)>>> =
+/// 吹き出し 1 件分。anchor_hwnd があるとき、強調枠 (と手動
+/// ドラッグしていない吹き出し) がその窓の平行移動に追従する
+#[derive(Clone, Copy)]
+struct CalloutEntry {
+    bubble: Hwnd,
+    frame: Hwnd,
+    anchor_hwnd: Option<i64>,
+    /// 前回確認した anchor 窓の左上
+    last_origin: (i32, i32),
+    /// anchor 窓の最小化で隠しているか
+    hidden: bool,
+    /// 持ち主が吹き出しを手動ドラッグしたか (以降は枠だけ追従)
+    user_dragged: bool,
+}
+static CALLOUTS: std::sync::LazyLock<Mutex<std::collections::HashMap<String, CalloutEntry>>> =
     std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 static CALLOUT_DATA: std::sync::LazyLock<Mutex<std::collections::HashMap<Hwnd, (String, String)>>> =
     std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
@@ -598,8 +612,8 @@ fn callout_close_rect(rc: &win32::Rect) -> win32::Rect {
 unsafe fn close_callout_pair(hwnd: Hwnd) {
     let pair = {
         let mut map = CALLOUTS.lock().unwrap();
-        let key = map.iter().find(|(_, e)| e.0 == hwnd || e.1 == hwnd).map(|(k, _)| k.clone());
-        key.and_then(|k| map.remove(&k))
+        let key = map.iter().find(|(_, e)| e.bubble == hwnd || e.frame == hwnd).map(|(k, _)| k.clone());
+        key.and_then(|k| map.remove(&k)).map(|e| (e.bubble, e.frame))
     };
     if let Some((h, f)) = pair {
         if h != 0 { DestroyWindow(h); }
@@ -620,7 +634,7 @@ fn callout_size(text: &str) -> (i32, i32) {
 }
 
 pub(super) unsafe fn close_callout() {
-    let all: Vec<(Hwnd, Hwnd)> = CALLOUTS.lock().unwrap().drain().map(|(_, v)| v).collect();
+    let all: Vec<(Hwnd, Hwnd)> = CALLOUTS.lock().unwrap().drain().map(|(_, v)| (v.bubble, v.frame)).collect();
     for (h, f) in all {
         if h != 0 { DestroyWindow(h); }
         if f != 0 { DestroyWindow(f); }
@@ -630,7 +644,7 @@ pub(super) unsafe fn close_callout() {
 pub(super) unsafe fn show_callout(req: CalloutRequest) {
     // 同じ人の既存があれば閉じてから (1人1個)
     let key = if req.label.is_empty() { "myu".to_string() } else { req.label.clone() };
-    let prev = CALLOUTS.lock().unwrap().remove(&key);
+    let prev = CALLOUTS.lock().unwrap().remove(&key).map(|e| (e.bubble, e.frame));
     if let Some((old, old_f)) = prev {
         if old != 0 { DestroyWindow(old); }
         if old_f != 0 { DestroyWindow(old_f); }
@@ -707,7 +721,14 @@ pub(super) unsafe fn show_callout(req: CalloutRequest) {
         return;
     }
     CALLOUT_DATA.lock().unwrap().insert(hwnd, (key.clone(), req.text.clone()));
-    CALLOUTS.lock().unwrap().insert(key.clone(), (hwnd, 0));
+    let last_origin = req.anchor_hwnd
+        .and_then(win32::window_rect)
+        .map(|r| (r.left, r.top))
+        .unwrap_or((req.x, req.y));
+    CALLOUTS.lock().unwrap().insert(key.clone(), CalloutEntry {
+        bubble: hwnd, frame: 0, anchor_hwnd: req.anchor_hwnd,
+        last_origin, hidden: false, user_dragged: false,
+    });
     // キャプチャ除外: 人間には見えて screenshot には映らない
     if !*shared().callout_in_capture.lock().unwrap() {
         SetWindowDisplayAffinity(hwnd, 0x00000011); // WDA_EXCLUDEFROMCAPTURE
@@ -735,7 +756,7 @@ pub(super) unsafe fn show_callout(req: CalloutRequest) {
             std::ptr::null_mut(),
         );
         if f != 0 {
-            if let Some(e) = CALLOUTS.lock().unwrap().get_mut(&key) { e.1 = f; }
+            if let Some(e) = CALLOUTS.lock().unwrap().get_mut(&key) { e.frame = f; }
             if !*shared().callout_in_capture.lock().unwrap() {
                 SetWindowDisplayAffinity(f, 0x00000011);
             }
@@ -775,7 +796,7 @@ pub(super) unsafe extern "system" fn callout_frame_proc(hwnd: Hwnd, msg: u32, w:
         }
         WM_DESTROY => {
             for e in CALLOUTS.lock().unwrap().values_mut() {
-                if e.1 == hwnd { e.1 = 0; }
+                if e.frame == hwnd { e.frame = 0; }
             }
             0
         }
@@ -846,6 +867,11 @@ pub(super) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u32, w: usize
             let drag = *CALLOUT_DRAG.lock().unwrap();
             if let Some((h, dx, dy)) = drag {
                 if h == hwnd {
+                    // 手動ドラッグした吹き出しは以降追従させない
+                    // (強調枠だけが窓に追従する)
+                    for e in CALLOUTS.lock().unwrap().values_mut() {
+                        if e.bubble == hwnd { e.user_dragged = true; }
+                    }
                     let mut pt = POINT::default();
                     let _ = GetCursorPos(&mut pt);
                     // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
@@ -883,10 +909,76 @@ pub(super) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u32, w: usize
             }
             drop(drag);
             CALLOUT_DATA.lock().unwrap().remove(&hwnd);
-            CALLOUTS.lock().unwrap().retain(|_, e| e.0 != hwnd);
+            CALLOUTS.lock().unwrap().retain(|_, e| e.bubble != hwnd);
             0
         }
         _ => DefWindowProcW(hwnd, msg, w, l),
+    }
+}
+
+
+/// anchor 窓への追従 (250ms タイマから)。追うのは窓左上の
+/// 平行移動・最小化・終了だけ (リサイズやスクロールは追わない)。
+/// 消去対象は Vec に集めてロック解放後に DestroyWindow する
+pub(super) unsafe fn sync_callout_anchors() {
+    let dragging = CALLOUT_DRAG.lock().unwrap().map(|(h, _, _)| h);
+    let mut destroy: Vec<(Hwnd, Hwnd)> = Vec::new();
+    let mut moves: Vec<(Hwnd, i32, i32)> = Vec::new();
+    let mut visibility: Vec<(Hwnd, bool)> = Vec::new();
+    {
+        let mut map = CALLOUTS.lock().unwrap();
+        let mut gone: Vec<String> = Vec::new();
+        for (key, e) in map.iter_mut() {
+            let Some(ah) = e.anchor_hwnd else { continue };
+            if win32::window_rect(ah).is_none() {
+                gone.push(key.clone());
+                continue;
+            }
+            if win32::is_iconic(ah) {
+                if !e.hidden {
+                    e.hidden = true;
+                    visibility.push((e.bubble, false));
+                    if e.frame != 0 { visibility.push((e.frame, false)); }
+                }
+                continue;
+            }
+            let wr = win32::window_rect(ah).unwrap();
+            if e.hidden {
+                e.hidden = false;
+                visibility.push((e.bubble, true));
+                if e.frame != 0 { visibility.push((e.frame, true)); }
+            }
+            let (dx, dy) = (wr.left - e.last_origin.0, wr.top - e.last_origin.1);
+            if dx != 0 || dy != 0 {
+                e.last_origin = (wr.left, wr.top);
+                if e.frame != 0 {
+                    moves.push((e.frame, dx, dy));
+                }
+                if !e.user_dragged && dragging != Some(e.bubble) {
+                    moves.push((e.bubble, dx, dy));
+                }
+            }
+        }
+        for key in gone {
+            if let Some(e) = map.remove(&key) {
+                destroy.push((e.bubble, e.frame));
+            }
+        }
+    }
+    for (h, show) in visibility {
+        if h != 0 {
+            ShowWindow(h, if show { 4 } else { 0 }); // SW_SHOWNOACTIVATE / SW_HIDE
+        }
+    }
+    for (h, dx, dy) in moves {
+        let mut wr = win32::Rect::default();
+        GetWindowRect(h, &mut wr);
+        // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+        SetWindowPos(h, 0, wr.left + dx, wr.top + dy, 0, 0, 0x0001 | 0x0004 | 0x0010);
+    }
+    for (h, f) in destroy {
+        if h != 0 { DestroyWindow(h); }
+        if f != 0 { DestroyWindow(f); }
     }
 }
 
@@ -938,6 +1030,20 @@ struct PinDrag {
     moved: bool,
 }
 static PIN_DRAG: Mutex<Option<PinDrag>> = Mutex::new(None);
+/// anchor 窓の最小化でピンバッジ/枠を隠しているか
+static PIN_ANCHOR_HIDDEN: Mutex<bool> = Mutex::new(false);
+
+/// 窓共有のときだけ、共有窓への anchor と相対座標を返す
+fn pin_anchor(s: &Shared, x: i32, y: i32) -> (Option<i64>, i32, i32) {
+    if s.scope.lock().unwrap().as_str() != "window" {
+        return (None, 0, 0);
+    }
+    let hwnd = *s.shared_hwnd.lock().unwrap();
+    match hwnd.and_then(win32::window_rect) {
+        Some(wr) => (hwnd, x - wr.left, y - wr.top),
+        None => (None, 0, 0),
+    }
+}
 
 /// callout_in_capture の切り替えを表示中の吹き出し/枠と
 /// ピンバッジ/枠へ即反映する (WDA_NONE=0 で含める、
@@ -946,8 +1052,8 @@ pub(super) unsafe fn apply_capture_affinity(on: bool) {
     let affinity = if on { 0 } else { 0x00000011 };
     let mut hwnds: Vec<Hwnd> = Vec::new();
     for e in CALLOUTS.lock().unwrap().values() {
-        hwnds.push(e.0);
-        hwnds.push(e.1);
+        hwnds.push(e.bubble);
+        hwnds.push(e.frame);
     }
     for e in PIN_WINDOWS.lock().unwrap().values() {
         hwnds.push(e.0);
@@ -987,6 +1093,7 @@ pub(super) unsafe fn begin_pin_select(hwnd: Hwnd) {
 /// ピン窓を全部閉じ、データも空にする (id 連番は継続)
 /// (共有停止・範囲変更・全消し・get_pins clear で共用)
 pub(super) unsafe fn clear_all_pins(_hwnd: Hwnd) {
+    *PIN_ANCHOR_HIDDEN.lock().unwrap() = false;
     let all: Vec<(Hwnd, Hwnd, (bool, bool))> = PIN_WINDOWS.lock().unwrap().drain().map(|(_, v)| v).collect();
     shared().clear_pins_data();
     for (badge, frame, _) in all {
@@ -1074,9 +1181,11 @@ unsafe fn place_pin(start: (i32, i32), cur: (i32, i32)) {
         }
     };
     let id = s.pin_next_id.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let (anchor_hwnd, rel_x, rel_y) = pin_anchor(&s, x, y);
     s.pins.lock().unwrap().push(UserPin {
         id, x, y, w, h, crop_rect: crop, image_png,
         pinned_at: std::time::Instant::now(),
+        anchor_hwnd, rel_x, rel_y,
     });
     show_pin_windows(id, x, y, w, h);
     set_status(main, &format!("ピン #{} を置きました（バッジをクリックで削除、ドラッグで移動）", id));
@@ -1389,6 +1498,7 @@ unsafe fn finish_pin_drag(d: PinDrag, dx: i32, dy: i32) {
     }
     match captured {
         Ok(image_png) => {
+            let (anchor_hwnd, rel_x, rel_y) = pin_anchor(&s, nx, ny);
             let mut pins = s.pins.lock().unwrap();
             if let Some(pin) = pins.iter_mut().find(|pin| pin.id == d.id) {
                 pin.x = nx;
@@ -1396,6 +1506,9 @@ unsafe fn finish_pin_drag(d: PinDrag, dx: i32, dy: i32) {
                 pin.crop_rect = crop;
                 pin.image_png = image_png;
                 pin.pinned_at = std::time::Instant::now();
+                pin.anchor_hwnd = anchor_hwnd;
+                pin.rel_x = rel_x;
+                pin.rel_y = rel_y;
             }
             drop(pins);
             set_status(main, &format!("ピン #{} を移動しました（バッジをクリックで削除、ドラッグで移動）", d.id));
@@ -1405,6 +1518,97 @@ unsafe fn finish_pin_drag(d: PinDrag, dx: i32, dy: i32) {
             revert(&d);
             set_status(main, "ピンの切り抜きに失敗したため移動を取り消しました");
             log_line(&format!("pin #{} move capture failed: {}", d.id, e));
+        }
+    }
+}
+
+/// ピンの anchor 追従 (250ms タイマから)。窓共有のピンだけが
+/// 対象で、追うのは共有窓左上の平行移動・最小化・終了だけ。
+/// 画像の再撮影はしない (crop_rect も同じ差分だけ平行移動)
+pub(super) unsafe fn sync_pin_anchors() {
+    let s = shared();
+    // anchor 付きピンの共有窓 (全ピン共通のはず)
+    let anchor = s.pins.lock().unwrap().iter()
+        .find_map(|pin| pin.anchor_hwnd);
+    let Some(ah) = anchor else {
+        *PIN_ANCHOR_HIDDEN.lock().unwrap() = false;
+        return;
+    };
+    if win32::window_rect(ah).is_none() {
+        // 共有窓が消えたらピンも全部消す
+        clear_all_pins(*MAIN_HWND.lock().unwrap());
+        return;
+    }
+    let windows: Vec<(u32, Hwnd, Hwnd)> = PIN_WINDOWS.lock().unwrap().iter()
+        .map(|(id, e)| (*id, e.0, e.1)).collect();
+    if win32::is_iconic(ah) {
+        if !*PIN_ANCHOR_HIDDEN.lock().unwrap() {
+            *PIN_ANCHOR_HIDDEN.lock().unwrap() = true;
+            for (_, badge, frame) in &windows {
+                if *badge != 0 { ShowWindow(*badge, 0); } // SW_HIDE
+                if *frame != 0 { ShowWindow(*frame, 0); }
+            }
+        }
+        return;
+    }
+    if *PIN_ANCHOR_HIDDEN.lock().unwrap() {
+        *PIN_ANCHOR_HIDDEN.lock().unwrap() = false;
+        for (_, badge, frame) in &windows {
+            if *badge != 0 { ShowWindow(*badge, 4); } // SW_SHOWNOACTIVATE
+            if *frame != 0 { ShowWindow(*frame, 4); }
+        }
+    }
+    let wr = win32::window_rect(ah).unwrap();
+    let dragging = PIN_DRAG.lock().unwrap().map(|d| d.id);
+    // データ側を先に平行移動し、窓移動の材料を集める
+    let mut moves: Vec<(u32, i32, i32)> = Vec::new();
+    {
+        let mut pins = s.pins.lock().unwrap();
+        for pin in pins.iter_mut() {
+            if pin.anchor_hwnd != Some(ah) || dragging == Some(pin.id) {
+                continue;
+            }
+            let (nx, ny) = (wr.left + pin.rel_x, wr.top + pin.rel_y);
+            let (dx, dy) = (nx - pin.x, ny - pin.y);
+            if dx != 0 || dy != 0 {
+                pin.x = nx;
+                pin.y = ny;
+                pin.crop_rect.left += dx;
+                pin.crop_rect.right += dx;
+                pin.crop_rect.top += dy;
+                pin.crop_rect.bottom += dy;
+                moves.push((pin.id, nx, ny));
+            }
+        }
+    }
+    for (id, nx, ny) in moves {
+        let entry = PIN_WINDOWS.lock().unwrap().get(&id).copied();
+        if let Some((badge, frame, _)) = entry {
+            if frame != 0 {
+                // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
+                SetWindowPos(frame, 0, nx, ny, 0, 0, 0x0001 | 0x0004 | 0x0010);
+            }
+            if badge != 0 {
+                let mut br = win32::Rect::default();
+                GetWindowRect(badge, &mut br);
+                // 端反転も再計算する
+                let (bx, by, flip_x, flip_y) =
+                    pin_badge_placement(nx, ny, br.width(), br.height());
+                SetWindowPos(badge, 0, bx, by, 0, 0, 0x0001 | 0x0004 | 0x0010);
+                let changed = {
+                    let mut map = PIN_WINDOWS.lock().unwrap();
+                    match map.get_mut(&id) {
+                        Some(e) if e.2 != (flip_x, flip_y) => {
+                            e.2 = (flip_x, flip_y);
+                            true
+                        }
+                        _ => false,
+                    }
+                };
+                if changed {
+                    InvalidateRect(badge, std::ptr::null(), 1);
+                }
+            }
         }
     }
 }

@@ -1,4 +1,4 @@
-# TouchCursorMCP 仕様 (v0.22.0-rc.2)
+# TouchCursorMCP 仕様 (v0.22.0-rc.3)
 
 TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を画面を見ながら
 操作するための橋。設計の経緯は TouchCursor ゴール側の
@@ -503,7 +503,13 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   座標の代わりに element_name (＋任意で control_type /
   title_contains / hwnd) でも指定できる。UIA 読取が有効な
   ときだけ使え、名前の完全一致がちょうど1件の要素の矩形に
-  枠を出す (0件・複数件はエラー)
+  枠を出す (0件・複数件はエラー)。element_name なしで
+  hwnd / title_contains を付けると x / y はその窓左上基準の
+  相対座標になる (click と同じ)。吹き出しは anchor 窓
+  (要素・窓指定の対象、窓共有では共有窓) の平行移動に
+  追従し、最小化で隠れ、窓が閉じたら消える。持ち主が
+  ドラッグした吹き出しはその場に残り、強調枠だけ追従する。
+  追うのは窓左上の移動だけで、リサイズやスクロールは追わない
 - get_pins … {id?, include_images?, clear?} で持ち主がピン
   留めした点/矩形 (逆コールアウト) を返す。閲覧のみで操作
   許可は不要。ピンは共有中に持ち主がホットキー (既定
@@ -521,8 +527,12 @@ TouchCursor とは別プロジェクトの拡張。myu（AI）がこの PC を�
   8件。戻り値は {"pins": [{id, x, y, w, h, age_sec,
   crop_rect}]} のテキスト＋同じ順序の PNG 画像
   (include_images=false で画像なし)。id 指定で1件だけ、
-  clear=true で取得後に全消し。共有停止・共有範囲の変更で
-  全ピンが消える (id の連番はプロセス生存中継続し、
+  clear=true で取得後に全消し。窓共有のピンは共有窓に
+  貼り付き、窓の平行移動に追従する (最小化で隠れ、窓が
+  閉じたら全消し)。戻り値には hwnd / rel_x / rel_y
+  (共有窓左上基準の相対座標) も併記され、そのまま
+  click {hwnd, x: rel_x, y: rel_y} に繋げられる。
+  共有停止・共有範囲の変更で全ピンが消える (id の連番はプロセス生存中継続し、
   再利用しない)。batch 不可
 - 全ツール応答の structuredContent に {sharing, scope_kind,
   scope_epoch} が付く。scope_epoch は共有開始・停止のたびに

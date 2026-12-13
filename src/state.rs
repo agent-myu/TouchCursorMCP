@@ -188,6 +188,12 @@ pub struct UserPin {
     pub crop_rect: Rect,
     pub image_png: Vec<u8>,
     pub pinned_at: std::time::Instant,
+    /// 窓共有時にピンが貼り付く共有窓と、その左上からの相対座標。
+    /// 窓が動くと x / y / crop_rect が同じ差分だけ追従する。
+    /// 窓共有以外では None (rel_x / rel_y は 0)
+    pub anchor_hwnd: Option<i64>,
+    pub rel_x: i32,
+    pub rel_y: i32,
 }
 
 /// UIA 取得 1 回分のスナップショット。ピッカー「UIA」タブの
@@ -344,6 +350,10 @@ pub struct CalloutRequest {
     pub text: String,
     pub duration_ms: u32,
     pub label: String,
+    /// 追従先の窓。Some のとき強調枠 (と手動ドラッグしていない
+    /// 吹き出し) が窓の平行移動に追従し、最小化で隠れ、窓が
+    /// 閉じたらペアごと消える
+    pub anchor_hwnd: Option<i64>,
 }
 
 static CALLOUT_PENDING: Mutex<Vec<CalloutRequest>> = Mutex::new(Vec::new());
