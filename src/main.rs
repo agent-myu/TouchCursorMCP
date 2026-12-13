@@ -146,8 +146,6 @@ fn main() {
         tray_show_region: Mutex::new(loaded.tray_show_region),
         tray_show_clear: Mutex::new(loaded.tray_show_clear),
         tray_show_capture: Mutex::new(loaded.tray_show_capture),
-        tray_show_auth: Mutex::new(loaded.tray_show_auth),
-        tray_show_public: Mutex::new(loaded.tray_show_public),
         tray_show_uia_read: Mutex::new(loaded.tray_show_uia_read),
         tray_show_uia_invoke: Mutex::new(loaded.tray_show_uia_invoke),
         tray_show_uia_minimized: Mutex::new(loaded.tray_show_uia_minimized),

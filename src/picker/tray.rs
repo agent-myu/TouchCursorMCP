@@ -206,7 +206,7 @@ pub(super) struct OpRow {
     pub tray_cmd: i32,
 }
 
-/// (節見出しID, 節名, 行の並び)。認証・公開はホットキーなし
+/// (節見出しID, 節名, 行の並び)
 pub(super) const OP_SECTIONS: &[(i32, &str, &[OpRow])] = &[
     (ID_HK_SEC_SHARE, "共有", &[
         OpRow { name: "共有を開始（前回範囲）", row_id: ID_HK_ROW_START, exec_id: ID_HK_EXEC_START, tray_id: ID_HK_TRAY_START, tray_key: "tray_show_start", hotkey_id: HOTKEY_ID_START, tray_cmd: ID_TRAY_START },
@@ -215,12 +215,6 @@ pub(super) const OP_SECTIONS: &[(i32, &str, &[OpRow])] = &[
         OpRow { name: "ピンを追加", row_id: ID_HK_ROW_PIN, exec_id: ID_PIN_ADD, tray_id: ID_HK_TRAY_PIN, tray_key: "tray_show_pin", hotkey_id: HOTKEY_ID_PIN, tray_cmd: ID_TRAY_PIN_ADD },
         OpRow { name: "ピン・吹き出しをすべて消す", row_id: ID_HK_ROW_CLEAR, exec_id: ID_HK_EXEC_CLEAR, tray_id: ID_HK_TRAY_CLEAR, tray_key: "tray_show_clear", hotkey_id: HOTKEY_ID_CLEAR, tray_cmd: ID_TRAY_CLEAR },
         OpRow { name: "吹き出しをキャプチャに含める", row_id: ID_HK_ROW_CAPTURE, exec_id: ID_HK_EXEC_CAPTURE, tray_id: ID_HK_TRAY_CAPTURE, tray_key: "tray_show_capture", hotkey_id: HOTKEY_ID_CAPTURE, tray_cmd: ID_TRAY_CAPTURE },
-    ]),
-    (ID_HK_SEC_AUTH, "認証", &[
-        OpRow { name: "認証タブを開く", row_id: ID_HK_ROW_AUTH, exec_id: ID_HK_EXEC_AUTH, tray_id: ID_HK_TRAY_AUTH, tray_key: "tray_show_auth", hotkey_id: 0, tray_cmd: ID_TRAY_AUTH_OPEN },
-    ]),
-    (ID_HK_SEC_PUBLIC, "公開", &[
-        OpRow { name: "公開口を有効化（再起動反映）", row_id: ID_HK_ROW_PUBLIC, exec_id: ID_HK_EXEC_PUBLIC, tray_id: ID_HK_TRAY_PUBLIC, tray_key: "tray_show_public", hotkey_id: 0, tray_cmd: ID_TRAY_PUBLIC },
     ]),
     (ID_HK_SEC_UIA, "UIA", &[
         OpRow { name: "読取を有効にする", row_id: ID_HK_ROW_UIA_READ, exec_id: ID_HK_EXEC_UIA_READ, tray_id: ID_HK_TRAY_UIA_READ, tray_key: "tray_show_uia_read", hotkey_id: 0, tray_cmd: ID_TRAY_UIA_READ },
@@ -247,7 +241,6 @@ fn op_toggle_value(exec_id: i32) -> Option<bool> {
     let s = shared();
     Some(match exec_id {
         ID_HK_EXEC_CAPTURE => *s.callout_in_capture.lock().unwrap(),
-        ID_HK_EXEC_PUBLIC => *s.public_enabled_setting.lock().unwrap(),
         ID_HK_EXEC_UIA_READ => *s.uia_enabled.lock().unwrap(),
         ID_HK_EXEC_UIA_INVOKE => s.uia_invoke_enabled.load(std::sync::atomic::Ordering::SeqCst),
         ID_HK_EXEC_UIA_MIN => *s.uia_include_minimized.lock().unwrap(),
@@ -264,7 +257,7 @@ pub(super) fn op_exec_text(exec_id: i32) -> String {
         return if on { "オン".into() } else { "オフ".into() };
     }
     match exec_id {
-        ID_HK_EXEC_AUTH | ID_HK_EXEC_OPEN => "開く".into(),
+        ID_HK_EXEC_OPEN => "開く".into(),
         ID_HK_EXEC_EXIT => "終了".into(),
         _ => "実行".into(),
     }
@@ -450,8 +443,6 @@ pub(super) fn tray_show_value(key: &str) -> bool {
         "tray_show_pin" => *s.tray_show_pin.lock().unwrap(),
         "tray_show_clear" => *s.tray_show_clear.lock().unwrap(),
         "tray_show_capture" => *s.tray_show_capture.lock().unwrap(),
-        "tray_show_auth" => *s.tray_show_auth.lock().unwrap(),
-        "tray_show_public" => *s.tray_show_public.lock().unwrap(),
         "tray_show_uia_read" => *s.tray_show_uia_read.lock().unwrap(),
         "tray_show_uia_invoke" => *s.tray_show_uia_invoke.lock().unwrap(),
         "tray_show_uia_minimized" => *s.tray_show_uia_minimized.lock().unwrap(),
@@ -471,8 +462,6 @@ fn set_tray_show_value(key: &str, on: bool) {
         "tray_show_pin" => *s.tray_show_pin.lock().unwrap() = on,
         "tray_show_clear" => *s.tray_show_clear.lock().unwrap() = on,
         "tray_show_capture" => *s.tray_show_capture.lock().unwrap() = on,
-        "tray_show_auth" => *s.tray_show_auth.lock().unwrap() = on,
-        "tray_show_public" => *s.tray_show_public.lock().unwrap() = on,
         "tray_show_uia_read" => *s.tray_show_uia_read.lock().unwrap() = on,
         "tray_show_uia_invoke" => *s.tray_show_uia_invoke.lock().unwrap() = on,
         "tray_show_uia_minimized" => *s.tray_show_uia_minimized.lock().unwrap() = on,
@@ -492,8 +481,6 @@ pub(super) fn tray_show_key_for_control(control_id: i32) -> Option<&'static str>
         ID_HK_TRAY_PIN => "tray_show_pin",
         ID_HK_TRAY_CLEAR => "tray_show_clear",
         ID_HK_TRAY_CAPTURE => "tray_show_capture",
-        ID_HK_TRAY_AUTH => "tray_show_auth",
-        ID_HK_TRAY_PUBLIC => "tray_show_public",
         ID_HK_TRAY_UIA_READ => "tray_show_uia_read",
         ID_HK_TRAY_UIA_INVOKE => "tray_show_uia_invoke",
         ID_HK_TRAY_UIA_MIN => "tray_show_uia_minimized",
@@ -720,7 +707,6 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
                 // 共有中限定の行は共有外でグレーアウト
                 ID_TRAY_STOP | ID_TRAY_PIN_ADD | ID_TRAY_CLEAR => grayed(sharing),
                 ID_TRAY_CAPTURE => checked(*s.callout_in_capture.lock().unwrap()),
-                ID_TRAY_PUBLIC => checked(*s.public_enabled_setting.lock().unwrap()),
                 ID_TRAY_UIA_READ => checked(*s.uia_enabled.lock().unwrap()),
                 ID_TRAY_UIA_INVOKE => {
                     checked(s.uia_invoke_enabled.load(std::sync::atomic::Ordering::SeqCst))
@@ -778,11 +764,6 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
         ID_TRAY_PIN_ADD => begin_pin_select(hwnd),
         ID_TRAY_CLEAR | ID_TRAY_PIN_CLEAR => clear_pins_and_callouts(hwnd),
         ID_TRAY_CAPTURE => toggle_capture_included(hwnd),
-        ID_TRAY_AUTH_OPEN => open_picker_tab(hwnd, 1),
-        ID_TRAY_PUBLIC => {
-            let on = !*shared().public_enabled_setting.lock().unwrap();
-            set_public_enabled_setting(hwnd, on);
-        }
         ID_TRAY_UIA_READ => {
             let on = !*shared().uia_enabled.lock().unwrap();
             set_uia_read(hwnd, on);

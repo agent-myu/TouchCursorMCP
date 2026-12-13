@@ -191,8 +191,6 @@ pub struct Shared {
     pub tray_show_region: Mutex<bool>,
     pub tray_show_clear: Mutex<bool>,
     pub tray_show_capture: Mutex<bool>,
-    pub tray_show_auth: Mutex<bool>,
-    pub tray_show_public: Mutex<bool>,
     pub tray_show_uia_read: Mutex<bool>,
     pub tray_show_uia_invoke: Mutex<bool>,
     pub tray_show_uia_minimized: Mutex<bool>,

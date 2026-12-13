@@ -98,8 +98,6 @@ pub struct Config {
     pub tray_show_region: bool,
     pub tray_show_clear: bool,
     pub tray_show_capture: bool,
-    pub tray_show_auth: bool,
-    pub tray_show_public: bool,
     pub tray_show_uia_read: bool,
     pub tray_show_uia_invoke: bool,
     pub tray_show_uia_minimized: bool,
@@ -235,8 +233,6 @@ tray_show_start=1
 tray_show_region=1
 tray_show_clear=1
 tray_show_capture=1
-tray_show_auth=1
-tray_show_public=1
 tray_show_uia_read=1
 tray_show_uia_invoke=1
 tray_show_uia_minimized=1
@@ -291,8 +287,6 @@ pub fn load_config() -> Config {
         tray_show_region: true,
         tray_show_clear: true,
         tray_show_capture: true,
-        tray_show_auth: true,
-        tray_show_public: true,
         tray_show_uia_read: true,
         tray_show_uia_invoke: true,
         tray_show_uia_minimized: true,
@@ -385,8 +379,6 @@ pub fn load_config() -> Config {
             "tray_show_region" => cfg.tray_show_region = v.trim() != "0",
             "tray_show_clear" => cfg.tray_show_clear = v.trim() != "0",
             "tray_show_capture" => cfg.tray_show_capture = v.trim() != "0",
-            "tray_show_auth" => cfg.tray_show_auth = v.trim() != "0",
-            "tray_show_public" => cfg.tray_show_public = v.trim() != "0",
             "tray_show_uia_read" => cfg.tray_show_uia_read = v.trim() != "0",
             "tray_show_uia_invoke" => cfg.tray_show_uia_invoke = v.trim() != "0",
             "tray_show_uia_minimized" => cfg.tray_show_uia_minimized = v.trim() != "0",

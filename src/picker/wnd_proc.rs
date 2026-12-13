@@ -669,11 +669,6 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 ID_HK_EXEC_REGION => region_select_action(hwnd),
                 ID_HK_EXEC_CLEAR => clear_pins_and_callouts(hwnd),
                 ID_HK_EXEC_CAPTURE => toggle_capture_included(hwnd),
-                ID_HK_EXEC_AUTH => open_picker_tab(hwnd, 1),
-                ID_HK_EXEC_PUBLIC => {
-                    let on = !*shared().public_enabled_setting.lock().unwrap();
-                    set_public_enabled_setting(hwnd, on);
-                }
                 ID_HK_EXEC_UIA_READ => {
                     let on = !*shared().uia_enabled.lock().unwrap();
                     set_uia_read(hwnd, on);

@@ -214,8 +214,6 @@ const ID_CLOSE_TO_TRAY: i32 = 327;
 /// ホットキータブ (操作盤) の節見出しと各行。
 /// 行は (名前, 実行, トレイ表示, ホットキー表示, 変更) の組
 const ID_HK_SEC_SHARE: i32 = 500;
-const ID_HK_SEC_AUTH: i32 = 501;
-const ID_HK_SEC_PUBLIC: i32 = 502;
 const ID_HK_SEC_UIA: i32 = 503;
 const ID_HK_SEC_LOG: i32 = 504;
 const ID_HK_SEC_SETTINGS: i32 = 505;
@@ -240,12 +238,6 @@ const ID_HK_EXEC_CAPTURE: i32 = 541;
 const ID_HK_TRAY_CAPTURE: i32 = 542;
 const ID_CAPTURE_LABEL: i32 = 543;
 const ID_CAPTURE_CHANGE: i32 = 544;
-const ID_HK_ROW_AUTH: i32 = 550;
-const ID_HK_EXEC_AUTH: i32 = 551;
-const ID_HK_TRAY_AUTH: i32 = 552;
-const ID_HK_ROW_PUBLIC: i32 = 560;
-const ID_HK_EXEC_PUBLIC: i32 = 561;
-const ID_HK_TRAY_PUBLIC: i32 = 562;
 const ID_HK_ROW_UIA_READ: i32 = 570;
 const ID_HK_EXEC_UIA_READ: i32 = 571;
 const ID_HK_TRAY_UIA_READ: i32 = 572;
@@ -270,15 +262,13 @@ const ID_HK_EXEC_EXIT: i32 = 632;
 /// ホットキータブの全コントロール (apply_tab の表示切替用)
 const HK_ALL_IDS: &[i32] = &[
     ID_HK_HEADING,
-    ID_HK_SEC_SHARE, ID_HK_SEC_AUTH, ID_HK_SEC_PUBLIC, ID_HK_SEC_UIA, ID_HK_SEC_LOG, ID_HK_SEC_SETTINGS,
+    ID_HK_SEC_SHARE, ID_HK_SEC_UIA, ID_HK_SEC_LOG, ID_HK_SEC_SETTINGS,
     ID_HK_ROW_START, ID_HK_EXEC_START, ID_HK_TRAY_START, ID_START_LABEL, ID_START_CHANGE,
     ID_HK_ROW_STOP, ID_HK_EXEC_STOP, ID_HK_TRAY_STOP, ID_KILL_LABEL, ID_KILL_CHANGE,
     ID_HK_ROW_REGION, ID_HK_EXEC_REGION, ID_HK_TRAY_REGION, ID_REGION_HK_LABEL, ID_REGION_CHANGE,
     ID_HK_ROW_PIN, ID_PIN_ADD, ID_HK_TRAY_PIN, ID_PIN_LABEL, ID_PIN_CHANGE,
     ID_HK_ROW_CLEAR, ID_HK_EXEC_CLEAR, ID_HK_TRAY_CLEAR, ID_CLEAR_LABEL, ID_CLEAR_CHANGE,
     ID_HK_ROW_CAPTURE, ID_HK_EXEC_CAPTURE, ID_HK_TRAY_CAPTURE, ID_CAPTURE_LABEL, ID_CAPTURE_CHANGE,
-    ID_HK_ROW_AUTH, ID_HK_EXEC_AUTH, ID_HK_TRAY_AUTH,
-    ID_HK_ROW_PUBLIC, ID_HK_EXEC_PUBLIC, ID_HK_TRAY_PUBLIC,
     ID_HK_ROW_UIA_READ, ID_HK_EXEC_UIA_READ, ID_HK_TRAY_UIA_READ,
     ID_HK_ROW_UIA_INVOKE, ID_HK_EXEC_UIA_INVOKE, ID_HK_TRAY_UIA_INVOKE,
     ID_HK_ROW_UIA_MIN, ID_HK_EXEC_UIA_MIN, ID_HK_TRAY_UIA_MIN,
@@ -331,8 +321,6 @@ const ID_TRAY_START: i32 = 410;
 const ID_TRAY_REGION: i32 = 411;
 const ID_TRAY_CLEAR: i32 = 412;
 const ID_TRAY_CAPTURE: i32 = 413;
-const ID_TRAY_AUTH_OPEN: i32 = 414;
-const ID_TRAY_PUBLIC: i32 = 415;
 const ID_TRAY_UIA_READ: i32 = 416;
 const ID_TRAY_UIA_INVOKE: i32 = 417;
 const ID_TRAY_UIA_MIN: i32 = 418;
@@ -1302,7 +1290,7 @@ pub fn run(shared: Arc<Shared>) {
         // タブ毎の節に分け、各行に実行ボタン・トレイ表示
         // チェック・(共有節のみ) ホットキーを並べる。
         // トレイメニューはタブ別サブメニューでこの写し。
-        // 認証・公開はホットキーなし。設定を開く／終了は
+        // 設定を開く／終了は
         // トレイから消せると戻る導線が無くなるので固定オン
         child(hwnd, "STATIC", "アクション　　　　　実行　トレイ　ホットキー", 0, 16, 44, 368, 15, ID_HK_HEADING);
         {
@@ -1310,31 +1298,31 @@ pub fn run(shared: Arc<Shared>) {
             // が単一ソース (トレイメニューも同じ定義から作る)
             let mut y = 60;
             for (sec_id, sec_name, rows) in OP_SECTIONS {
-                child(hwnd, "STATIC", sec_name, 0, 16, y, 368, 15, *sec_id);
-                y += 15;
+                child(hwnd, "STATIC", sec_name, 0, 16, y, 368, 17, *sec_id);
+                y += 17;
                 for row in *rows {
-                    child(hwnd, "STATIC", row.name, 0, 16, y + 1, 150, 17, row.row_id);
-                    child(hwnd, "BUTTON", &op_exec_text(row.exec_id), 0, 170, y, 44, 18, row.exec_id);
-                    let tray_check = child(hwnd, "BUTTON", "表示", 0x00000003, 218, y, 50, 18, row.tray_id); // BS_AUTOCHECKBOX
+                    child(hwnd, "STATIC", row.name, 0, 16, y + 2, 150, 17, row.row_id);
+                    child(hwnd, "BUTTON", &op_exec_text(row.exec_id), 0, 170, y, 44, 20, row.exec_id);
+                    let tray_check = child(hwnd, "BUTTON", "表示", 0x00000003, 218, y, 50, 20, row.tray_id); // BS_AUTOCHECKBOX
                     if tray_show_value(row.tray_key) {
                         SendMessageW(tray_check, BM_SETCHECK as u32, 1, 0);
                     }
                     if row.hotkey_id != 0 {
                         let def = HOTKEY_DEFS.iter().find(|d| d.0 == row.hotkey_id).unwrap();
-                        child(hwnd, "STATIC", &touchcursor_mcp::hotkey::display_hotkey(&hotkey_spec(row.hotkey_id)), 0, 272, y + 1, 62, 17, def.3);
-                        child(hwnd, "BUTTON", "変更", 0, 338, y, 46, 18, def.4);
+                        child(hwnd, "STATIC", &touchcursor_mcp::hotkey::display_hotkey(&hotkey_spec(row.hotkey_id)), 0, 272, y + 2, 62, 17, def.3);
+                        child(hwnd, "BUTTON", "変更", 0, 338, y, 46, 20, def.4);
                     }
-                    y += 18;
+                    y += 21;
                 }
             }
             // 固定行 (トレイ表示は切り替え不可、実行は押せる)
             for row in OP_FIXED_ROWS {
-                child(hwnd, "STATIC", row.name, 0, 16, y + 1, 150, 17, row.row_id);
-                child(hwnd, "BUTTON", &op_exec_text(row.exec_id), 0, 170, y, 44, 18, row.exec_id);
-                let c = child(hwnd, "BUTTON", "表示", 0x00000003, 218, y, 50, 18, row.tray_id);
+                child(hwnd, "STATIC", row.name, 0, 16, y + 2, 150, 17, row.row_id);
+                child(hwnd, "BUTTON", &op_exec_text(row.exec_id), 0, 170, y, 44, 20, row.exec_id);
+                let c = child(hwnd, "BUTTON", "表示", 0x00000003, 218, y, 50, 20, row.tray_id);
                 SendMessageW(c, BM_SETCHECK as u32, 1, 0);
                 EnableWindow(c, 0);
-                y += 18;
+                y += 21;
             }
             child(
                 hwnd,
