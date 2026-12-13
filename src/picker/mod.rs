@@ -199,12 +199,9 @@ const ID_PIN_LABEL: i32 = 295;
 const ID_PIN_CHANGE: i32 = 296;
 /// 「ピンを追加」ボタン (操作タブ、共有中のみ有効)
 const ID_PIN_ADD: i32 = 297;
-/// 「操作」タブ: 列見出し (実行／ホットキー) と各行。
-/// トレイ表示チェックは行名の前に置くので、見出しの代わりに
-/// 左端へ「☑ はトレイに表示」の凡例を出す
-const ID_HK_HEADING_EXEC: i32 = 310;
+/// 「操作」タブ: トレイ表示チェックは行名の前に置くので、
+/// 列見出しは出さず左端へ「☑ はトレイに表示」の凡例だけ出す
 const ID_HK_LEGEND_TRAY: i32 = 329;
-const ID_HK_HEADING_HOTKEY: i32 = 330;
 const ID_HK_TRAY_STOP: i32 = 311;
 const ID_HK_TRAY_PIN: i32 = 312;
 const ID_HK_TRAY_OPEN: i32 = 313;
@@ -284,7 +281,7 @@ const ID_OPEN_LABEL: i32 = 633;
 const ID_OPEN_CHANGE: i32 = 634;
 /// 操作タブの全コントロール (apply_tab の表示切替用)
 const HK_ALL_IDS: &[i32] = &[
-    ID_HK_HEADING_EXEC, ID_HK_LEGEND_TRAY, ID_HK_HEADING_HOTKEY,
+    ID_HK_LEGEND_TRAY,
     ID_HK_MARK_START, ID_HK_MARK_STOP, ID_HK_MARK_REGION, ID_HK_MARK_PIN,
     ID_HK_MARK_CLEAR, ID_HK_MARK_CAPTURE, ID_HK_MARK_UIA_READ,
     ID_HK_MARK_UIA_INVOKE, ID_HK_MARK_UIA_MIN, ID_HK_MARK_LOG,
@@ -1344,11 +1341,8 @@ pub fn run(shared: Arc<Shared>) {
         // 「┣ ☑ 共有を開始」。列は 記号 x=16 / チェック x=33 /
         // 行名 x=51 (幅148、最長行が切れない幅) / 実行 x=202 /
         // ホットキー x=239 (幅95、3 キー組み合わせでも切れない) /
-        // 変更 x=338。見出しは実行・ホットキーだけを各列の左端に
-        // 揃え、左端にはチェックの凡例を出す
+        // 変更 x=338。列見出しは出さず、左端にチェックの凡例だけ出す
         child(hwnd, "STATIC", "☑ はトレイに表示", 0, 16, 44, 170, 15, ID_HK_LEGEND_TRAY);
-        child(hwnd, "STATIC", "実行", 0, 202, 44, 34, 15, ID_HK_HEADING_EXEC);
-        child(hwnd, "STATIC", "ホットキー", 0, 239, 44, 95, 15, ID_HK_HEADING_HOTKEY);
         {
             // 行定義は tray.rs の OP_SECTIONS / OP_FIXED_ROWS
             // が単一ソース (トレイメニューも同じ定義から作る)
