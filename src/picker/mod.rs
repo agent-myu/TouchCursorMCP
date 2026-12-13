@@ -587,7 +587,8 @@ static FLASH_LAST_REFUSAL: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 static FLASH_FADE_START: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 /// ホットキーを登録済みかどうか (HOTKEY_ID_* で引く。
 /// GUI スレッド専用)。常時登録なので共有状態では外さない
-static HOTKEY_REGISTERED: Mutex<[bool; 7]> = Mutex::new([false; 7]);
+static HOTKEY_REGISTERED: Mutex<std::collections::BTreeSet<i32>> =
+    Mutex::new(std::collections::BTreeSet::new());
 /// キー入力待ち中のホットキー ID (GUI スレッド専用)
 static HOTKEY_CAPTURING: Mutex<Option<i32>> = Mutex::new(None);
 /// 操作盤／ホットキー／トレイから範囲選択を始めた印。

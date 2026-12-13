@@ -306,7 +306,7 @@ fn set_hotkey_spec(id: i32, spec: &str) {
 /// ホットキー 1 件を登録する。空・不正なら何もしない
 /// (戻り値 true)。競合で失敗したら false
 pub(super) unsafe fn register_hotkey(hwnd: Hwnd, id: i32) -> bool {
-    if HOTKEY_REGISTERED.lock().unwrap()[id as usize] {
+    if HOTKEY_REGISTERED.lock().unwrap().contains(&id) {
         return true;
     }
     let spec = hotkey_spec(id);
@@ -317,7 +317,7 @@ pub(super) unsafe fn register_hotkey(hwnd: Hwnd, id: i32) -> bool {
         return true;
     };
     if RegisterHotKey(hwnd, id, modifiers, vk) != 0 {
-        HOTKEY_REGISTERED.lock().unwrap()[id as usize] = true;
+        HOTKEY_REGISTERED.lock().unwrap().insert(id);
         log_line(&format!("hotkey registered: {} ({})", spec, hotkey_def(id).map(|d| d.1).unwrap_or("")));
         true
     } else {
@@ -330,9 +330,9 @@ pub(super) unsafe fn register_hotkey(hwnd: Hwnd, id: i32) -> bool {
 }
 
 pub(super) unsafe fn unregister_hotkey(hwnd: Hwnd, id: i32) {
-    if HOTKEY_REGISTERED.lock().unwrap()[id as usize] {
+    if HOTKEY_REGISTERED.lock().unwrap().contains(&id) {
         UnregisterHotKey(hwnd, id);
-        HOTKEY_REGISTERED.lock().unwrap()[id as usize] = false;
+        HOTKEY_REGISTERED.lock().unwrap().remove(&id);
     }
 }
 
