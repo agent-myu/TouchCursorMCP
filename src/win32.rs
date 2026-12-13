@@ -260,23 +260,19 @@ pub struct MonitorInfo {
     pub primary: bool,
 }
 
-static mut MONITORS: Vec<MonitorInfo> = Vec::new();
-
 extern "system" fn monitor_enum_cb(
     monitor: HMONITOR,
     _hdc: HDC,
     _clip: *mut RECT,
-    _data: LPARAM,
+    data: LPARAM,
 ) -> BOOL {
     unsafe {
         let mut info: MONITORINFOEXW = std::mem::zeroed();
         info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
         if GetMonitorInfoW(monitor, &mut info as *mut MONITORINFOEXW as *mut MONITORINFO).as_bool() {
-            // static mut への参照を作らず、生ポインタ経由で触る
-            // (static_mut_refs 警告を増やさないための既存方針)
-            let monitors = std::ptr::addr_of_mut!(MONITORS);
-            let index = (*monitors).len() + 1;
-            (*monitors).push(MonitorInfo {
+            let monitors = &mut *(data.0 as *mut Vec<MonitorInfo>);
+            let index = monitors.len() + 1;
+            monitors.push(MonitorInfo {
                 index,
                 rect: rect_from(info.monitorInfo.rcMonitor),
                 primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
@@ -305,14 +301,16 @@ pub fn work_area_for_rect(rect: &Rect) -> Option<Rect> {
 
 /// 接続されているモニタの一覧 (列挙順に 1 から番号を振る)
 pub fn list_monitors() -> Vec<MonitorInfo> {
-    // ウィンドウ列挙と同じく、列挙中はロックする
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = LOCK.lock().unwrap();
+    let mut monitors: Vec<MonitorInfo> = Vec::new();
     unsafe {
-        *std::ptr::addr_of_mut!(MONITORS) = Vec::new();
-        let _ = EnumDisplayMonitors(None, None, Some(monitor_enum_cb), LPARAM(0));
-        (*std::ptr::addr_of!(MONITORS)).clone()
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(monitor_enum_cb),
+            LPARAM(&mut monitors as *mut _ as isize),
+        );
     }
+    monitors
 }
 
 pub fn mouse_move(x: i32, y: i32) -> Result<(), String> {
@@ -719,9 +717,7 @@ pub struct WindowInfo {
     pub minimized: bool,
 }
 
-static mut WINDOWS: Vec<WindowInfo> = Vec::new();
-
-extern "system" fn enum_cb(hwnd: HWND, _param: LPARAM) -> BOOL {
+extern "system" fn enum_cb(hwnd: HWND, param: LPARAM) -> BOOL {
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() {
             return BOOL(1);
@@ -767,7 +763,7 @@ extern "system" fn enum_cb(hwnd: HWND, _param: LPARAM) -> BOOL {
         if rect.width() < 8 || rect.height() < 8 {
             return BOOL(1);
         }
-        (*std::ptr::addr_of_mut!(WINDOWS)).push(WindowInfo {
+        (&mut *(param.0 as *mut Vec<WindowInfo>)).push(WindowInfo {
             hwnd: hwnd_value(hwnd) as i64,
             title: String::from_utf16_lossy(&buf[..got as usize]),
             rect,
@@ -1175,15 +1171,11 @@ pub fn point_hits_own_window(x: i32, y: i32) -> bool {
 }
 
 pub fn list_windows() -> Vec<WindowInfo> {
-    // 複数スレッドから呼ばれるため、列挙中はロックする
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = LOCK.lock().unwrap();
+    let mut windows: Vec<WindowInfo> = Vec::new();
     unsafe {
-        WINDOWS = Vec::new();
-        let _ = EnumWindows(Some(enum_cb), LPARAM(0));
-        // static mut への参照を作らない (static_mut_refs 警告対策)
-        (*std::ptr::addr_of!(WINDOWS)).clone()
+        let _ = EnumWindows(Some(enum_cb), LPARAM(&mut windows as *mut _ as isize));
     }
+    windows
 }
 
 // ---------- キャプチャ ----------
