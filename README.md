@@ -53,7 +53,7 @@ starts or stops the other.
    OAuth flow), and forward it with `tailscale serve` if needed.
 
 Settings live in the app's own tabs (sharing, auth, public port,
-UIA, settings, log); the ini next to the exe is its own record and
+UIA, log, hotkeys, settings); the ini next to the exe is its own record and
 normally never needs editing.
 
 ## Documentation

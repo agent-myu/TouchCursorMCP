@@ -34,7 +34,8 @@ trust level. Pairing is never accepted on 8378.
 
 - Every tool response carries `structuredContent`
   `{sharing, scope_kind, scope_epoch}`. `scope_epoch` increments on
-  every sharing start/stop. **If it changed since your last call, the
+  every sharing start/stop and when the owner re-draws the shared
+  rectangle mid-sharing (which also clears pins and callouts). **If it changed since your last call, the
   sharing boundary moved — discard old coordinates and re-orient**
   (`list_windows`, then a capture) before acting.
 - In window scope, `list_windows` returns only the shared window and
