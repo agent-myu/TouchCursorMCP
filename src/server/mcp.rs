@@ -60,7 +60,7 @@ pub fn handle_rpc(shared: &Shared, req: &serde_json::Value) -> Option<serde_json
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handle_health(
     shared: &Shared,
-    mut stream: &mut TcpStream,
+    stream: &mut TcpStream,
     profile: &ListenerProfile,
     method: &str,
     path: &str,
@@ -102,8 +102,7 @@ pub(super) fn handle_health(
     } else {
         serde_json::json!({"ok": true})
     };
-    respond(&mut stream, "200 OK", body.to_string().as_bytes(), "application/json");
-    return;
+    respond(stream, "200 OK", body.to_string().as_bytes(), "application/json");
 }
 
 /// POST /mcp 本体 (署名検証・ペアリング・RPC 実行)。
@@ -111,7 +110,7 @@ pub(super) fn handle_health(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handle_mcp_post(
     shared: &Shared,
-    mut stream: &mut TcpStream,
+    stream: &mut TcpStream,
     profile: &ListenerProfile,
     method: &str,
     path: &str,
@@ -130,7 +129,7 @@ pub(super) fn handle_mcp_post(
     if has_signature {
         let keys: Vec<_> = shared.keys.lock().unwrap().iter().map(|e| e.key).collect();
         if keys.is_empty() {
-            respond(&mut stream, "503 Service Unavailable", b"no authorized keys configured", "text/plain");
+            respond(stream, "503 Service Unavailable", b"no authorized keys configured", "text/plain");
             return;
         }
         let now = now_unix_secs() as i64;
@@ -161,7 +160,7 @@ pub(super) fn handle_mcp_post(
             };
             let kid_prefix = touchcursor_mcp::netprofile::sanitize_for_log(&find_header(headers, "x-key-id"), 8);
             log_auth_failure(&format!("{} (key-id {}...)", why, kid_prefix));
-            respond(&mut stream, "401 Unauthorized", b"unauthorized", "text/plain");
+            respond(stream, "401 Unauthorized", b"unauthorized", "text/plain");
             return;
         }
         {
@@ -177,12 +176,12 @@ pub(super) fn handle_mcp_post(
         // 署名リプレイ対策: 検証に通っても、同一署名の再送は拒否する
         if !check_and_record_signature(shared, &find_header(headers, "x-key-id"), &find_header(headers, "x-signature")) {
             log_auth_failure(&format!("replayed signature rejected (from {})", peer));
-            respond(&mut stream, "401 Unauthorized", b"replayed signature", "text/plain");
+            respond(stream, "401 Unauthorized", b"replayed signature", "text/plain");
             return;
         }
     }
     let Ok(req) = serde_json::from_slice::<serde_json::Value>(&body) else {
-        respond(&mut stream, "400 Bad Request", b"bad json", "text/plain");
+        respond(stream, "400 Bad Request", b"bad json", "text/plain");
         return;
     };
     // ペアリングだけは認証なしで受ける (鍵登録そのものが目的なので)。
@@ -199,7 +198,7 @@ pub(super) fn handle_mcp_post(
                 "error": {"code": -32000, "message": "pairing is not accepted on this port"}
             });
             let bytes = serde_json::to_vec(&res).unwrap_or_default();
-            respond(&mut stream, "200 OK", &bytes, "application/json");
+            respond(stream, "200 OK", &bytes, "application/json");
             return;
         }
         let res = if rpc_method == "pair_request" {
@@ -208,27 +207,27 @@ pub(super) fn handle_mcp_post(
             pair_status_rpc(shared, &req)
         };
         let bytes = serde_json::to_vec(&res).unwrap_or_default();
-        respond(&mut stream, "200 OK", &bytes, "application/json");
+        respond(stream, "200 OK", &bytes, "application/json");
         return;
     }
     if !has_signature && !bearer_authed {
         // 署名なしでペアリング以外は受けない。鍵が未登録の間は
         // 従来どおり 503 で「まず鍵を登録せよ」と分かる形にする
         if shared.keys.lock().unwrap().is_empty() {
-            respond(&mut stream, "503 Service Unavailable", b"no authorized keys configured", "text/plain");
+            respond(stream, "503 Service Unavailable", b"no authorized keys configured", "text/plain");
         } else {
             log_auth_failure(&format!("unsigned request rejected (from {})", peer));
-            respond(&mut stream, "401 Unauthorized", b"unauthorized", "text/plain");
+            respond(stream, "401 Unauthorized", b"unauthorized", "text/plain");
         }
         return;
     }
     match handle_rpc(shared, &req) {
         Some(res) => {
             let bytes = serde_json::to_vec(&res).unwrap_or_default();
-            respond(&mut stream, "200 OK", &bytes, "application/json");
+            respond(stream, "200 OK", &bytes, "application/json");
         }
         None => {
-            respond(&mut stream, "202 Accepted", b"", "text/plain");
+            respond(stream, "202 Accepted", b"", "text/plain");
         }
     }
 }

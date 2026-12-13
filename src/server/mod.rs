@@ -232,7 +232,7 @@ fn read_request_head(
 #[allow(clippy::too_many_arguments)]
 fn check_bearer(
     shared: &Shared,
-    mut stream: &mut TcpStream,
+    stream: &mut TcpStream,
     profile: &ListenerProfile,
     method: &str,
     path: &str,
@@ -290,7 +290,7 @@ fn check_bearer(
             // Host は WWW-Authenticate へ埋め込むので、形を絞る
             let host = find_header(&headers, "host").trim().to_string();
             if !touchcursor_mcp::netprofile::valid_host_header(&host) {
-                respond_cors(&mut stream, "400 Bad Request", b"invalid host", "text/plain");
+                respond_cors(stream, "400 Bad Request", b"invalid host", "text/plain");
                 return None;
             }
             let head = format!("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer resource_metadata=\"https://{}/.well-known/oauth-protected-resource\"\r\n{}Content-Length: 0\r\nConnection: close\r\n\r\n", host, CORS_HEADERS);
