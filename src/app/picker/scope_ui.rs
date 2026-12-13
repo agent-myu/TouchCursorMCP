@@ -380,6 +380,9 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
     ] {
         ShowWindow(GetDlgItem(hwnd, id), if pub_tab { 5 } else { 0 });
     }
+    if keys_tab {
+        refresh_auth_state(hwnd);
+    }
     if pub_tab {
         refresh_pub_state(hwnd);
         refresh_named_list(hwnd);
@@ -423,6 +426,17 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
     }
     if pub_tab {
         ShowWindow(GetDlgItem(hwnd, ID_PUB_NOTICE), if notice_on { 5 } else { 0 });
+    }
+    // 状態枠 (グループボックス) の再描画で枠内の文字が
+    // 消えたままになることがあるため、文字側を最前面へ
+    // 出して再描画させる
+    for id in [ID_AUTH_STATE, ID_AUTH_NOTICE, ID_PUB_STATE, ID_PUB_NOTICE] {
+        let ctl = GetDlgItem(hwnd, id);
+        if ctl != 0 {
+            // HWND_TOP, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+            SetWindowPos(ctl, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+            InvalidateRect(ctl, std::ptr::null(), 1);
+        }
     }
     // 状態行 (ID_STATUS) はタブの外 (窓の下部固定) にあるので、
     // どのグループにも入れず常に見せたままにする
