@@ -502,9 +502,9 @@ pub(super) unsafe fn open_color_dialog(owner: Hwnd) {
     child(dlg, "BUTTON", "枠色", 0, 216, 20, 60, 32, ID_CALLOUT_COLOR);
     child(dlg, "BUTTON", "地色", 0, 284, 20, 60, 32, ID_CALLOUT_BG);
     child(dlg, "BUTTON", "文字色", 0, 216, 60, 60, 32, ID_CALLOUT_TEXT);
-    child(dlg, "STATIC", "太さ", 0, 284, 66, 26, 20, ID_COLOR_WIDTH_LABEL);
-    let width_edit = child(dlg, "EDIT", "", 0x00002000 | 0x00800000, 312, 64, 32, 24, ID_COLOR_WIDTH_EDIT); // ES_NUMBER | WS_BORDER
-    let spin = child(dlg, "msctls_updown32", "", 0x0002 | 0x0004 | 0x0020 | 0x0080, 312, 64, 16, 24, ID_COLOR_WIDTH_SPIN);
+    child(dlg, "STATIC", "太さ", 0, 278, 66, 24, 20, ID_COLOR_WIDTH_LABEL);
+    let width_edit = child(dlg, "EDIT", "", 0x00002000 | 0x00800000, 304, 64, 40, 24, ID_COLOR_WIDTH_EDIT); // ES_NUMBER | WS_BORDER
+    let spin = child(dlg, "msctls_updown32", "", 0x0002 | 0x0004 | 0x0020 | 0x0080, 304, 64, 16, 24, ID_COLOR_WIDTH_SPIN);
     let cur_width = COLOR_TEMP.lock().unwrap().3;
     SendMessageW(spin, UDM_SETBUDDY, width_edit as usize, 0);
     SendMessageW(spin, UDM_SETRANGE32, frame::MIN_FRAME_WIDTH as usize, frame::MAX_FRAME_WIDTH as isize);
@@ -599,7 +599,7 @@ pub(super) unsafe extern "system" fn color_dialog_proc(hwnd: Hwnd, msg: u32, w: 
                 DefWindowProcW(hwnd, msg, w, l)
             }
         }
-        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT => {
             let (bg, text) = *THEME_COLORS.lock().unwrap();
             SetTextColor(w as isize, text);
             SetBkColor(w as isize, bg);
