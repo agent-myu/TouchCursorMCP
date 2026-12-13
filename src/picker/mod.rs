@@ -209,7 +209,6 @@ const ID_HK_ROW_STOP: i32 = 315;
 const ID_HK_ROW_PIN: i32 = 316;
 const ID_HK_ROW_OPEN: i32 = 317;
 const ID_HK_ROW_EXIT: i32 = 318;
-const ID_HK_NOTE: i32 = 319;
 /// 共有タブ「色の設定」ボタンと、色の設定ウィンドウの OK/キャンセル
 const ID_COLOR_SETTINGS: i32 = 320;
 const ID_COLOR_OK: i32 = 321;
@@ -279,7 +278,7 @@ const HK_ALL_IDS: &[i32] = &[
     ID_HK_ROW_UIA_MIN, ID_HK_EXEC_UIA_MIN, ID_HK_TRAY_UIA_MIN,
     ID_HK_ROW_LOG, ID_HK_EXEC_LOG, ID_HK_TRAY_LOG,
     ID_HK_ROW_OPEN, ID_HK_EXEC_OPEN, ID_HK_TRAY_OPEN, ID_OPEN_LABEL, ID_OPEN_CHANGE,
-    ID_HK_ROW_EXIT, ID_HK_EXEC_EXIT, ID_HK_TRAY_EXIT, ID_HK_NOTE,
+    ID_HK_ROW_EXIT, ID_HK_EXEC_EXIT, ID_HK_TRAY_EXIT,
 ];
 /// 「認証」タブの公開ポート（標準MCPクライアント用）節
 const ID_PUB_HEADING: i32 = 260;
@@ -1336,7 +1335,7 @@ pub fn run(shared: Arc<Shared>) {
                 hwnd,
                 "STATIC",
                 "トレイ表示は単独モードのトレイメニュー（タブ別サブメニュー）に即反映。ホットキーは常時有効。変更は「変更」を押してキー入力（Esc でキャンセル、Backspace で無効化）。",
-                0, 16, y + 2, 368, 42, ID_HK_NOTE,
+                0, 16, y + 2, 368, 42,
             );
         }
         // --- 「設定」タブ ---
