@@ -477,7 +477,7 @@ pub(super) unsafe fn open_color_dialog(owner: Hwnd) {
         *s.callout_bg.lock().unwrap(),
         *s.callout_text.lock().unwrap(),
     );
-    let mut want = win32::Rect { left: 0, top: 0, right: px(360), bottom: px(292) };
+    let mut want = win32::Rect { left: 0, top: 0, right: px(360), bottom: px(208) };
     AdjustWindowRectEx(&mut want, 0x00C80000, 0, 0);
     let dlg = CreateWindowExW(
         0,
@@ -498,11 +498,12 @@ pub(super) unsafe fn open_color_dialog(owner: Hwnd) {
     }
     *COLOR_HWND.lock().unwrap() = dlg;
     set_dark_titlebar(dlg, system_dark_mode());
-    child(dlg, "BUTTON", "枠色", 0, 16, 186, 104, 28, ID_CALLOUT_COLOR);
-    child(dlg, "BUTTON", "地色", 0, 128, 186, 104, 28, ID_CALLOUT_BG);
-    child(dlg, "BUTTON", "文字色", 0, 240, 186, 104, 28, ID_CALLOUT_TEXT);
-    child(dlg, "BUTTON", "OK", 0, 148, 240, 92, 30, ID_COLOR_OK);
-    child(dlg, "BUTTON", "キャンセル", 0, 252, 240, 92, 30, ID_COLOR_CANCEL);
+    // 色ボタンは右側に 2x2 (4マス目は空き)
+    child(dlg, "BUTTON", "枠色", 0, 216, 20, 60, 32, ID_CALLOUT_COLOR);
+    child(dlg, "BUTTON", "地色", 0, 284, 20, 60, 32, ID_CALLOUT_BG);
+    child(dlg, "BUTTON", "文字色", 0, 216, 60, 60, 32, ID_CALLOUT_TEXT);
+    child(dlg, "BUTTON", "OK", 0, 148, 156, 92, 30, ID_COLOR_OK);
+    child(dlg, "BUTTON", "キャンセル", 0, 252, 156, 92, 30, ID_COLOR_CANCEL);
     // 子コントロールのテーマは親の列挙でまとめて合わせる
     // (背景ブラシ等はピッカーと共用。picker_apply_theme は
     // ID_UIA_TABLE 等が無い窓でも素通りする)
@@ -520,13 +521,13 @@ unsafe fn paint_color_preview(hwnd: Hwnd, hdc: isize) {
     SetBkMode(hdc, 1); // TRANSPARENT
     // 強調枠 (指差し先の矩形)
     let accent_brush = CreateSolidBrush(accent);
-    let frame = win32::Rect { left: px(24), top: px(20), right: px(190), bottom: px(112) };
+    let frame = win32::Rect { left: px(16), top: px(16), right: px(136), bottom: px(84) };
     for i in 0..3 {
         let r = win32::Rect { left: frame.left + i, top: frame.top + i, right: frame.right - i, bottom: frame.bottom - i };
         FrameRect(hdc, &r, accent_brush);
     }
     // 吹き出し本体
-    let bubble = win32::Rect { left: px(124), top: px(76), right: px(344), bottom: px(162) };
+    let bubble = win32::Rect { left: px(64), top: px(56), right: px(204), bottom: px(124) };
     let bg_brush = CreateSolidBrush(bg);
     FillRect(hdc, &bubble, bg_brush);
     DeleteObject(bg_brush);
@@ -544,7 +545,7 @@ unsafe fn paint_color_preview(hwnd: Hwnd, hdc: isize) {
     // ピンバッジ (地色/文字色は吹き出しと共用だが、枠と三角は
     // 共有枠色 frame_color。本物の pin_proc と同じ色使いにする。
     // 色の設定で変わるのは地色/文字色だけ)
-    let badge = win32::Rect { left: px(24), top: px(132), right: px(84), bottom: px(160) };
+    let badge = win32::Rect { left: px(16), top: px(100), right: px(68), bottom: px(126) };
     let badge_bg = CreateSolidBrush(bg);
     FillRect(hdc, &badge, badge_bg);
     DeleteObject(badge_bg);
