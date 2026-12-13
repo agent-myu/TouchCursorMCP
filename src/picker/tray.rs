@@ -232,7 +232,7 @@ pub(super) const OP_SECTIONS: &[(i32, &str, &[OpRow])] = &[
 
 /// トレイ固定表示の行 (操作盤では実行ボタンも押せる)
 pub(super) const OP_FIXED_ROWS: &[OpRow] = &[
-    OpRow { name: "共有の設定を開く", row_id: ID_HK_ROW_OPEN, exec_id: ID_HK_EXEC_OPEN, tray_id: ID_HK_TRAY_OPEN, tray_key: "", hotkey_id: 0, tray_cmd: ID_TRAY_OPEN },
+    OpRow { name: "共有の設定を開く", row_id: ID_HK_ROW_OPEN, exec_id: ID_HK_EXEC_OPEN, tray_id: ID_HK_TRAY_OPEN, tray_key: "", hotkey_id: HOTKEY_ID_OPEN, tray_cmd: ID_TRAY_OPEN },
     OpRow { name: "終了", row_id: ID_HK_ROW_EXIT, exec_id: ID_HK_EXEC_EXIT, tray_id: ID_HK_TRAY_EXIT, tray_key: "", hotkey_id: 0, tray_cmd: ID_TRAY_EXIT },
 ];
 
@@ -274,6 +274,7 @@ pub(super) const HOTKEY_DEFS: &[(i32, &str, &str, i32, i32)] = &[
     (HOTKEY_ID_PIN, "ピンを追加", "pin_hotkey", ID_PIN_LABEL, ID_PIN_CHANGE),
     (HOTKEY_ID_CLEAR, "ピン・吹き出しをすべて消す", "clear_hotkey", ID_CLEAR_LABEL, ID_CLEAR_CHANGE),
     (HOTKEY_ID_CAPTURE, "吹き出しをキャプチャに含める", "capture_hotkey", ID_CAPTURE_LABEL, ID_CAPTURE_CHANGE),
+    (HOTKEY_ID_OPEN, "共有の設定を開く", "open_hotkey", ID_OPEN_LABEL, ID_OPEN_CHANGE),
 ];
 
 fn hotkey_def(id: i32) -> Option<&'static (i32, &'static str, &'static str, i32, i32)> {
@@ -289,6 +290,7 @@ pub(super) fn hotkey_spec(id: i32) -> String {
         HOTKEY_ID_PIN => s.pin_hotkey.lock().unwrap().clone(),
         HOTKEY_ID_CLEAR => s.clear_hotkey.lock().unwrap().clone(),
         HOTKEY_ID_CAPTURE => s.capture_hotkey.lock().unwrap().clone(),
+        HOTKEY_ID_OPEN => s.open_hotkey.lock().unwrap().clone(),
         _ => String::new(),
     }
 }
@@ -302,6 +304,7 @@ fn set_hotkey_spec(id: i32, spec: &str) {
         HOTKEY_ID_PIN => *s.pin_hotkey.lock().unwrap() = spec.to_string(),
         HOTKEY_ID_CLEAR => *s.clear_hotkey.lock().unwrap() = spec.to_string(),
         HOTKEY_ID_CAPTURE => *s.capture_hotkey.lock().unwrap() = spec.to_string(),
+        HOTKEY_ID_OPEN => *s.open_hotkey.lock().unwrap() = spec.to_string(),
         _ => {}
     }
 }
@@ -691,7 +694,14 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
     let checked = |on: bool| if on { MF_CHECKED } else { 0 };
     let grayed = |enabled: bool| if enabled { 0 } else { MF_GRAYED_DISABLED };
 
-    AppendMenuW(menu, 0, ID_TRAY_OPEN as usize, wide("共有の設定を開く").as_ptr());
+    // 固定行も行定義から文言とホットキー表記を作る
+    let open_row = &OP_FIXED_ROWS[0];
+    let mut open_label = open_row.name.to_string();
+    let open_spec = hotkey_spec(open_row.hotkey_id);
+    if !open_spec.trim().is_empty() {
+        open_label = format!("{} ({})", open_label, touchcursor_mcp::hotkey::display_hotkey(&open_spec));
+    }
+    AppendMenuW(menu, 0, ID_TRAY_OPEN as usize, wide(&open_label).as_ptr());
 
     // タブ別サブメニューは操作盤の行定義 (OP_SECTIONS) から
     // 生成する。表示オンの行をそのまま並べ、ホットキーが

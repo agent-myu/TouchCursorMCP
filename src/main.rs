@@ -140,6 +140,7 @@ fn main() {
         region_hotkey: Mutex::new(loaded.region_hotkey),
         capture_hotkey: Mutex::new(loaded.capture_hotkey),
         clear_hotkey: Mutex::new(loaded.clear_hotkey),
+        open_hotkey: Mutex::new(loaded.open_hotkey),
         close_to_tray: Mutex::new(loaded.close_to_tray),
         public_enabled_setting: Mutex::new(loaded.public_enabled),
         tray_show_start: Mutex::new(loaded.tray_show_start),

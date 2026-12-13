@@ -33,6 +33,10 @@ pub const DEFAULT_REGION_HOTKEY: &str = "shift+f3";
 /// (Shift+F4)
 pub const DEFAULT_CAPTURE_HOTKEY: &str = "shift+f4";
 
+/// 既定の「共有の設定を開く」ホットキー (Shift+F5)。
+/// トレイ常駐で隠れた設定窓を呼び戻す
+pub const DEFAULT_OPEN_HOTKEY: &str = "shift+f5";
+
 /// "shift+f1" 形式を (modifiers, vk) へ。空文字列は
 /// None (無効)。修飾キーなしの単独キーや未知のキー名も
 /// None (誤爆防止のため、最低 1 つの修飾キーを要求する)
@@ -207,16 +211,21 @@ mod tests {
             parse_hotkey(DEFAULT_CAPTURE_HOTKEY),
             Some((MOD_NOREPEAT | MOD_SHIFT, 0x73))
         );
+        assert_eq!(
+            parse_hotkey(DEFAULT_OPEN_HOTKEY),
+            Some((MOD_NOREPEAT | MOD_SHIFT, 0x74))
+        );
     }
 
     #[test]
     fn operation_center_defaults_are_distinct() {
-        // 操作盤の既定キー (F1〜F4) は互いに競合しない
+        // 操作盤の既定キー (F1〜F5) は互いに競合しない
         let specs = [
             DEFAULT_KILL_HOTKEY,
             DEFAULT_PIN_HOTKEY,
             DEFAULT_REGION_HOTKEY,
             DEFAULT_CAPTURE_HOTKEY,
+            DEFAULT_OPEN_HOTKEY,
         ];
         for (i, a) in specs.iter().enumerate() {
             for b in &specs[i + 1..] {

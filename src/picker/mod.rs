@@ -83,6 +83,7 @@ const HOTKEY_ID_START: i32 = 3;
 const HOTKEY_ID_REGION: i32 = 4;
 const HOTKEY_ID_CAPTURE: i32 = 5;
 const HOTKEY_ID_CLEAR: i32 = 6;
+const HOTKEY_ID_OPEN: i32 = 7;
 const WM_SETFONT: u32 = 0x0030;
 /// サーバスレッド → 窓への「ペアリング要求が来た」通知 (WM_APP + 10)
 const WM_APP_PAIRING: u32 = 0x8000 + 10;
@@ -259,6 +260,8 @@ const ID_HK_TRAY_CLOSE: i32 = 622;
 /// 固定行 (共有の設定を開く／終了) の実行ボタン
 const ID_HK_EXEC_OPEN: i32 = 631;
 const ID_HK_EXEC_EXIT: i32 = 632;
+const ID_OPEN_LABEL: i32 = 633;
+const ID_OPEN_CHANGE: i32 = 634;
 /// ホットキータブの全コントロール (apply_tab の表示切替用)
 const HK_ALL_IDS: &[i32] = &[
     ID_HK_HEADING,
@@ -275,7 +278,8 @@ const HK_ALL_IDS: &[i32] = &[
     ID_HK_ROW_LOG, ID_HK_EXEC_LOG, ID_HK_TRAY_LOG,
     ID_HK_ROW_RC, ID_HK_EXEC_RC, ID_HK_TRAY_RC,
     ID_HK_ROW_CLOSE, ID_HK_EXEC_CLOSE, ID_HK_TRAY_CLOSE,
-    ID_HK_ROW_OPEN, ID_HK_EXEC_OPEN, ID_HK_TRAY_OPEN, ID_HK_ROW_EXIT, ID_HK_EXEC_EXIT, ID_HK_TRAY_EXIT, ID_HK_NOTE,
+    ID_HK_ROW_OPEN, ID_HK_EXEC_OPEN, ID_HK_TRAY_OPEN, ID_OPEN_LABEL, ID_OPEN_CHANGE,
+    ID_HK_ROW_EXIT, ID_HK_EXEC_EXIT, ID_HK_TRAY_EXIT, ID_HK_NOTE,
 ];
 /// 「認証」タブの公開ポート（標準MCPクライアント用）節
 const ID_PUB_HEADING: i32 = 260;
@@ -1288,7 +1292,7 @@ pub fn run(shared: Arc<Shared>) {
         }
         // --- 「ホットキー」タブ (操作盤) ---
         // タブ毎の節に分け、各行に実行ボタン・トレイ表示
-        // チェック・(共有節のみ) ホットキーを並べる。
+        // チェック・ホットキー (共有節と設定を開く行) を並べる。
         // トレイメニューはタブ別サブメニューでこの写し。
         // 設定を開く／終了は
         // トレイから消せると戻る導線が無くなるので固定オン
@@ -1322,6 +1326,11 @@ pub fn run(shared: Arc<Shared>) {
                 let c = child(hwnd, "BUTTON", "表示", 0x00000003, 218, y, 50, 20, row.tray_id);
                 SendMessageW(c, BM_SETCHECK as u32, 1, 0);
                 EnableWindow(c, 0);
+                if row.hotkey_id != 0 {
+                    let def = HOTKEY_DEFS.iter().find(|d| d.0 == row.hotkey_id).unwrap();
+                    child(hwnd, "STATIC", &touchcursor_mcp::hotkey::display_hotkey(&hotkey_spec(row.hotkey_id)), 0, 272, y + 2, 62, 17, def.3);
+                    child(hwnd, "BUTTON", "変更", 0, 338, y, 46, 20, def.4);
+                }
                 y += 21;
             }
             child(

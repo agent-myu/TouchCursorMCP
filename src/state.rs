@@ -181,6 +181,7 @@ pub struct Shared {
     pub region_hotkey: Mutex<String>,
     pub capture_hotkey: Mutex<String>,
     pub clear_hotkey: Mutex<String>,
+    pub open_hotkey: Mutex<String>,
     /// ×でトレイ常駐するか (単独モードのみ)
     pub close_to_tray: Mutex<bool>,
     /// 公開口有効の設定値 (ini 側)。public_enabled は起動時の

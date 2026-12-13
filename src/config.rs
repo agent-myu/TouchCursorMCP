@@ -85,11 +85,13 @@ pub struct Config {
     pub tray_show_pin: bool,
     /// 操作盤 (ホットキータブ) の追加ホットキー。
     /// start / clear は既定なし (誤爆回避)、region は
-    /// shift+f3、capture は shift+f4。空で無効
+    /// shift+f3、capture は shift+f4、open は shift+f5。空で無効
     pub start_hotkey: String,
     pub region_hotkey: String,
     pub capture_hotkey: String,
     pub clear_hotkey: String,
+    /// 「共有の設定を開く」ホットキー (既定 shift+f5)
+    pub open_hotkey: String,
     /// ×で閉じたらトレイに常駐するか (既定オフ。
     /// 単独モードでのみ効く)
     pub close_to_tray: bool,
@@ -217,12 +219,14 @@ tray_show_pin=1
 # clear_hotkey default to empty (disabled, to avoid accidental
 # sharing); region_hotkey (re-draw / select-and-start) defaults
 # to shift+f3 and capture_hotkey (toggle callout_in_capture)
-# to shift+f4. All are registered at all times, not only while
-# sharing. Empty disables.
+# to shift+f4; open_hotkey (bring the settings window to the
+# front) defaults to shift+f5. All are registered at all
+# times, not only while sharing. Empty disables.
 start_hotkey=
 region_hotkey=shift+f3
 capture_hotkey=shift+f4
 clear_hotkey=
+open_hotkey=shift+f5
 # close_to_tray=1 makes the window close button hide the
 # picker to the tray instead of exiting (standalone mode
 # only; exit stays on the tray menu). Default 0.
@@ -282,6 +286,7 @@ pub fn load_config() -> Config {
         region_hotkey: hotkey::DEFAULT_REGION_HOTKEY.to_string(),
         capture_hotkey: hotkey::DEFAULT_CAPTURE_HOTKEY.to_string(),
         clear_hotkey: String::new(),
+        open_hotkey: hotkey::DEFAULT_OPEN_HOTKEY.to_string(),
         close_to_tray: false,
         tray_show_start: true,
         tray_show_region: true,
@@ -374,6 +379,7 @@ pub fn load_config() -> Config {
             "region_hotkey" => cfg.region_hotkey = v.trim().to_string(),
             "capture_hotkey" => cfg.capture_hotkey = v.trim().to_string(),
             "clear_hotkey" => cfg.clear_hotkey = v.trim().to_string(),
+            "open_hotkey" => cfg.open_hotkey = v.trim().to_string(),
             "close_to_tray" => cfg.close_to_tray = uia::parse_uia_flag(v),
             "tray_show_start" => cfg.tray_show_start = v.trim() != "0",
             "tray_show_region" => cfg.tray_show_region = v.trim() != "0",

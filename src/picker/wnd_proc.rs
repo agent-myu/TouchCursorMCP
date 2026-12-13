@@ -112,6 +112,9 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 HOTKEY_ID_START => start_sharing_last(hwnd),
                 HOTKEY_ID_REGION => region_select_action(hwnd),
                 HOTKEY_ID_CAPTURE => toggle_capture_included(hwnd),
+                // 設定窓を前面化 (トレイ常駐で隠れていれば復帰、
+                // 最小化なら復元。bring_to_front が両方やる)
+                HOTKEY_ID_OPEN => win32::bring_to_front(hwnd),
                 HOTKEY_ID_CLEAR => {
                     if shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
                         clear_pins_and_callouts(hwnd);
