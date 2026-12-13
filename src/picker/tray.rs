@@ -211,7 +211,7 @@ pub(super) struct OpRow {
 /// (節見出しID, 節名, 行の並び)
 pub(super) const OP_SECTIONS: &[(i32, &str, &[OpRow])] = &[
     (ID_HK_SEC_SHARE, "共有", &[
-        OpRow { name: "共有を開始（前回範囲）", mark_id: ID_HK_MARK_START, row_id: ID_HK_ROW_START, exec_id: ID_HK_EXEC_START, tray_id: ID_HK_TRAY_START, tray_key: "tray_show_start", hotkey_id: HOTKEY_ID_START, tray_cmd: ID_TRAY_START },
+        OpRow { name: "共有を開始", mark_id: ID_HK_MARK_START, row_id: ID_HK_ROW_START, exec_id: ID_HK_EXEC_START, tray_id: ID_HK_TRAY_START, tray_key: "tray_show_start", hotkey_id: HOTKEY_ID_START, tray_cmd: ID_TRAY_START },
         OpRow { name: "共有を止める", mark_id: ID_HK_MARK_STOP, row_id: ID_HK_ROW_STOP, exec_id: ID_HK_EXEC_STOP, tray_id: ID_HK_TRAY_STOP, tray_key: "tray_show_stop", hotkey_id: HOTKEY_ID_KILL, tray_cmd: ID_TRAY_STOP },
         OpRow { name: "範囲選択", mark_id: ID_HK_MARK_REGION, row_id: ID_HK_ROW_REGION, exec_id: ID_HK_EXEC_REGION, tray_id: ID_HK_TRAY_REGION, tray_key: "tray_show_region", hotkey_id: HOTKEY_ID_REGION, tray_cmd: ID_TRAY_REGION },
         OpRow { name: "ピンを追加", mark_id: ID_HK_MARK_PIN, row_id: ID_HK_ROW_PIN, exec_id: ID_PIN_ADD, tray_id: ID_HK_TRAY_PIN, tray_key: "tray_show_pin", hotkey_id: HOTKEY_ID_PIN, tray_cmd: ID_TRAY_PIN_ADD },
