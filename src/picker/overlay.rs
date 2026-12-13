@@ -643,7 +643,7 @@ pub(super) unsafe fn close_callout() {
 
 pub(super) unsafe fn show_callout(req: CalloutRequest) {
     // 同じ人の既存があれば閉じてから (1人1個)
-    let key = if req.label.is_empty() { "myu".to_string() } else { req.label.clone() };
+    let key = if req.label.is_empty() { "agent".to_string() } else { req.label.clone() };
     let prev = CALLOUTS.lock().unwrap().remove(&key).map(|e| (e.bubble, e.frame));
     if let Some((old, old_f)) = prev {
         if old != 0 { DestroyWindow(old); }
@@ -827,7 +827,7 @@ pub(super) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u32, w: usize
             SetTextColor(hdc, *shared().callout_color.lock().unwrap());
             let mut lr = win32::Rect { left: px(10), top: px(6), right: rc.right - px(28), bottom: px(24) };
             let (lbl, _) = CALLOUT_DATA.lock().unwrap().get(&hwnd).cloned().unwrap_or_default();
-            let label = wide(if lbl.is_empty() { "myu" } else { &lbl });
+            let label = wide(if lbl.is_empty() { "agent" } else { &lbl });
             DrawTextW(hdc, label.as_ptr(), -1, &mut lr, 0);
             SetTextColor(hdc, *shared().callout_text.lock().unwrap());
             let text = CALLOUT_DATA.lock().unwrap().get(&hwnd).map(|d| d.1.clone()).unwrap_or_default();

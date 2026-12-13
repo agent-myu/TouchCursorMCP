@@ -140,7 +140,7 @@ fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut url = "http://127.0.0.1:8377/mcp".to_string();
     let mut key_file = exe_dir().join("mcp-call.key");
-    let mut name = "myu".to_string();
+    let mut name = "agent".to_string();
     let mut positional: Vec<String> = Vec::new();
     let mut force = false;
     let mut i = 0;

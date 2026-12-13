@@ -172,7 +172,7 @@ mod tests {
         .unwrap();
         let l = Ledger {
             keys: vec![KeyEntry {
-                name: "myu".into(),
+                name: "agent".into(),
                 key,
                 added_at: "2026-12-12T08:40:00+09:00".into(),
                 source: "manual".into(),

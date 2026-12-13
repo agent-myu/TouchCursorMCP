@@ -417,7 +417,7 @@ def main() -> None:
     seed = load_seed(key_file)
 
     if tool == "pair":
-        cmd_pair(url, args.get("name", "myu"), seed)
+        cmd_pair(url, args.get("name", "agent"), seed)
         return
 
     result = call(url, tool, args, seed)
