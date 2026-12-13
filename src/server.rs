@@ -152,6 +152,12 @@ static CONN_REFUSAL_LOG_MAIN: std::sync::Mutex<touchcursor_mcp::netprofile::Refu
 static CONN_REFUSAL_LOG_PUBLIC: std::sync::Mutex<touchcursor_mcp::netprofile::RefusalLog> =
     std::sync::Mutex::new(touchcursor_mcp::netprofile::RefusalLog::new());
 
+/// DCR 枠枯渇の拒否ログのレート制限の状態。枠が埋まって
+/// 正規クライアントが登録できない状態にログで気づけるよう
+/// 出すが、連打でログが流れないよう窓方式でまとめる
+static DCR_REFUSAL_LOG: std::sync::Mutex<touchcursor_mcp::netprofile::RefusalLog> =
+    std::sync::Mutex::new(touchcursor_mcp::netprofile::RefusalLog::new());
+
 /// 認証失敗ログのレート制限の状態 (M-5)。署名なし・不正署名の
 /// 連打で監査ログが流れないよう、拒否ログと同じ窓方式で
 /// まとめる
@@ -189,6 +195,9 @@ pub fn handle_conn(
 ) {
     set_log_prefix_mcp(false);
     set_caller_label("");
+    // 書き込み側も読み取りと同じ上限で縛る (応答を受け取ら
+    // ない接続に接続枠を掴ませ続けない防御の深み)
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(timeout_secs)));
     // リクエスト全体の絶対締切 (H-1: Slowloris 対策)。
     // 読み取りタイムアウトは「1 回の read が止まっている時間」
     // しか縛れないため、少しずつ送り続ける接続は接続枠を
@@ -394,7 +403,10 @@ pub fn handle_conn(
     let has_signature = headers
         .iter()
         .any(|(k, v)| k == "x-signature" && !v.trim().is_empty());
-    let body_limit = if has_signature || bearer_authed {
+    // 公開口では署名検証を通らない経路 (/oauth/*) があるため、
+    // ダミーの X-Signature で上限を引き上げられないよう
+    // bearer_required の口では has_signature を見ない
+    let body_limit = if (!profile.bearer_required && has_signature) || bearer_authed {
         MAX_BODY_BYTES
     } else {
         MAX_UNSIGNED_BODY_BYTES
@@ -434,14 +446,44 @@ pub fn handle_conn(
             let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or(serde_json::json!({}));
             let name = normalize_client_name(v.get("client_name").and_then(|x| x.as_str()));
             let redirects: Vec<String> = v.get("redirect_uris").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
-            if redirects.is_empty() || !redirects.iter().all(|u| valid_redirect(u)) {
+            if redirects.is_empty() || redirects.len() > MAX_REDIRECT_URIS || !redirects.iter().all(|u| valid_redirect(u)) {
                 respond_cors(&mut stream, "400 Bad Request", b"{\"error\":\"invalid_redirect_uri\"}", "application/json"); return;
             }
             let Some(id) = touchcursor_mcp::netprofile::generate_token() else { respond_cors(&mut stream, "500 Internal Server Error", b"error", "text/plain"); return; };
-            let mut map = CLIENTS.lock().unwrap();
-            let m = map.get_or_insert_with(Default::default);
-            if m.len() >= MAX_CLIENTS { respond_cors(&mut stream, "400 Bad Request", b"{\"error\":\"too_many_clients\"}", "application/json"); return; }
-            m.insert(id.clone(), Client { name: name.clone(), redirects: redirects.clone() });
+            let inserted = {
+                let mut map = CLIENTS.lock().unwrap();
+                let m = map.get_or_insert_with(Default::default);
+                if m.len() >= MAX_CLIENTS {
+                    false
+                } else {
+                    m.insert(id.clone(), Client { name: name.clone(), redirects: redirects.clone() });
+                    true
+                }
+            };
+            if !inserted {
+                // サイレント拒否だと枠枯渇に気づけないので、
+                // レート制限付きでログに出す
+                use touchcursor_mcp::netprofile::RefusalLogEvent;
+                let now_secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let event = DCR_REFUSAL_LOG.lock().unwrap().on_refusal(now_secs);
+                match event {
+                    RefusalLogEvent::First => log_line(&format!(
+                        "oauth register refused: client limit ({}) reached ({} from {})",
+                        MAX_CLIENTS, name, peer
+                    )),
+                    RefusalLogEvent::Summary(n) => log_line(&format!(
+                        "oauth register refused: {} refusals in the last {}s (latest: {} from {})",
+                        n + 1,
+                        touchcursor_mcp::netprofile::REFUSAL_LOG_WINDOW_SECS,
+                        name, peer
+                    )),
+                    RefusalLogEvent::Suppressed => {}
+                }
+                respond_cors(&mut stream, "400 Bad Request", b"{\"error\":\"too_many_clients\"}", "application/json"); return;
+            }
             let body = serde_json::json!({"client_id": id, "client_name": name, "redirect_uris": redirects});
             log_line(&format!("oauth register: {}", name)); respond_cors(&mut stream, "201 Created", body.to_string().as_bytes(), "application/json"); return;
         }
@@ -477,6 +519,10 @@ pub fn handle_conn(
                 client_name, redirect, peer_disp), "TouchCursorMCP");
             drop(busy_guard);
             if !approved {
+                // 拒否した相手に DCR の枠を居座らせない
+                if let Some(m) = CLIENTS.lock().unwrap().as_mut() {
+                    m.remove(&cid);
+                }
                 begin_authorize_cooldown();
                 log_line(&format!("oauth authorize denied: cooldown {}s ({} from {})", AUTHORIZE_COOLDOWN_SECS, client_name, peer));
                 respond_cors(&mut stream, "403 Forbidden", b"denied", "text/plain"); return;

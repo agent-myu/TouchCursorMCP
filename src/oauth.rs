@@ -15,9 +15,31 @@ pub static CODES: Mutex<Option<HashMap<String, Code>>> = Mutex::new(None);
 
 pub fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
 
+/// redirect_uri 1 件の長さ上限 (バイト)。承認ダイアログの
+/// 他の行を画面外へ押し出せない程度に締める
+pub const MAX_REDIRECT_URI_LEN: usize = 512;
+/// 1 クライアントが登録できる redirect_uris の件数上限
+pub const MAX_REDIRECT_URIS: usize = 10;
+
+/// DCR の redirect_uri 検証。https (ホスト部必須) か
+/// http://localhost / http://127.0.0.1 のみ。ASCII 限定で
+/// BiDi 制御文字等によるダイアログ上のドメイン偽装と
+/// Location ヘッダへの非 ASCII 出力を防ぎ、フラグメント
+/// (#) は RFC 6749 §3.1.2 に従い禁止する
 pub fn valid_redirect(u: &str) -> bool {
-    if u.chars().any(|c| c.is_control() || c == ' ' || c == '@') { return false; }
-    u.starts_with("https://") || u.starts_with("http://localhost/") || u.starts_with("http://localhost:") || u == "http://localhost" || u.starts_with("http://127.0.0.1/") || u.starts_with("http://127.0.0.1:") || u == "http://127.0.0.1"
+    if u.len() > MAX_REDIRECT_URI_LEN || !u.is_ascii() { return false; }
+    if u.chars().any(|c| c.is_control() || c == ' ' || c == '@' || c == '#' || c == '\\') { return false; }
+    if let Some(rest) = u.strip_prefix("https://") {
+        let host_end = rest.find(['/', '?', ':']).unwrap_or(rest.len());
+        return host_end > 0;
+    }
+    for local in ["http://localhost", "http://127.0.0.1"] {
+        if u == local { return true; }
+        if let Some(rest) = u.strip_prefix(local) {
+            return rest.starts_with('/') || rest.starts_with(':');
+        }
+    }
+    false
 }
 pub fn urlencode(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{:02X}", b) }).collect() }
 
@@ -111,6 +133,42 @@ mod tests {
         assert_eq!(normalize_client_name(Some("  my client  ")), "my client");
         assert_eq!(normalize_client_name(Some("evil\u{202E}gpj.exe")), "evilgpj.exe");
         assert_eq!(normalize_client_name(Some(&"a".repeat(50))).chars().count(), 40);
+    }
+
+    #[test]
+    fn valid_redirect_accepts_normal_uris() {
+        assert!(valid_redirect("https://example.com/callback"));
+        assert!(valid_redirect("https://example.com:8443/cb?x=1"));
+        assert!(valid_redirect("https://example.com"));
+        assert!(valid_redirect("http://localhost/callback"));
+        assert!(valid_redirect("http://localhost:3000/cb"));
+        assert!(valid_redirect("http://localhost"));
+        assert!(valid_redirect("http://127.0.0.1:8080/cb"));
+        assert!(valid_redirect("http://127.0.0.1"));
+    }
+
+    #[test]
+    fn valid_redirect_rejects_spoofing_and_broken_uris() {
+        // BiDi 制御文字・非 ASCII (ダイアログ偽装 / Location 生出力)
+        assert!(!valid_redirect("https://example.com/\u{202E}gpj"));
+        assert!(!valid_redirect("https://\u{65e5}\u{672c}.example/cb"));
+        // 長さ上限
+        assert!(!valid_redirect(&format!("https://example.com/{}", "a".repeat(512))));
+        // フラグメント・バックスラッシュ・空白・@・制御文字
+        assert!(!valid_redirect("https://example.com/cb#frag"));
+        assert!(!valid_redirect("https://example.com\\@evil.example/"));
+        assert!(!valid_redirect("https://example.com/c b"));
+        assert!(!valid_redirect("https://user@example.com/cb"));
+        // ホスト空
+        assert!(!valid_redirect("https://"));
+        assert!(!valid_redirect("https:///callback"));
+        assert!(!valid_redirect("https://?code=1"));
+        assert!(!valid_redirect("https://:443/cb"));
+        // スキーム・ローカル偽装
+        assert!(!valid_redirect("http://example.com/cb"));
+        assert!(!valid_redirect("http://localhost.evil.example/cb"));
+        assert!(!valid_redirect("http://127.0.0.1.evil.example/cb"));
+        assert!(!valid_redirect("javascript:alert(1)"));
     }
 
     #[test]
