@@ -184,7 +184,7 @@ const ID_PIN_LABEL: i32 = 295;
 const ID_PIN_CHANGE: i32 = 296;
 /// 「ピンを追加」ボタン (設定タブ、共有中のみ有効)
 const ID_PIN_ADD: i32 = 297;
-/// 「認証」タブの公開ポート (Funnel 用) 節
+/// 「認証」タブの公開ポート（標準MCPクライアント用）節
 const ID_PUB_HEADING: i32 = 260;
 /// 公開ポートを有効にするか
 const ID_PUB_ENABLE: i32 = 261;
@@ -1026,12 +1026,12 @@ pub fn run(shared: Arc<Shared>) {
         // EM_SETCUEBANNER: 名前欄だと分かる薄文字
         SendMessageW(name_edit, 0x1501, 1, wide("名前（省略可）").as_ptr() as isize);
         child(hwnd, "BUTTON", "名前を付けて登録", 0, 264, 307, 120, 24, ID_KEY_MANUAL_ADD);
-        // 公開ポート (Tailscale Funnel の転送先) の節。有効化と
+        // 公開ポート（標準MCPクライアント用）の節。有効化と
         // ポートとゲートトークンの管理だけを置き、Funnel 自体の
         // 設定は Tailscale 側の仕事として切り分ける。変更は ini
         // に保存され、待ち受けへの反映は再起動後 (bind / port と
         // 同じ扱い)。ゲートトークンの発行/無効化だけは即反映
-        child(hwnd, "STATIC", "公開ポート（Tailscale Funnel 用）", 0, 16, 44, 300, 20, ID_PUB_HEADING);
+        child(hwnd, "STATIC", "公開ポート（標準MCPクライアント用）", 0, 16, 44, 300, 20, ID_PUB_HEADING);
         child(hwnd, "BUTTON", "公開ポートを有効にする", 0x00000003, 32, 70, 300, 22, ID_PUB_ENABLE); // BS_AUTOCHECKBOX
         child(hwnd, "STATIC", "ポート:", 0, 32, 100, 50, 20, ID_PUB_PORT_LABEL);
         child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 88, 98, 64, 22, ID_PUB_PORT_EDIT); // ES_NUMBER | WS_BORDER
