@@ -785,7 +785,8 @@ pub(super) unsafe extern "system" fn callout_frame_proc(hwnd: Hwnd, msg: u32, w:
             FillRect(hdc, &rc, black);
             DeleteObject(black);
             let accent = CreateSolidBrush(*shared().callout_color.lock().unwrap());
-            for i in 0..3 {
+            let width = frame::clamp_frame_width(*shared().callout_frame_width.lock().unwrap());
+            for i in 0..width {
                 let r = win32::Rect { left: rc.left + i, top: rc.top + i, right: rc.right - i, bottom: rc.bottom - i };
                 FrameRect(hdc, &r, accent);
             }

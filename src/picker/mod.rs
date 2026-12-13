@@ -201,6 +201,9 @@ const ID_COLOR_OK: i32 = 321;
 const ID_COLOR_CANCEL: i32 = 322;
 /// 共有タブ「ピン追加」ボタン (ホットキータブの ID_PIN_ADD と同機能)
 const ID_PIN_ADD_SHARE: i32 = 323;
+const ID_COLOR_WIDTH_LABEL: i32 = 324;
+const ID_COLOR_WIDTH_EDIT: i32 = 325;
+const ID_COLOR_WIDTH_SPIN: i32 = 326;
 /// 「認証」タブの公開ポート（標準MCPクライアント用）節
 const ID_PUB_HEADING: i32 = 260;
 /// 公開ポートを有効にするか
@@ -515,7 +518,8 @@ static DIALOG_HWND: Mutex<Hwnd> = Mutex::new(0);
 /// 色の設定ウィンドウ (開いている間だけ) と編集中の色
 /// (枠色, 地色, 文字色)。OK するまで実設定・ini には触らない
 static COLOR_HWND: Mutex<Hwnd> = Mutex::new(0);
-static COLOR_TEMP: Mutex<(u32, u32, u32)> = Mutex::new((0, 0, 0));
+/// 色の設定ウィンドウの編集中の値 (枠色, 地色, 文字色, 強調枠の太さ)
+static COLOR_TEMP: Mutex<(u32, u32, u32, i32)> = Mutex::new((0, 0, 0, 3));
 /// ダイアログが表示しているペアリングの id (別の要求に化けたら閉じる)
 static DIALOG_PAIRING_ID: Mutex<String> = Mutex::new(String::new());
 /// トレイアイコンを登録済みかどうかと、表示済みの状態

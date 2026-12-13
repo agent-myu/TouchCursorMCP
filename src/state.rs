@@ -93,6 +93,8 @@ pub struct Shared {
     pub callout_color: Mutex<u32>,
     pub callout_bg: Mutex<u32>,
     pub callout_text: Mutex<u32>,
+    /// 吹き出し強調枠の太さ (物理ピクセル、1〜10)
+    pub callout_frame_width: Mutex<i32>,
     /// 枠の太さ (物理ピクセル、1〜10)
     pub frame_width: Mutex<i32>,
     /// 前回共有した範囲 (ini から読み、共有開始のたびに更新して

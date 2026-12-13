@@ -20,6 +20,8 @@ pub struct Config {
     pub callout_color: u32,
     pub callout_bg: u32,
     pub callout_text: u32,
+    /// 吹き出し強調枠の太さ (物理ピクセル、既定3)
+    pub callout_frame_width: i32,
     /// 枠の太さ (物理ピクセル)
     pub frame_width: i32,
     /// 前回共有した範囲 (ピッカーの初期選択と自動開始の対象)
@@ -107,6 +109,7 @@ frame_width=4
 callout_color=0078D7
 callout_bg=282828
 callout_text=FFFFFF
+callout_frame_width=3
 # last_scope* records the scope most recently shared, written by the
 # TouchCursorMCP itself. The picker opens with it pre-selected.
 # auto_start_scope=1 additionally begins sharing with it at launch;
@@ -208,6 +211,7 @@ pub fn load_config() -> Config {
         callout_color: 0x00D77800,
         callout_bg: 0x00282828,
         callout_text: 0x00FFFFFF,
+        callout_frame_width: 3,
         frame_width: frame::DEFAULT_FRAME_WIDTH,
         last_scope: None,
         auto_start_scope: false,
@@ -267,6 +271,11 @@ pub fn load_config() -> Config {
             "callout_text" => {
                 if let Some(c) = frame::parse_frame_color(v) {
                     cfg.callout_text = c;
+                }
+            }
+            "callout_frame_width" => {
+                if let Some(w) = frame::parse_frame_width(v) {
+                    cfg.callout_frame_width = w;
                 }
             }
             "frame_width" => {
@@ -415,11 +424,12 @@ pub fn persist_auth(keys: &[KeyEntry], gate_token_hash: &str, tokens: &[touchcur
 }
 
 /// 枠の色と太さを ini に書き戻す (ピッカーでの変更時)
-pub fn persist_callout_colors(color: u32, bg: u32, text: u32) {
+pub fn persist_callout_colors(color: u32, bg: u32, text: u32, width: i32) {
     persist_ini_updates(&[
         ("callout_color", frame::format_frame_color(color)),
         ("callout_bg", frame::format_frame_color(bg)),
         ("callout_text", frame::format_frame_color(text)),
+        ("callout_frame_width", width.to_string()),
     ]);
 }
 

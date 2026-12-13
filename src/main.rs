@@ -113,6 +113,7 @@ fn main() {
         callout_color: Mutex::new(loaded.callout_color),
         callout_bg: Mutex::new(loaded.callout_bg),
         callout_text: Mutex::new(loaded.callout_text),
+        callout_frame_width: Mutex::new(loaded.callout_frame_width),
         frame_width: Mutex::new(loaded.frame_width),
         last_scope: Mutex::new(loaded.last_scope),
         auto_start_scope: Mutex::new(loaded.auto_start_scope),

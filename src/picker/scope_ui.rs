@@ -476,6 +476,7 @@ pub(super) unsafe fn open_color_dialog(owner: Hwnd) {
         *s.callout_color.lock().unwrap(),
         *s.callout_bg.lock().unwrap(),
         *s.callout_text.lock().unwrap(),
+        *s.callout_frame_width.lock().unwrap(),
     );
     let mut want = win32::Rect { left: 0, top: 0, right: px(360), bottom: px(208) };
     AdjustWindowRectEx(&mut want, 0x00C80000, 0, 0);
@@ -498,10 +499,18 @@ pub(super) unsafe fn open_color_dialog(owner: Hwnd) {
     }
     *COLOR_HWND.lock().unwrap() = dlg;
     set_dark_titlebar(dlg, system_dark_mode());
-    // 色ボタンは右側に 2x2 (4マス目は空き)
+    // 色ボタンは右側に 2x2 (4マス目は強調枠の太さ)
     child(dlg, "BUTTON", "枠色", 0, 216, 20, 60, 32, ID_CALLOUT_COLOR);
     child(dlg, "BUTTON", "地色", 0, 284, 20, 60, 32, ID_CALLOUT_BG);
     child(dlg, "BUTTON", "文字色", 0, 216, 60, 60, 32, ID_CALLOUT_TEXT);
+    child(dlg, "STATIC", "太さ", 0, 284, 66, 26, 20, ID_COLOR_WIDTH_LABEL);
+    let width_edit = child(dlg, "EDIT", "", 0x00002000 | 0x00800000, 312, 64, 32, 24, ID_COLOR_WIDTH_EDIT); // ES_NUMBER | WS_BORDER
+    let spin = child(dlg, "msctls_updown32", "", 0x0002 | 0x0004 | 0x0020 | 0x0080, 312, 64, 16, 24, ID_COLOR_WIDTH_SPIN);
+    let cur_width = COLOR_TEMP.lock().unwrap().3;
+    SendMessageW(spin, UDM_SETBUDDY, width_edit as usize, 0);
+    SendMessageW(spin, UDM_SETRANGE32, frame::MIN_FRAME_WIDTH as usize, frame::MAX_FRAME_WIDTH as isize);
+    SendMessageW(spin, UDM_SETPOS32, 0, cur_width as isize);
+    SetWindowTextW(width_edit, wide(&cur_width.to_string()).as_ptr());
     child(dlg, "BUTTON", "OK", 0, 148, 156, 92, 30, ID_COLOR_OK);
     child(dlg, "BUTTON", "キャンセル", 0, 252, 156, 92, 30, ID_COLOR_CANCEL);
     // 子コントロールのテーマは親の列挙でまとめて合わせる
@@ -515,14 +524,14 @@ pub(super) unsafe fn open_color_dialog(owner: Hwnd) {
 /// 色の設定ウィンドウのプレビュー描画。強調枠・吹き出し・
 /// ピンバッジのダミーを編集中の色 (COLOR_TEMP) で描く
 unsafe fn paint_color_preview(hwnd: Hwnd, hdc: isize) {
-    let (accent, bg, text) = *COLOR_TEMP.lock().unwrap();
+    let (accent, bg, text, width) = *COLOR_TEMP.lock().unwrap();
     let font = *FONT.lock().unwrap();
     let old_font = if font != 0 { SelectObject(hdc, font) } else { 0 };
     SetBkMode(hdc, 1); // TRANSPARENT
     // 強調枠 (指差し先の矩形)
     let accent_brush = CreateSolidBrush(accent);
     let frame = win32::Rect { left: px(16), top: px(16), right: px(136), bottom: px(84) };
-    for i in 0..3 {
+    for i in 0..frame::clamp_frame_width(width) {
         let r = win32::Rect { left: frame.left + i, top: frame.top + i, right: frame.right - i, bottom: frame.bottom - i };
         FrameRect(hdc, &r, accent_brush);
     }
@@ -629,13 +638,29 @@ pub(super) unsafe extern "system" fn color_dialog_proc(hwnd: Hwnd, msg: u32, w: 
                         InvalidateRect(hwnd, std::ptr::null(), 1);
                     }
                 }
+                ID_COLOR_WIDTH_EDIT if ((w >> 16) & 0xFFFF) as i32 == EN_CHANGE => {
+                    let edit = GetDlgItem(hwnd, ID_COLOR_WIDTH_EDIT);
+                    let mut buf = [0u16; 16];
+                    let n = GetWindowTextW(edit, buf.as_mut_ptr(), buf.len() as i32);
+                    if n > 0 {
+                        let text = String::from_utf16_lossy(&buf[..n as usize]);
+                        if let Some(v) = frame::parse_frame_width(&text) {
+                            if COLOR_TEMP.lock().unwrap().3 != v {
+                                COLOR_TEMP.lock().unwrap().3 = v;
+                                SendMessageW(GetDlgItem(hwnd, ID_COLOR_WIDTH_SPIN), UDM_SETPOS32, 0, v as isize);
+                                InvalidateRect(hwnd, std::ptr::null(), 1);
+                            }
+                        }
+                    }
+                }
                 ID_COLOR_OK => {
-                    let (accent, bg, text) = *COLOR_TEMP.lock().unwrap();
+                    let (accent, bg, text, width) = *COLOR_TEMP.lock().unwrap();
                     let s = shared();
                     *s.callout_color.lock().unwrap() = accent;
                     *s.callout_bg.lock().unwrap() = bg;
                     *s.callout_text.lock().unwrap() = text;
-                    persist_callout_colors(accent, bg, text);
+                    *s.callout_frame_width.lock().unwrap() = width;
+                    persist_callout_colors(accent, bg, text, width);
                     log_line("callout colour updated");
                     DestroyWindow(hwnd);
                     // 閉じたら表示中の本物も新色で描き直す
