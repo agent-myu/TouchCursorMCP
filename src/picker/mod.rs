@@ -686,7 +686,11 @@ unsafe fn child(parent: Hwnd, class: &str, text: &str, style: u32, x: i32, y: i3
         0,
         wide(class).as_ptr(),
         wide(text).as_ptr(),
-        0x40000000 | 0x10000000 | style, // WS_CHILD | WS_VISIBLE
+        // WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS。
+        // クリッピングが無いと、後から再描画した下の兄弟
+        // コントロールが上に重なった窓 (キー入力バナー等) を
+        // 上書きしてしまう
+        0x40000000 | 0x10000000 | 0x04000000 | style,
         px(x),
         px(y),
         px(w),
