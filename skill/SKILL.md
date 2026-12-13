@@ -29,40 +29,55 @@ Use this when the user asks myu to look at or operate their Windows PC
   control at any moment from its tray ("MCPを終了"). The local user
   always wins; never treat that as an error to retry around.
 
-## Public port (Tailscale Funnel) — unreleased, branch only
+## Public port (for standard MCP clients)
 
-The bridge can additionally listen on a public port (default
-`127.0.0.1:8378`) as the target of `tailscale funnel`. It is disabled
-by default; the owner enables it in the picker's "公開" tab, and the change takes
-effect after a restart. Funnel itself is toggled with the Tailscale
-CLI, not the bridge.
+Besides the standard port (8377, Ed25519 signature — the default
+for operators who can hold a key), the bridge can listen on a
+public port (default `127.0.0.1:8378`) for standard MCP clients
+that cannot sign. It is disabled by default; the owner enables it
+in the picker's "公開" tab, and the change takes effect after a
+restart. The port binds loopback only, so reaching it from
+elsewhere is the owner's setup — typically `tailscale serve`
+(tailnet-only); `tailscale funnel` (internet) only when a client
+outside the tailnet needs it. When the public port is not in use,
+turn that forwarding off too: if the bridge is stopped while the
+forwarding stays on, another local service that grabs the same
+port could be exposed unintentionally.
 
-- Every request on the public port must carry the gate token in an
-  `X-Gate-Token` header, checked before signature auth — including
-  `/health`. A missing or wrong token gets 403. Pass it with the
-  `TCMCP_GATE_TOKEN` environment variable on `mcp_call.py` (the
-  `--gate-token` flag also works but is deprecated: command-line
-  arguments leak into process lists and shell history). It is added
-  to signed RPC, unsigned RPC and health requests. When a token is
-  set, `mcp_call.py` refuses to send it to a URL that is neither
+- Gate: every request on the public port — including `/health` —
+  must pass the gate before signature auth. The gate token goes
+  in an `X-Gate-Token` header; `mcp_call.py` sends it from the
+  `TCMCP_GATE_TOKEN` environment variable (the `--gate-token`
+  flag also works but is deprecated: command-line arguments leak
+  into process lists and shell history). When a token is set,
+  `mcp_call.py` refuses to send it to a URL that is neither
   https nor loopback http. On the standard port the header is
   ignored.
-- The gate token is issued from the picker ("トークンを発行"); it is
-  shown once in a read-only field and never stored — only its SHA-256
-  hash goes into the ini. The field auto-clears 60 seconds after
-  issue, on tab switch, and when the window is minimized or hidden;
-  use the "コピー" button next to it to copy the token first.
-  Re-issuing invalidates the old token; "トークンを無効化" revokes
-  it. Issuing/revoking applies immediately.
-- When the public port is not in use, also turn Funnel itself off
-  (`tailscale funnel off`): if the bridge is stopped while Funnel
-  stays on, another local service that grabs the same port could be
-  exposed unintentionally.
+- Bearer: standard clients instead send
+  `Authorization: Bearer <token>`, which passes the gate and
+  authenticates in one step (no signature needed). Accepted
+  tokens are the gate token itself and named tokens from the
+  ledger (`tokens[]`); a named token's name becomes the log
+  prefix and the callout label. Tokens have no expiry and no
+  refresh; revoke by deleting from the picker's list.
+- OAuth 2.1 (public port only): discovery at
+  `/.well-known/oauth-protected-resource` and
+  `/.well-known/oauth-authorization-server`, dynamic client
+  registration at `POST /oauth/register`, authorization at
+  `GET /oauth/authorize` (PKCE S256 required; the owner approves
+  in a dialog on the PC), token exchange at `POST /oauth/token`.
+  The issued access token is stored hashed in the ledger under
+  the client name, like a named token.
+- The gate token is issued from the picker ("発行"); the
+  plaintext is never shown or stored — only its SHA-256 hash
+  goes into the ledger (`TouchCursorMCP.json`) — and it can be
+  copied to the clipboard for 60 seconds after issue (tab switch
+  or minimizing the window clears it). Re-issuing invalidates
+  the old token (named tokens and paired keys stay valid);
+  "無効化" revokes it. Issuing/revoking applies immediately.
 - Pairing is never accepted on the public port (`pair_request` /
-  `pair_status` return JSON-RPC error -32000). Register keys via the
-  tailnet (standard) port only.
-- Status: implemented on branch `feat/funnel-public-port`, not merged
-  or released. DE100 still runs v0.14.1, which has no public port.
+  `pair_status` return JSON-RPC error -32000). Register keys via
+  the tailnet (standard) port only.
 
 ## Pairing from this VM: read the code from a log file
 

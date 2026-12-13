@@ -599,7 +599,7 @@ pub fn run_server(shared: Arc<Shared>) {
     serve(shared, profile, true);
 }
 
-/// 公開口の待ち受け (Funnel の転送先。プロファイルは
+/// 公開口の待ち受け（標準MCPクライアント用。プロファイルは
 /// 127.0.0.1 bind + ゲート必須 + ペアリング不可)
 pub fn run_public_server(shared: Arc<Shared>) {
     let profile = ListenerProfile::public(shared.public_port);

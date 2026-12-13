@@ -808,7 +808,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     let (on, port) = public_settings_from_ui(hwnd);
                     persist_public_settings(on, port);
                     log_line(&format!(
-                        "public port (Funnel): {} (port {}, applies at restart)",
+                        "public port (standard MCP clients): {} (port {}, applies at restart)",
                         if on { "enabled" } else { "disabled" },
                         port
                     ));

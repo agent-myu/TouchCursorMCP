@@ -125,7 +125,7 @@ pub struct Shared {
     /// 保存される)。既定オン。オフでもログ出力自体は止まらず、
     /// 窓を隠すだけ (起動時は main が読み込んで最初から適用する)
     pub show_console: Mutex<bool>,
-    /// 公開口 (Tailscale Funnel の転送先) を有効にするか。
+    /// 公開口（標準MCPクライアント用）を有効にするか。
     /// 起動時に ini から読み込んで決める (bind / port と同じ
     /// 扱い: ピッカーでの変更は ini に保存され、反映は再起動後)
     pub public_enabled: bool,

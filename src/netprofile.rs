@@ -7,7 +7,7 @@
 //!
 //! - 標準口 (tailnet 口): ini の bind / port、ゲートなし、
 //!   ペアリング可 (従来どおり)
-//! - 公開口: 127.0.0.1 bind (Tailscale Funnel の転送先専用)、
+//! - 公開口: 127.0.0.1 bind（標準MCPクライアント用）、
 //!   ゲート必須、ペアリング不可
 
 use crate::auth;
@@ -40,7 +40,7 @@ impl ListenerProfile {
         }
     }
 
-    /// 公開口 (Funnel の転送先。ループバックにだけ bind し、
+    /// 公開口（標準MCPクライアント用。ループバックにだけ bind し、
     /// ゲートを通ったものだけを後段へ進める)
     pub fn public(port: u16) -> ListenerProfile {
         ListenerProfile {

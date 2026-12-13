@@ -1027,7 +1027,7 @@ pub fn run(shared: Arc<Shared>) {
         SendMessageW(name_edit, 0x1501, 1, wide("名前（省略可）").as_ptr() as isize);
         child(hwnd, "BUTTON", "名前を付けて登録", 0, 264, 307, 120, 24, ID_KEY_MANUAL_ADD);
         // 公開ポート（標準MCPクライアント用）の節。有効化と
-        // ポートとゲートトークンの管理だけを置き、Funnel 自体の
+        // ポートとゲートトークンの管理だけを置き、外への転送自体の
         // 設定は Tailscale 側の仕事として切り分ける。変更は ini
         // に保存され、待ち受けへの反映は再起動後 (bind / port と
         // 同じ扱い)。ゲートトークンの発行/無効化だけは即反映

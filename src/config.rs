@@ -44,7 +44,7 @@ pub struct Config {
     /// (既定オン。ピッカーのチェックボックスで持ち主が切り替え、
     /// オフでも窓を隠すだけでログ出力自体は止まらない)
     pub show_console: bool,
-    /// 公開口 (Tailscale Funnel の転送先) を有効にするか
+    /// 公開口（標準MCPクライアント用）を有効にするか
     /// (既定オフ)。有効なときだけ、標準口とは別に 127.0.0.1 の
     /// 公開口でも待ち受ける。ピッカーの「認証」タブで
     /// 持ち主が切り替え、反映は再起動後
@@ -138,14 +138,17 @@ uia_include_minimized=0
 # replayed into it), 0 frees it. Logging keeps flowing to
 # the history and the Log tab either way. Default 1 (shown).
 show_console=1
-# Public listener for Tailscale Funnel. When public_enabled=1
-# the bridge additionally listens on 127.0.0.1:public_port,
-# meant to be the target of `tailscale funnel`. That port is
-# gated: every request must present the gate token in an
-# X-Gate-Token header before signature auth even runs, and
-# pairing is never accepted there. The token's SHA-256 hash is
-# kept in TouchCursorMCP.json (the token itself is never stored;
-# it is shown once in the sharing window when issued).
+# Public listener for standard MCP clients. When
+# public_enabled=1 the bridge additionally listens on
+# 127.0.0.1:public_port (loopback only; expose it via
+# `tailscale serve`, or `tailscale funnel` if a client outside
+# the tailnet needs it). That port is gated: every request must
+# present the gate token in an X-Gate-Token header before
+# signature auth even runs, or authenticate with
+# Authorization: Bearer / OAuth 2.1 instead. Pairing is never
+# accepted there. The token's SHA-256 hash is kept in
+# TouchCursorMCP.json (the token itself is never stored; it can
+# be copied from the sharing window for 60 seconds after issue).
 # Toggled from the sharing window; applied at startup.
 public_enabled=0
 public_port=8378
