@@ -225,7 +225,7 @@
       <p>共有していない候補はドット線、共有中は実線で表示されます。範囲選択で共有している間は、もう一度囲い直すことで範囲を差し替えられます。範囲を差し替えると、表示中の吹き出しとピンは消えます。</p>
       <p>「起動時に前回の範囲で共有する」は既定でオフです。オンにした場合だけ、次回起動時に前回範囲で自動開始します。対象の窓やモニタが見つからなければ、別の範囲を代わりに共有せず、自動開始しません。</p>
       <figure class="narrow">
-        <img src="manual/sharing-tab.png" alt="TouchCursorMCP の共有タブ。共有の開始と停止、画面全体・ウィンドウのみ・範囲選択・モニタの選択、範囲選択とピン追加、自動開始、クリップボード許可、吹き出し設定、枠の色と太さが並んでいる">
+        <img src="manual/sharing-tab.webp" alt="TouchCursorMCP の共有タブ。共有の開始と停止、画面全体・ウィンドウのみ・範囲選択・モニタの選択、範囲選択とピン追加、自動開始、クリップボード許可、吹き出し設定、枠の色と太さが並んでいる">
         <figcaption>共有タブの例。範囲選択で共有中は「共有を開始」が無効になり、「共有を止める」が有効になります。チェック状態と枠の太さは設定例です。</figcaption>
       </figure>
     </section>
@@ -234,7 +234,7 @@
       <h2>操作盤とホットキー</h2>
       <p><strong>操作</strong> タブは、共有、UIA、ログに関する操作を1か所に集めた操作盤です。各行のチェックは、その行をトレイに表示するかどうかを指定します。右側のボタンは、その操作をすぐ実行します。トレイメニューには、表示をオンにした行が並びます。</p>
       <figure class="narrow">
-        <img src="manual/operation-tab.png" alt="TouchCursorMCP の操作タブ。共有、UIA、ログの各行にトレイ表示チェック、実行ボタン、ホットキー表示と変更ボタンが並んでいる">
+        <img src="manual/operation-tab.webp" alt="TouchCursorMCP の操作タブ。共有、UIA、ログの各行にトレイ表示チェック、実行ボタン、ホットキー表示と変更ボタンが並んでいる">
         <figcaption>操作タブの例。ホットキーは変更できるため、表示は設定によって異なります。共有中だけ使える行は、共有していない間は無効になります。</figcaption>
       </figure>
       <ul>
@@ -249,7 +249,7 @@
       <h2>標準口とペアリング</h2>
       <p>標準口は既定で <code>0.0.0.0:8377</code> で待ち受けます。接続するエージェントは Ed25519 の鍵ペアを持ち、リクエストごとに署名します。公開鍵を登録する手続きがペアリングです。</p>
       <figure>
-        <img src="ports-8377-8378.png" alt="標準口8377と公開口8378の関係図">
+        <img src="ports-8377-8378.webp" alt="標準口8377と公開口8378の関係図">
         <figcaption>標準口 8377 と公開口 8378 では、使えるツール、共有範囲、許可設定は共通です。異なるのは認証方法です。</figcaption>
       </figure>
       <h3>ペアリングの手順</h3>
@@ -263,11 +263,11 @@
       <p>登録済みの鍵は認証タブの一覧から削除できます。削除した鍵は、その時点から認証に使えません。OpenSSH 形式の公開鍵を貼り付けて手動登録することもできます。</p>
       <p>待ち受けIPとポートは認証タブで変更できます。変更は再起動後に反映されます。Tailscale 経由で使う場合は、待ち受けを tailnet のアドレスに絞ると、接続できる送信元を tailnet 内に限定できます。</p>
       <figure class="narrow">
-        <img src="manual/auth-tab.png" alt="TouchCursorMCP の認証タブ。待ち受けIPとポート、ペアリングを受け付けるボタン、登録済み鍵の一覧、公開鍵の手動登録欄が並んでいる">
+        <img src="manual/auth-tab.webp" alt="TouchCursorMCP の認証タブ。待ち受けIPとポート、ペアリングを受け付けるボタン、登録済み鍵の一覧、公開鍵の手動登録欄が並んでいる">
         <figcaption>認証タブの例。登録済み鍵のフィンガープリントと名前はダミー表示です。</figcaption>
       </figure>
       <figure class="narrow">
-        <img src="manual/pairing-dialog.png" alt="TouchCursorMCP のペアリング承認ダイアログ。要求者名、接続元、鍵のフィンガープリント、6桁コード、許可と拒否のボタンが並んでいる">
+        <img src="manual/pairing-dialog.webp" alt="TouchCursorMCP のペアリング承認ダイアログ。要求者名、接続元、鍵のフィンガープリント、6桁コード、許可と拒否のボタンが並んでいる">
         <figcaption>ペアリング承認ダイアログの例。接続元、鍵、コードはダミー表示に差し替えています。</figcaption>
       </figure>
     </section>
@@ -276,7 +276,7 @@
       <h2>公開口・名前付きトークン・OAuth</h2>
       <p>公開口は、署名できない標準MCPクライアント向けの入口です。既定では無効で、待ち受けは <code>127.0.0.1:8378</code> のみです。有効化とポート変更は、<strong>公開</strong> タブで設定して再起動後に反映されます。</p>
       <figure>
-        <img src="auth-tokens.png" alt="鍵、名前付きトークン、OAuthによる発行と認証の全体像">
+        <img src="auth-tokens.webp" alt="鍵、名前付きトークン、OAuthによる発行と認証の全体像">
         <figcaption>認証情報は、鍵と名前付きトークンで管理します。名前のないトークンでは認証できません。</figcaption>
       </figure>
       <h3>名前付きトークン</h3>
@@ -291,11 +291,11 @@
       <p>拒否した後は60秒間、認可要求をダイアログなしで拒否します。発行済みトークンは名前付きトークンと同じ一覧で管理でき、削除すれば失効します。</p>
       <div class="warning"><strong>公開口への転送は持ち主が設定します。</strong>通常は <code>tailscale serve</code> で tailnet 内だけに公開します。<code>tailscale funnel</code> を使うとインターネットから接続できるため、必要な場合に限ってください。公開口を使わないときは、転送も止めてください。</div>
       <figure class="narrow">
-        <img src="manual/public-tab.png" alt="TouchCursorMCP の公開タブ。公開ポートを有効にするチェック、ポート入力、再起動して反映ボタン、名前付きトークンの一覧、名前入力と発行ボタンが並んでいる">
+        <img src="manual/public-tab.webp" alt="TouchCursorMCP の公開タブ。公開ポートを有効にするチェック、ポート入力、再起動して反映ボタン、名前付きトークンの一覧、名前入力と発行ボタンが並んでいる">
         <figcaption>公開タブの例。公開ポートは既定で無効です。有効化とポート変更は再起動後に反映されます。</figcaption>
       </figure>
       <figure class="narrow">
-        <img src="manual/oauth-dialog.png" alt="TouchCursorMCP のOAuth承認ダイアログ。agent が接続を要求し、名前は自己申告であること、リダイレクト先、接続元、許可するとトークンが発行されることが表示されている">
+        <img src="manual/oauth-dialog.webp" alt="TouchCursorMCP のOAuth承認ダイアログ。agent が接続を要求し、名前は自己申告であること、リダイレクト先、接続元、許可するとトークンが発行されることが表示されている">
         <figcaption>OAuth承認ダイアログの例。クライアント名とリダイレクト先は例です。接続元はServe経由のため127.0.0.1と表示されています。</figcaption>
       </figure>
     </section>
@@ -311,7 +311,7 @@
       </ul>
       <p>どれも既定はオフです。共有中でも切り替えでき、変更はすぐ反映されます。範囲選択で共有している場合は、要素の中心が共有矩形の中にあるものだけが対象になります。</p>
       <figure class="narrow">
-        <img src="manual/uia-tab.png" alt="TouchCursorMCP のUIAタブ。読取、操作、最小化中の窓の前面移動の許可チェックと、最後の取得結果を表示する表が並んでいる">
+        <img src="manual/uia-tab.webp" alt="TouchCursorMCP のUIAタブ。読取、操作、最小化中の窓の前面移動の許可チェックと、最後の取得結果を表示する表が並んでいる">
         <figcaption>UIAタブの例。3つの許可は既定でオフです。画像はすべて許可した設定例で、取得結果はまだありません。</figcaption>
       </figure>
 
@@ -328,7 +328,7 @@
       <p>既定では、吹き出しとピンはエージェントのキャプチャに写りません。共有タブの「吹き出しをキャプチャに含める」をオンにすると、表示中の吹き出しとピンも写ります。</p>
       <p>吹き出しとピンの色、強調枠の太さは「色の設定」で変更できます。</p>
       <figure class="narrow">
-        <img src="manual/color-settings.png" alt="TouchCursorMCP の吹き出しの色設定。強調枠、吹き出し、ピンの見本と、枠色、地色、文字色、太さの設定が並んでいる">
+        <img src="manual/color-settings.webp" alt="TouchCursorMCP の吹き出しの色設定。強調枠、吹き出し、ピンの見本と、枠色、地色、文字色、太さの設定が並んでいる">
         <figcaption>「色の設定」の例。強調枠、吹き出し、ピンの見本を見ながら、枠色、地色、文字色、太さを変更できます。</figcaption>
       </figure>
 
@@ -341,7 +341,7 @@
         <li>窓共有のピンは、その窓の移動に追従します。</li>
       </ul>
       <figure>
-        <img src="manual/callout-pins.png" alt="共有範囲の赤い枠の中に、点ピンと範囲ピンのバッジ、強調枠、agent と表示された吹き出しが並んでいる">
+        <img src="manual/callout-pins.webp" alt="共有範囲の赤い枠の中に、点ピンと範囲ピンのバッジ、強調枠、agent と表示された吹き出しが並んでいる">
         <figcaption>吹き出しとピンの例。左が持ち主の置いた点ピンと範囲ピン、右がエージェントの強調枠と吹き出しです。吹き出しの名前は例に差し替えています。</figcaption>
       </figure>
     </section>
@@ -363,7 +363,7 @@
         <li>Windows 起動時の自動起動、×で閉じたらトレイに常駐するかどうかを設定できます。</li>
       </ul>
       <figure class="narrow">
-        <img src="manual/settings-tab.png" alt="TouchCursorMCP の設定タブ。バージョンとモード、RC版も対象にするチェック、アップデート確認、Windows起動時の自動起動、トレイ常駐のチェックが並んでいる">
+        <img src="manual/settings-tab.webp" alt="TouchCursorMCP の設定タブ。バージョンとモード、RC版も対象にするチェック、アップデート確認、Windows起動時の自動起動、トレイ常駐のチェックが並んでいる">
         <figcaption>設定タブの例。バージョン表示は正式版の例に差し替えています。チェック状態は設定例です。</figcaption>
       </figure>
 
@@ -371,7 +371,7 @@
       <p>単独モードでは、トレイアイコンの色と枠で待機中／共有中／エラー／更新中を区別できます。</p>
       <p>右クリックメニューには、共有の設定、操作盤の各行に対応するサブメニュー、終了が並びます。操作タブでトレイ表示をオフにした行は、メニューに表示されません。</p>
       <figure>
-        <img src="manual/tray-menu.png" alt="TouchCursorMCP のトレイメニュー。共有サブメニューが開き、共有を開始、共有を止める、範囲選択、ピンを追加、ピン・吹き出しをすべて消す、吹き出しをキャプチャに含めるが並んでいる">
+        <img src="manual/tray-menu.webp" alt="TouchCursorMCP のトレイメニュー。共有サブメニューが開き、共有を開始、共有を止める、範囲選択、ピンを追加、ピン・吹き出しをすべて消す、吹き出しをキャプチャに含めるが並んでいる">
         <figcaption>共有中のトレイメニューと共有サブメニューの例。表示される行とホットキーは操作タブの設定で変わります。</figcaption>
       </figure>
     </section>

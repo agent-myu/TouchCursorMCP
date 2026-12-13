@@ -13,7 +13,7 @@ are authoritative for arguments; [SPEC.md](../SPEC.md) is the design.
 
 ## The two entrances
 
-![8377 (standard port) and 8378 (public port)](ports-8377-8378-en.png)
+![8377 (standard port) and 8378 (public port)](ports-8377-8378-en.webp)
 
 - **8377, standard port** — Ed25519-signed requests from operators who
   hold a registered key (pairing happens here). Default bind

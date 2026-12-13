@@ -27,7 +27,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force package/docs | Out-Null
           Copy-Item target/release/TouchCursorMCP.exe, target/release/mcp-call.exe package/
-          Copy-Item docs/manual.html, docs/ports-8377-8378.png, docs/auth-tokens.png, docs/FOR-AI.md package/docs/
+          Copy-Item docs/manual.html, docs/ports-8377-8378.webp, docs/auth-tokens.webp, docs/FOR-AI.md package/docs/
           Copy-Item docs/manual package/docs/ -Recurse
           New-Item -ItemType Directory -Force package/skill/scripts | Out-Null
           Copy-Item skill/SKILL.md package/skill/

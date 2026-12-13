@@ -21,7 +21,7 @@ checks, same 23 tools):
   the owner's setup, typically `tailscale serve` (tailnet-only), or
   `tailscale funnel` when a client outside the tailnet must connect.
 
-![8377 (standard port) and 8378 (public port)](docs/ports-8377-8378-en.png)
+![8377 (standard port) and 8378 (public port)](docs/ports-8377-8378-en.webp)
 
 Beyond the tools themselves, the owner and the agent can point at
 things for each other: the agent shows a **callout** (speech bubble +
