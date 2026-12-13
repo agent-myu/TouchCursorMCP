@@ -383,7 +383,7 @@ pub(super) unsafe fn begin_hotkey_capture(hwnd: Hwnd, id: i32) {
     unregister_all_hotkeys(hwnd);
     if let Some(def) = hotkey_def(id) {
         SetWindowTextW(GetDlgItem(hwnd, def.4), wide("キー入力待ち…").as_ptr());
-        set_status(hwnd, &format!("「{}」に使うキーを押してください（Esc でキャンセル、Backspace で無効化）", def.1));
+        set_status(hwnd, &format!("「{}」に使うキーを押してください", def.1));
     }
     SetFocus(hwnd);
 }
