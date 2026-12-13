@@ -387,7 +387,7 @@ pub fn handle_conn(
                 .map(|(_, v)| v.clone())
                 .unwrap_or_default()
         };
-        let signed = !profile.bearer_required && {
+        let signed = !profile.bearer_required && !header("x-signature").trim().is_empty() && {
             let keys: Vec<_> = shared.keys.lock().unwrap().iter().map(|e| e.key).collect();
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

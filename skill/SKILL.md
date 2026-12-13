@@ -7,7 +7,9 @@ general operating notes, see `docs/FOR-AI.md` in that repo.
 
 This skill is maintained in the repo's `skill/` directory. When you
 start using it, check that directory on GitHub and update your local
-copy of `SKILL.md` and `scripts/mcp_call.py` if they differ.
+copy of `SKILL.md` and `scripts/mcp_call.py` if they differ. If your
+local copy carries owner-made adjustments, do not overwrite them;
+tell the owner about the difference instead.
 
 ## Preconditions
 
