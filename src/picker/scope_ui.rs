@@ -541,15 +541,35 @@ unsafe fn paint_color_preview(hwnd: Hwnd, hdc: isize) {
     DrawTextW(hdc, wide("ここを見てほしい").as_ptr(), -1, &mut tr, 0x0010); // DT_WORDBREAK
     let mut xr = win32::Rect { left: bubble.right - px(24), top: bubble.top + px(4), right: bubble.right - px(4), bottom: bubble.top + px(24) };
     DrawTextW(hdc, wide("×").as_ptr(), -1, &mut xr, 0x0001 | 0x0004 | 0x0020);
-    // ピンバッジ (地色/文字色を流用、枠と三角は共有枠色の
-    // 代わりにここでは枠色で代用表示)
+    // ピンバッジ (地色/文字色は吹き出しと共用だが、枠と三角は
+    // 共有枠色 frame_color。本物の pin_proc と同じ色使いにする。
+    // 色の設定で変わるのは地色/文字色だけ)
     let badge = win32::Rect { left: px(24), top: px(132), right: px(84), bottom: px(160) };
     let badge_bg = CreateSolidBrush(bg);
     FillRect(hdc, &badge, badge_bg);
     DeleteObject(badge_bg);
-    FrameRect(hdc, &badge, accent_brush);
-    let mut br = win32::Rect { left: badge.left + px(16), top: badge.top + px(4), right: badge.right - px(4), bottom: badge.bottom - px(4) };
-    DrawTextW(hdc, wide("#1").as_ptr(), -1, &mut br, 0);
+    let frame_color = *shared().frame_color.lock().unwrap();
+    let frame_brush = CreateSolidBrush(frame_color);
+    FrameRect(hdc, &badge, frame_brush);
+    let badge2 = win32::Rect { left: badge.left + 1, top: badge.top + 1, right: badge.right - 1, bottom: badge.bottom - 1 };
+    FrameRect(hdc, &badge2, frame_brush);
+    let t = px(13);
+    let pts = [
+        POINT { x: badge.left, y: badge.top },
+        POINT { x: badge.left + t, y: badge.top },
+        POINT { x: badge.left, y: badge.top + t },
+    ];
+    let pen = CreatePen(0, 1, frame_color); // PS_SOLID
+    let old_pen = SelectObject(hdc, pen);
+    let old_brush = SelectObject(hdc, frame_brush);
+    Polygon(hdc, pts.as_ptr(), 3);
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen);
+    DeleteObject(frame_brush);
+    SetTextColor(hdc, text);
+    let mut br = win32::Rect { left: badge.left + px(8), top: badge.top + px(4), right: badge.right, bottom: badge.bottom };
+    DrawTextW(hdc, wide("#1").as_ptr(), -1, &mut br, 0x0001 | 0x0004 | 0x0020);
     DeleteObject(accent_brush);
     if old_font != 0 {
         SelectObject(hdc, old_font);
