@@ -54,7 +54,10 @@ starts or stops the other.
 
 Settings live in the app's own tabs (operation, sharing, auth,
 public port, UIA, log, settings); the ini next to the exe is its own record and
-normally never needs editing.
+normally never needs editing. The operation tab is the control panel:
+each action can be run there, shown or hidden in the tray menu
+(which mirrors the same rows), and bound to a hotkey that stays
+registered whether or not sharing is active.
 
 ## Documentation
 
