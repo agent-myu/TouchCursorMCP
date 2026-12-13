@@ -203,11 +203,43 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
         }
         WM_APP_REGION => {
             // 矩形選択が終わった: 選択中ラベルの表示を最新にする
-            let label = match *shared().shared_region.lock().unwrap() {
+            let region = *shared().shared_region.lock().unwrap();
+            let label = match region {
                 Some(r) => format!("範囲: ({}, {}) {}x{}", r.left, r.top, r.width(), r.height()),
                 None => "範囲: 未選択".to_string(),
             };
             SetWindowTextW(GetDlgItem(hwnd, ID_REGION_LABEL), wide(&label).as_ptr());
+            // 共有中の選び直し確定 (w=1) は範囲の差し替え (F10)。
+            // 座標の前提が変わるので epoch を進め、ピンと吹き出し
+            // は全消しする。キャンセル/小さすぎ (w=0) は何もしない
+            let s = shared();
+            if w == 1
+                && s.sharing.load(std::sync::atomic::Ordering::Relaxed)
+                && s.scope.lock().unwrap().as_str() == "region"
+            {
+                if let Some(r) = region {
+                    clear_all_pins(hwnd);
+                    close_callout();
+                    s.scope_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let saved = scope::SavedScope {
+                        kind: "region".to_string(),
+                        window_title: String::new(),
+                        rect: Some((r.left, r.top, r.right, r.bottom)),
+                        monitor_index: 0,
+                    };
+                    *s.last_scope.lock().unwrap() = Some(saved.clone());
+                    persist_scope_settings(Some(&saved), *s.auto_start_scope.lock().unwrap());
+                    set_status(hwnd, "共有中： 範囲選択（範囲を変更しました）");
+                    log_line(&format!(
+                        "sharing region changed: ({}, {}) {}x{}",
+                        r.left,
+                        r.top,
+                        r.width(),
+                        r.height()
+                    ));
+                    update_frame();
+                }
+            }
             0
         }
         WM_TIMER => {

@@ -494,6 +494,7 @@ pub(super) unsafe extern "system" fn region_proc(hwnd: Hwnd, msg: u32, w: usize,
                 place_pin(start, cur);
                 return 0;
             }
+            let mut confirmed = false;
             if *DRAG_ON.lock().unwrap() {
                 *DRAG_ON.lock().unwrap() = false;
                 ReleaseCapture();
@@ -501,12 +502,15 @@ pub(super) unsafe extern "system" fn region_proc(hwnd: Hwnd, msg: u32, w: usize,
                 // あまりに小さい矩形は誤操作として扱い、前の選択を残す
                 if r.width() >= 8 && r.height() >= 8 {
                     *shared().shared_region.lock().unwrap() = Some(r);
+                    confirmed = true;
                 }
             }
             DestroyWindow(hwnd);
             let main = *MAIN_HWND.lock().unwrap();
             if main != 0 {
-                PostMessageW(main, WM_APP_REGION, 0, 0);
+                // w=1 は矩形確定 (キャンセル/小さすぎは投稿自体
+                // しないか w=0。共有中の差し替え判定に使う)
+                PostMessageW(main, WM_APP_REGION, if confirmed { 1 } else { 0 }, 0);
             }
             0
         }

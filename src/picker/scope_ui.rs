@@ -55,11 +55,11 @@ pub(super) unsafe fn set_sharing_ui(hwnd: Hwnd, on: bool) {
     for id in [ID_RADIO_SCREEN, ID_RADIO_WINDOW, ID_RADIO_REGION, ID_RADIO_MONITOR, ID_LIST, ID_MONITOR_LIST, ID_START] {
         EnableWindow(GetDlgItem(hwnd, id), if on { 0 } else { 1 });
     }
-    // 「範囲を選ぶ」は、範囲選択モードのときだけ有効という
-    // 規則 (on_scope_mode_changed) を共有停止時にも保つ。
-    // 共有中は常に無効
+    // 「範囲を選ぶ」は範囲選択モードのときだけ有効。共有中も
+    // 有効で、選び直し確定で範囲が差し替わる (F10。epoch +1
+    // とピン/吹き出し全消しは WM_APP_REGION 側)
     let region_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_REGION), BM_GETCHECK as u32, 0, 0) == 1;
-    EnableWindow(GetDlgItem(hwnd, ID_REGION_SELECT), if !on && region_mode { 1 } else { 0 });
+    EnableWindow(GetDlgItem(hwnd, ID_REGION_SELECT), if region_mode { 1 } else { 0 });
     EnableWindow(GetDlgItem(hwnd, ID_STOP), if on { 1 } else { 0 });
     // 「ピンを追加」は共有中のみ
     EnableWindow(GetDlgItem(hwnd, ID_PIN_ADD), if on { 1 } else { 0 });
@@ -335,7 +335,7 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
     for id in [ID_HK_HEADING, ID_HK_ROW_STOP, ID_HK_TRAY_STOP, ID_KILL_LABEL, ID_KILL_CHANGE, ID_HK_ROW_PIN, ID_HK_TRAY_PIN, ID_PIN_LABEL, ID_PIN_CHANGE, ID_PIN_ADD, ID_HK_ROW_OPEN, ID_HK_TRAY_OPEN, ID_HK_ROW_EXIT, ID_HK_TRAY_EXIT, ID_HK_NOTE] {
         ShowWindow(GetDlgItem(hwnd, id), if hotkey_tab { 5 } else { 0 });
     }
-    for id in [ID_SET_VERSION, ID_SET_UPDATE, ID_SET_UPDATE_STATUS, ID_SET_AUTOSTART, ID_UPDATE_RC, ID_CALLOUT_CAPTURE, ID_CALLOUT_COLOR, ID_CALLOUT_BG, ID_CALLOUT_TEXT] {
+    for id in [ID_SET_VERSION, ID_SET_UPDATE, ID_SET_UPDATE_STATUS, ID_SET_AUTOSTART, ID_UPDATE_RC] {
         ShowWindow(GetDlgItem(hwnd, id), if settings_tab { 5 } else { 0 });
     }
     // 状態行 (ID_STATUS) はタブの外 (窓の下部固定) にあるので、
@@ -353,6 +353,10 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         ID_AUTO_START,
         ID_CLIP_READ,
         ID_CLIP_WRITE,
+        ID_CALLOUT_CAPTURE,
+        ID_CALLOUT_COLOR,
+        ID_CALLOUT_BG,
+        ID_CALLOUT_TEXT,
         ID_FRAME_LABEL,
         ID_FRAME_CUSTOM,
         ID_WIDTH_LABEL,

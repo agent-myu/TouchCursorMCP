@@ -943,48 +943,56 @@ pub fn run(shared: Arc<Shared>) {
             SendMessageW(tab, TCM_INSERTITEMW as u32, i, &item as *const TcItemW as isize);
         }
         // --- 「共有」タブ ---
-        child(hwnd, "STATIC", "共有する範囲", 0, 16, 44, 200, 20, ID_SCOPE_LABEL);
-        let r_screen = child(hwnd, "BUTTON", "画面全体", 0x00000009 | 0x00020000, 16, 68, 76, 22, ID_RADIO_SCREEN);
-        let _r_window = child(hwnd, "BUTTON", "ウィンドウのみ", 0x00000009, 96, 68, 104, 22, ID_RADIO_WINDOW);
-        let _r_region = child(hwnd, "BUTTON", "範囲選択", 0x00000009, 204, 68, 96, 22, ID_RADIO_REGION);
-        let _r_monitor = child(hwnd, "BUTTON", "モニタ", 0x00000009, 304, 68, 80, 22, ID_RADIO_MONITOR);
-        let list = child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 98, 368, 150, ID_LIST);
+        // 開始/終了は一番上 (操作の中心)。ボタンは右端 (x=384)
+        // 揃え、ラベルは左
+        child(hwnd, "BUTTON", "共有を開始", 0, 112, 44, 130, 30, ID_START);
+        let stop = child(hwnd, "BUTTON", "共有を止める", 0, 254, 44, 130, 30, ID_STOP);
+        child(hwnd, "STATIC", "共有する範囲", 0, 16, 84, 200, 20, ID_SCOPE_LABEL);
+        let r_screen = child(hwnd, "BUTTON", "画面全体", 0x00000009 | 0x00020000, 16, 108, 76, 22, ID_RADIO_SCREEN);
+        let _r_window = child(hwnd, "BUTTON", "ウィンドウのみ", 0x00000009, 96, 108, 104, 22, ID_RADIO_WINDOW);
+        let _r_region = child(hwnd, "BUTTON", "範囲選択", 0x00000009, 204, 108, 96, 22, ID_RADIO_REGION);
+        let _r_monitor = child(hwnd, "BUTTON", "モニタ", 0x00000009, 304, 108, 80, 22, ID_RADIO_MONITOR);
+        // 一覧は高さ 100 (約5行)。空いた分に吹き出し設定を置く
+        let list = child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 134, 368, 100, ID_LIST);
         // モニタリストは窓リストと同じ場所に重ね、モードで出し分ける
-        let mlist = child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 98, 368, 150, ID_MONITOR_LIST);
-        // ボタンは右端 (x=384) 揃え、ラベルは左
-        child(hwnd, "STATIC", "範囲: 未選択", 0, 16, 262, 226, 20, ID_REGION_LABEL);
-        let region_btn = child(hwnd, "BUTTON", "範囲を選ぶ", 0, 254, 258, 130, 28, ID_REGION_SELECT);
-        child(hwnd, "BUTTON", "共有を開始", 0, 112, 296, 130, 30, ID_START);
-        let stop = child(hwnd, "BUTTON", "共有を止める", 0, 254, 296, 130, 30, ID_STOP);
+        let mlist = child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 134, 368, 100, ID_MONITOR_LIST);
+        child(hwnd, "STATIC", "範囲: 未選択", 0, 16, 242, 226, 20, ID_REGION_LABEL);
+        let region_btn = child(hwnd, "BUTTON", "範囲を選ぶ", 0, 254, 238, 130, 28, ID_REGION_SELECT);
         // 前回範囲での自動開始 (既定オフ)。オフの間は起動して
         // も共有は自動で始まらず、従来どおり開始ボタンから。
         // 枠設定と同じく共有中でも切り替えられ、変更はその場
         // で ini に保存される (効くのは次回起動時)
-        child(hwnd, "BUTTON", "起動時に前回の範囲で共有する", 0x00000003, 16, 334, 250, 22, ID_AUTO_START); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "起動時に前回の範囲で共有する", 0x00000003, 16, 274, 250, 22, ID_AUTO_START); // BS_AUTOCHECKBOX
         // クリップボードの読み書き許可 (F4)。中身に秘密情報が
         // 入り得るため既定オフで、読み / 書き別トグル。変更は
         // その場で ini に保存され門番へ即反映される
-        child(hwnd, "BUTTON", "クリップボードの読み取りを許可する", 0x00000003, 16, 362, 368, 22, ID_CLIP_READ); // BS_AUTOCHECKBOX
-        child(hwnd, "BUTTON", "クリップボードへの書き込みを許可する", 0x00000003, 16, 386, 368, 22, ID_CLIP_WRITE); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "クリップボードの読み取りを許可する", 0x00000003, 16, 302, 368, 22, ID_CLIP_READ); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "クリップボードへの書き込みを許可する", 0x00000003, 16, 326, 368, 22, ID_CLIP_WRITE); // BS_AUTOCHECKBOX
+        // 吹き出しのキャプチャ含める/色 (設定タブから移動。
+        // 共有中に見ながら変えるものなので共有タブに置く)
+        child(hwnd, "BUTTON", "吹き出しをキャプチャに含める", 0x00000003, 16, 356, 330, 22, ID_CALLOUT_CAPTURE); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "吹き出し枠色", 0, 16, 382, 116, 28, ID_CALLOUT_COLOR);
+        child(hwnd, "BUTTON", "吹き出し地色", 0, 140, 382, 116, 28, ID_CALLOUT_BG);
+        child(hwnd, "BUTTON", "吹き出し文字色", 0, 264, 382, 116, 28, ID_CALLOUT_TEXT);
         // --- 枠 (プレビュー/共有中) の色と太さ。両枠で共通の
         // 設定で、変更はプレビューへ即反映され ini にも残る。
         // 共有中でも変えられるよう、set_sharing_ui の無効化
         // 対象には入れない
-        child(hwnd, "STATIC", "枠の色", 0, 16, 450, 44, 20, ID_FRAME_LABEL);
+        child(hwnd, "STATIC", "枠の色", 0, 16, 422, 44, 20, ID_FRAME_LABEL);
         for i in 0..FRAME_PRESETS.len() {
             // BS_OWNERDRAW: 中身は draw_swatch が描く
-            child(hwnd, "BUTTON", "", 0x0000000B, 62 + i as i32 * 24, 446, 20, 20, ID_SWATCH_BASE + i as i32);
+            child(hwnd, "BUTTON", "", 0x0000000B, 62 + i as i32 * 24, 418, 20, 20, ID_SWATCH_BASE + i as i32);
         }
-        child(hwnd, "BUTTON", "カスタム", 0, 232, 444, 62, 24, ID_FRAME_CUSTOM);
-        child(hwnd, "STATIC", "太さ", 0, 300, 450, 26, 20, ID_WIDTH_LABEL);
-        let width_edit = child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 328, 446, 40, 22, ID_WIDTH_EDIT); // ES_NUMBER | WS_BORDER
+        child(hwnd, "BUTTON", "カスタム", 0, 232, 416, 62, 24, ID_FRAME_CUSTOM);
+        child(hwnd, "STATIC", "太さ", 0, 300, 422, 26, 20, ID_WIDTH_LABEL);
+        let width_edit = child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 328, 418, 40, 22, ID_WIDTH_EDIT); // ES_NUMBER | WS_BORDER
         let spin = child(
             hwnd,
             "msctls_updown32",
             "",
             0x0002 | 0x0004 | 0x0020 | 0x0080, // UDS_SETBUDDYINT | ALIGNRIGHT | ARROWKEYS | NOTHOUSANDS
             328,
-            446,
+            418,
             16,
             22,
             ID_WIDTH_SPIN,
@@ -1249,10 +1257,6 @@ pub fn run(shared: Arc<Shared>) {
         child(hwnd, "STATIC", "", 0, 16, 98, 196, 42, ID_SET_UPDATE_STATUS);
         child(hwnd, "BUTTON", "アップデートを確認", 0, 220, 100, 164, 28, ID_SET_UPDATE);
         child(hwnd, "BUTTON", "Windows の起動時に自動で立ち上げる", 0x00000003, 16, 152, 330, 22, ID_SET_AUTOSTART); // BS_AUTOCHECKBOX
-        child(hwnd, "BUTTON", "吹き出しをキャプチャに含める", 0x00000003, 16, 182, 330, 22, ID_CALLOUT_CAPTURE); // BS_AUTOCHECKBOX
-        child(hwnd, "BUTTON", "吹き出し枠色", 0, 16, 212, 116, 28, ID_CALLOUT_COLOR);
-        child(hwnd, "BUTTON", "吹き出し地色", 0, 140, 212, 116, 28, ID_CALLOUT_BG);
-        child(hwnd, "BUTTON", "吹き出し文字色", 0, 264, 212, 116, 28, ID_CALLOUT_TEXT);
         if autostart_enabled() {
             SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_SETCHECK as u32, 1, 0);
         }
