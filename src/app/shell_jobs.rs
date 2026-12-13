@@ -23,6 +23,9 @@ use crate::state::log_line;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// 並列ワーカー完了時の shell_audit.log 追記を直列化するロック
+static AUDIT_LOG_LOCK: Mutex<()> = Mutex::new(());
+
 /// Windows Job Object ラッパー。
 /// JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE により、キャンセル・キルスイッチ・
 /// 親プロセス異常終了時に `--shell-helper` だけでなく孫プロセスの
@@ -98,17 +101,23 @@ impl JobObjectGuard {
     fn terminate(&self) {}
 }
 
-struct ActiveWorker {
-    child: Child,
-    job: Option<JobObjectGuard>,
+/// 稼働中ワーカーの停止ハンドル。
+/// `job` はロック不要で `terminate()` でき、`child` は `wait()` 前に
+/// 所有権を取り出すため UI スレッドからの `kill_all()` / `cancel_job()` が
+/// `child.wait()` にブロックされない。
+struct WorkerHandle {
+    job: Option<Arc<JobObjectGuard>>,
+    child: Mutex<Option<Child>>,
 }
 
-impl ActiveWorker {
-    fn terminate_tree(&mut self) {
+impl WorkerHandle {
+    fn terminate_tree(&self) {
         if let Some(job) = &self.job {
             job.terminate();
         }
-        let _ = self.child.kill();
+        if let Some(c) = self.child.lock().unwrap().as_mut() {
+            let _ = c.kill();
+        }
     }
 }
 
@@ -162,6 +171,7 @@ fn append_audit_log(
         "command": cmd_clean,
     })
     .to_string();
+    let _guard = AUDIT_LOG_LOCK.lock().unwrap();
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -179,12 +189,15 @@ pub enum ExecOutcome {
     Running {
         job_id: String,
     },
+    Cancelled {
+        job_id: String,
+    },
 }
 
 pub struct ShellManager {
     pub cfg: ShellConfig,
     buffer: Mutex<JobBuffer>,
-    active_children: Mutex<HashMap<String, Arc<Mutex<Option<ActiveWorker>>>>>,
+    active_children: Mutex<HashMap<String, Arc<WorkerHandle>>>,
 }
 
 impl ShellManager {
@@ -204,11 +217,16 @@ impl ShellManager {
 
     pub fn start_exec(
         self: &Arc<Self>,
+        shell_enabled: &Mutex<bool>,
         owner_key_id: &str,
         caller_name: &str,
         profile: ShellProfile,
         command: &str,
     ) -> Result<ExecOutcome, String> {
+        if !*shell_enabled.lock().unwrap() {
+            return Err("shell execution is disabled by the owner".into());
+        }
+
         let job_id = generate_job_id();
         let (user, key_file) = self.cfg.user_and_key(profile);
         let req = HelperRequest {
@@ -235,34 +253,76 @@ impl ShellManager {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        // 同時ワーカー数のチェックと枠確保を原子的に行う
-        let worker_slot: Arc<Mutex<Option<ActiveWorker>>>;
-        {
-            let mut active = self.active_children.lock().unwrap();
-            if active.len() >= self.cfg.max_workers {
-                return Err(format!(
-                    "too many concurrent shell workers (limit {})",
-                    self.cfg.max_workers
-                ));
-            }
-            let mut child = cmd
-                .spawn()
-                .map_err(|e| format!("failed to spawn --shell-helper: {}", e))?;
-            let job = JobObjectGuard::create_and_assign(&child);
-            if let Some(mut child_stdin) = child.stdin.take() {
-                let _ = child_stdin.write_all(req.to_json_string().as_bytes());
-                let _ = child_stdin.flush();
-            }
-            worker_slot = Arc::new(Mutex::new(Some(ActiveWorker { child, job })));
-            active.insert(job_id.clone(), Arc::clone(&worker_slot));
-        }
-
+        // 先にリングバッファへ Running 登録しておくことで、直後に kill_all() が
+        // 走っても必ず Cancelled へ遷移させられる
         self.buffer.lock().unwrap().insert_running(
             job_id.clone(),
             owner_key_id.to_string(),
             profile,
             now_unix_secs(),
         );
+
+        // 同時ワーカー数のチェックと枠確保・spawn を原子的に行う
+        let (worker_handle, child_stdin): (Arc<WorkerHandle>, Option<std::process::ChildStdin>) = {
+            let mut active = self.active_children.lock().unwrap();
+            if !*shell_enabled.lock().unwrap() {
+                drop(active);
+                self.buffer.lock().unwrap().remove_job(&job_id);
+                return Err("shell execution is disabled by the owner".into());
+            }
+            if active.len() >= self.cfg.max_workers {
+                drop(active);
+                self.buffer.lock().unwrap().remove_job(&job_id);
+                return Err(format!(
+                    "too many concurrent shell workers (limit {})",
+                    self.cfg.max_workers
+                ));
+            }
+            let mut child = match cmd.spawn() {
+                Ok(c) => c,
+                Err(e) => {
+                    drop(active);
+                    self.buffer.lock().unwrap().remove_job(&job_id);
+                    return Err(format!("failed to spawn --shell-helper: {}", e));
+                }
+            };
+            let job = JobObjectGuard::create_and_assign(&child).map(Arc::new);
+            #[cfg(windows)]
+            if job.is_none() {
+                log_line(&format!(
+                    "exec ({}) warning: JobObject creation/assignment failed; falling back to direct child kill",
+                    job_id
+                ));
+            }
+            let stdin_pipe = child.stdin.take();
+            let handle = Arc::new(WorkerHandle {
+                job,
+                child: Mutex::new(Some(child)),
+            });
+            active.insert(job_id.clone(), Arc::clone(&handle));
+            (handle, stdin_pipe)
+        };
+
+        // 登録直後にキルスイッチが倒れていた場合は即座に止めてエラー返却する (TOCTOU 対策)
+        if !*shell_enabled.lock().unwrap() {
+            worker_handle.terminate_tree();
+            if let Some(mut c) = worker_handle.child.lock().unwrap().take() {
+                let _ = c.wait();
+            }
+            self.active_children.lock().unwrap().remove(&job_id);
+            self.buffer.lock().unwrap().remove_job(&job_id);
+            return Err("shell execution is disabled by the owner".into());
+        }
+
+        // active_children ロックの外かつ別スレッドで stdin を書くことで、
+        // 4KB 超のリクエスト JSON でも親スレッドをブロックしない
+        if let Some(mut stdin_pipe) = child_stdin {
+            let payload = req.to_json_string();
+            std::thread::spawn(move || {
+                let _ = stdin_pipe.write_all(payload.as_bytes());
+                let _ = stdin_pipe.flush();
+            });
+        }
 
         let notify = Arc::new((Mutex::new(None::<Result<HelperResponse, String>>), Condvar::new()));
         let notify_bg = Arc::clone(&notify);
@@ -274,8 +334,8 @@ impl ShellManager {
 
         std::thread::spawn(move || {
             let stdout_pipe = {
-                let mut guard = worker_slot.lock().unwrap();
-                guard.as_mut().and_then(|w| w.child.stdout.take())
+                let mut guard = worker_handle.child.lock().unwrap();
+                guard.as_mut().and_then(|c| c.stdout.take())
             };
             let max_ipc = (mgr_bg.cfg.max_output_bytes.saturating_mul(4)).saturating_add(65_536) as u64;
             let mut raw = String::new();
@@ -283,15 +343,14 @@ impl ShellManager {
                 use std::io::Read;
                 let _ = s.take(max_ipc).read_to_string(&mut raw);
             }
-            // 終了待ちしてゾンビを残さず、JobObjectGuard もここで Drop して閉じる
-            {
-                let mut guard = worker_slot.lock().unwrap();
-                if let Some(w) = guard.as_mut() {
-                    let _ = w.child.wait();
-                }
-                *guard = None;
+            // Child の所有権をロック外へ取り出してから wait() し、UI スレッドからの
+            // kill_all() / cancel_job() を絶対にブロックしないようにする
+            let child_to_wait = worker_handle.child.lock().unwrap().take();
+            if let Some(mut c) = child_to_wait {
+                let _ = c.wait();
             }
             mgr_bg.active_children.lock().unwrap().remove(&job_id_bg);
+            drop(worker_handle);
 
             let parsed = HelperResponse::from_json_str(raw.trim());
             let elapsed_ms = started.elapsed().as_millis();
@@ -315,63 +374,63 @@ impl ShellManager {
                     elapsed_ms
                 ));
             } else {
-            match &parsed {
-                Ok(res) => {
-                    let st = if res.timed_out {
-                        "timed_out"
-                    } else if res.error.is_some() && res.exit_code != 0 {
-                        "error"
-                    } else {
-                        "completed"
-                    };
-                    mgr_bg
-                        .buffer
-                        .lock()
-                        .unwrap()
-                        .finish_with_response(&job_id_bg, res.clone(), now);
-                    append_audit_log(
-                        &mgr_bg.cfg,
-                        &caller_bg,
-                        profile,
-                        &job_id_bg,
-                        &cmd_bg,
-                        Some(res.exit_code),
-                        st,
-                        elapsed_ms,
-                    );
-                    log_line(&format!(
-                        "exec[{}] ({}) -> {} (exit={}, {}ms)",
-                        profile.as_str(),
-                        job_id_bg,
-                        st,
-                        res.exit_code,
-                        elapsed_ms
-                    ));
+                match &parsed {
+                    Ok(res) => {
+                        let st = if res.timed_out {
+                            "timed_out"
+                        } else if res.error.is_some() && res.exit_code != 0 {
+                            "error"
+                        } else {
+                            "completed"
+                        };
+                        mgr_bg
+                            .buffer
+                            .lock()
+                            .unwrap()
+                            .finish_with_response(&job_id_bg, res.clone(), now);
+                        append_audit_log(
+                            &mgr_bg.cfg,
+                            &caller_bg,
+                            profile,
+                            &job_id_bg,
+                            &cmd_bg,
+                            Some(res.exit_code),
+                            st,
+                            elapsed_ms,
+                        );
+                        log_line(&format!(
+                            "exec[{}] ({}) -> {} (exit={}, {}ms)",
+                            profile.as_str(),
+                            job_id_bg,
+                            st,
+                            res.exit_code,
+                            elapsed_ms
+                        ));
+                    }
+                    Err(e) => {
+                        mgr_bg
+                            .buffer
+                            .lock()
+                            .unwrap()
+                            .mark_error(&job_id_bg, e.clone(), now);
+                        append_audit_log(
+                            &mgr_bg.cfg,
+                            &caller_bg,
+                            profile,
+                            &job_id_bg,
+                            &cmd_bg,
+                            None,
+                            "error",
+                            elapsed_ms,
+                        );
+                        log_line(&format!(
+                            "exec[{}] ({}) -> helper error: {}",
+                            profile.as_str(),
+                            job_id_bg,
+                            e
+                        ));
+                    }
                 }
-                Err(e) => {
-                    mgr_bg
-                        .buffer
-                        .lock()
-                        .unwrap()
-                        .mark_error(&job_id_bg, e.clone(), now);
-                    append_audit_log(
-                        &mgr_bg.cfg,
-                        &caller_bg,
-                        profile,
-                        &job_id_bg,
-                        &cmd_bg,
-                        None,
-                        "error",
-                        elapsed_ms,
-                    );
-                    log_line(&format!(
-                        "exec[{}] ({}) -> helper error: {}",
-                        profile.as_str(),
-                        job_id_bg,
-                        e
-                    ));
-                }
-            }
             }
 
             let (lock, cv) = &*notify_bg;
@@ -385,6 +444,10 @@ impl ShellManager {
         if !wait_dur.is_zero() && guard.is_none() {
             let (g, _) = cv.wait_timeout_while(guard, wait_dur, |v| v.is_none()).unwrap();
             guard = g;
+        }
+
+        if self.buffer.lock().unwrap().is_cancelled(&job_id) {
+            return Ok(ExecOutcome::Cancelled { job_id });
         }
 
         match guard.take() {
@@ -415,10 +478,8 @@ impl ShellManager {
 
         let transitioned = self.buffer.lock().unwrap().mark_cancelled(job_id, now);
         if transitioned {
-            if let Some(slot) = self.active_children.lock().unwrap().get(job_id).cloned() {
-                if let Some(w) = slot.lock().unwrap().as_mut() {
-                    w.terminate_tree();
-                }
+            if let Some(handle) = self.active_children.lock().unwrap().get(job_id).cloned() {
+                handle.terminate_tree();
             }
         }
         self.buffer
@@ -431,16 +492,14 @@ impl ShellManager {
 
     /// キルスイッチ・終了時用: 全稼働ワーカーをプロセスツリーごと停止する
     pub fn kill_all(&self) {
-        let active: Vec<(String, Arc<Mutex<Option<ActiveWorker>>>)> = {
+        let active: Vec<(String, Arc<WorkerHandle>)> = {
             let guard = self.active_children.lock().unwrap();
             guard.iter().map(|(k, v)| (k.clone(), Arc::clone(v))).collect()
         };
         let now = now_unix_secs();
-        for (job_id, slot) in active {
-            if let Some(w) = slot.lock().unwrap().as_mut() {
-                w.terminate_tree();
-            }
+        for (job_id, handle) in active {
             self.buffer.lock().unwrap().mark_cancelled(&job_id, now);
+            handle.terminate_tree();
         }
     }
 }

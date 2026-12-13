@@ -929,6 +929,8 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             shared().sharing.store(false, std::sync::atomic::Ordering::SeqCst);
             // 終了時も押下中のボタンを残さない (M-3)
             let _ = shared().release_pressed_buttons();
+            // 稼働中の mcp-shell ワーカーも終了時に確実に停止する
+            shared().shell_manager.kill_all();
             // ログキューの通知先とログ欄の登録を外す (消えた
             // 窓への誤ポスト防止。以後の log_line はコンソール
             // と履歴だけに出る)

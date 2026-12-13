@@ -146,7 +146,9 @@ pub(super) fn handle_mcp_post(
     // ペアリングだけを受け、それ以外は 401 で落とす
     let mut key_caller: Option<Caller> = None;
     if has_signature && profile.allow_signature {
-        let keys: Vec<_> = shared.keys.lock().unwrap().iter().map(|e| e.key).collect();
+        // 検証と Caller::Key 構築で同一スナップショットを使い、鍵更新の TOCTOU を防ぐ
+        let key_entries = shared.keys.lock().unwrap().clone();
+        let keys: Vec<_> = key_entries.iter().map(|e| e.key).collect();
         if keys.is_empty() {
             respond(stream, "503 Service Unavailable", b"no authorized keys configured", "text/plain");
             return;
@@ -186,7 +188,7 @@ pub(super) fn handle_mcp_post(
             let kid = find_header(headers, "x-key-id");
             if let Ok(raw) = STANDARD.decode(kid.trim()) {
                 if let Ok(arr) = <[u8; 32]>::try_from(raw.as_slice()) {
-                    if let Some(e) = shared.keys.lock().unwrap().iter().find(|e| e.key.to_bytes() == arr) {
+                    if let Some(e) = key_entries.iter().find(|e| e.key.to_bytes() == arr) {
                         set_caller_label(&e.name);
                         let shell_profile = e
                             .shell_profile
@@ -200,6 +202,11 @@ pub(super) fn handle_mcp_post(
                     }
                 }
             }
+        }
+        if key_caller.is_none() {
+            log_auth_failure(&format!("verified key lookup failed (from {})", peer));
+            respond(stream, "401 Unauthorized", b"unauthorized", "text/plain");
+            return;
         }
         // 署名リプレイ対策: 検証に通っても、同一署名の再送は拒否する
         if !check_and_record_signature(shared, &find_header(headers, "x-key-id"), &find_header(headers, "x-signature")) {

@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use touchcursor_mcp::shell::{
-    build_ssh_args, truncate_output, HelperRequest, HelperResponse,
+    build_shell_stdin_payload, build_ssh_args, truncate_output, HelperRequest, HelperResponse,
 };
 
 #[cfg(windows)]
@@ -143,23 +143,20 @@ pub fn run() {
         }
     };
 
-    if let Some(mut child_stdin) = child.stdin.take() {
-        let payload = match req.shell.as_str() {
-            "cmd" => format!("{}\r\nexit\r\n", req.command),
-            _ => format!(
-                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n{}\n",
-                req.command
-            ),
-        };
-        let _ = child_stdin.write_all(payload.as_bytes());
-        let _ = child_stdin.flush();
-        // drop して EOF を送り、コマンド終了で ssh.exe が抜けるようにする
-    }
-
-    // 切り詰め判定ができるよう、上限 + 1 バイトまで保持する
+    // stdout / stderr のドレインスレッドを先に起こし、stdin 書き込みも別スレッドに
+    // 逃がすことで 4KB 超のコマンド送信時でもパイプ詰まりやタイムアウト無効化を防ぐ。
     let read_cap = req.max_output_bytes.saturating_add(1);
     let out_handle = child.stdout.take().map(|s| read_capped(s, read_cap));
     let err_handle = child.stderr.take().map(|s| read_capped(s, read_cap));
+
+    let stdin_handle = child.stdin.take().map(|mut child_stdin| {
+        let payload = build_shell_stdin_payload(&req.shell, &req.command);
+        std::thread::spawn(move || {
+            let _ = child_stdin.write_all(payload.as_bytes());
+            let _ = child_stdin.flush();
+            // drop して EOF を送り、コマンド終了で ssh.exe が抜けるようにする
+        })
+    });
 
     let deadline = Instant::now() + Duration::from_millis(req.timeout_ms);
     let mut timed_out = false;
@@ -182,6 +179,7 @@ pub fn run() {
             }
             Err(e) => {
                 let _ = child.kill();
+                let _ = child.wait();
                 emit_response(&HelperResponse {
                     exit_code: -1,
                     stdout: String::new(),
@@ -195,6 +193,9 @@ pub fn run() {
         }
     }
 
+    if let Some(h) = stdin_handle {
+        let _ = h.join();
+    }
     let raw_out = out_handle
         .and_then(|h| h.join().ok())
         .unwrap_or_default();

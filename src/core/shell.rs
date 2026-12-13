@@ -1,5 +1,5 @@
 //! mcp-shell に関する純粋ロジック (プロファイル、mcp-shell.ini 解析、
-//! ワーカー IPC、ssh.exe 引数構築、結果リングバッファ)。
+//! ワーカー IPC、ssh.exe 引数構築、認可判定、結果リングバッファ)。
 //!
 //! OS 依存のプロセス起動・ファイル IO は app 側 (`shell_helper` /
 //! `shell_jobs` / `config`) が担い、ここはユニットテスト可能な純粋
@@ -41,13 +41,68 @@ impl ShellProfile {
     }
 }
 
+/// 認可判定に渡す呼び出し元の種別 (app::server::Caller からマッピングする)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellCallerKind<'a> {
+    Key {
+        key_id: &'a str,
+        name: &'a str,
+        shell_profile: Option<ShellProfile>,
+    },
+    Bearer,
+}
+
+/// シェル系ツール (`exec` / `exec_result` / `exec_cancel`) の呼び出し元認可。
+/// 画面共有ゲートとは独立し、`shell_enabled` と鍵の `shell_profile` で判定する。
+pub fn authorize_shell_caller(
+    shell_enabled: bool,
+    caller: ShellCallerKind<'_>,
+) -> Result<(String, String, ShellProfile), String> {
+    if !shell_enabled {
+        return Err("shell execution is disabled by the owner".into());
+    }
+    match caller {
+        ShellCallerKind::Key {
+            key_id,
+            name,
+            shell_profile: Some(max_profile),
+        } => Ok((key_id.to_string(), name.to_string(), max_profile)),
+        ShellCallerKind::Key {
+            shell_profile: None,
+            ..
+        } => Err("this key is not authorized for shell execution".into()),
+        ShellCallerKind::Bearer => {
+            Err("shell tools require key-signature authentication".into())
+        }
+    }
+}
+
+/// 要求プロファイルを解決し、鍵の許可上限以内かを検証する。
+pub fn resolve_requested_profile(
+    requested: Option<&str>,
+    max_profile: ShellProfile,
+) -> Result<ShellProfile, String> {
+    let req_profile = match requested {
+        Some(p) => ShellProfile::parse(p).ok_or_else(|| format!("unknown profile: {}", p))?,
+        None => max_profile,
+    };
+    if !req_profile.is_within(max_profile) {
+        return Err(format!(
+            "requested profile '{}' exceeds key limit '{}'",
+            req_profile.as_str(),
+            max_profile.as_str()
+        ));
+    }
+    Ok(req_profile)
+}
+
 /// 既定の mcp-shell.ini 内容 (exe と同じフォルダに無ければ自動生成)
 pub const DEFAULT_SHELL_INI: &str = "\
 # mcp-shell settings - managed alongside TouchCursorMCP.
 # Shell execution is disabled by default (shell_enabled=0).
 shell_enabled=0
 
-# Target sshd host and port (e.g. 127.0.0.1 when running on DE100 itself)
+# Target sshd host and port (e.g. 127.0.0.1 when running on the same Windows host)
 ssh_host=127.0.0.1
 ssh_port=22
 
@@ -62,7 +117,7 @@ work_key_file=shell_keys/id_ed25519_work
 admin_user=shell_admin
 admin_key_file=shell_keys/id_ed25519_admin
 
-# Remote shell wrapper: pwsh | powershell | cmd
+# Remote shell wrapper: pwsh | powershell | cmd | bash | sh
 default_shell=pwsh
 
 # Worker pool and job retention limits
@@ -134,7 +189,23 @@ impl ShellConfig {
     }
 }
 
-/// mcp-shell.ini のパース。異常値は安全な範囲にクランプする
+/// ssh_host / *_user 用の安全なトークン判定。
+/// オプション誤認 (`-` 始まり)、空白、制御文字、`"`、`@` を拒否する。
+fn is_valid_ssh_token(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && !s
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '@')
+}
+
+/// known_hosts_file / *_key_file / audit_log_file 用のパス値判定。
+/// スペースを含む Windows パスは許可しつつ、制御文字と `"` を拒否する。
+fn is_valid_ssh_path(s: &str) -> bool {
+    !s.is_empty() && !s.chars().any(|c| c.is_control() || c == '"')
+}
+
+/// mcp-shell.ini のパース。異常値は無視して安全な既定値を保ち、数値は範囲にクランプする
 pub fn parse_shell_ini(text: &str) -> ShellConfig {
     let mut cfg = ShellConfig::default();
     for raw in text.lines() {
@@ -149,7 +220,7 @@ pub fn parse_shell_ini(text: &str) -> ShellConfig {
         let v = v.trim();
         match k {
             "shell_enabled" => cfg.enabled = v == "1",
-            "ssh_host" if !v.is_empty() => cfg.ssh_host = v.to_string(),
+            "ssh_host" if is_valid_ssh_token(v) => cfg.ssh_host = v.to_string(),
             "ssh_port" => {
                 if let Ok(p) = v.parse::<u16>() {
                     if p >= 1 {
@@ -157,16 +228,16 @@ pub fn parse_shell_ini(text: &str) -> ShellConfig {
                     }
                 }
             }
-            "known_hosts_file" if !v.is_empty() => cfg.known_hosts_file = v.to_string(),
-            "read_user" if !v.is_empty() => cfg.read_user = v.to_string(),
-            "read_key_file" if !v.is_empty() => cfg.read_key_file = v.to_string(),
-            "work_user" if !v.is_empty() => cfg.work_user = v.to_string(),
-            "work_key_file" if !v.is_empty() => cfg.work_key_file = v.to_string(),
-            "admin_user" if !v.is_empty() => cfg.admin_user = v.to_string(),
-            "admin_key_file" if !v.is_empty() => cfg.admin_key_file = v.to_string(),
+            "known_hosts_file" if is_valid_ssh_path(v) => cfg.known_hosts_file = v.to_string(),
+            "read_user" if is_valid_ssh_token(v) => cfg.read_user = v.to_string(),
+            "read_key_file" if is_valid_ssh_path(v) => cfg.read_key_file = v.to_string(),
+            "work_user" if is_valid_ssh_token(v) => cfg.work_user = v.to_string(),
+            "work_key_file" if is_valid_ssh_path(v) => cfg.work_key_file = v.to_string(),
+            "admin_user" if is_valid_ssh_token(v) => cfg.admin_user = v.to_string(),
+            "admin_key_file" if is_valid_ssh_path(v) => cfg.admin_key_file = v.to_string(),
             "default_shell" => {
                 let low = v.to_ascii_lowercase();
-                if matches!(low.as_str(), "pwsh" | "powershell" | "cmd") {
+                if matches!(low.as_str(), "pwsh" | "powershell" | "cmd" | "bash" | "sh") {
                     cfg.default_shell = low;
                 }
             }
@@ -200,7 +271,7 @@ pub fn parse_shell_ini(text: &str) -> ShellConfig {
                     cfg.job_ttl_secs = n.clamp(60, 86_400);
                 }
             }
-            "audit_log_file" if !v.is_empty() => cfg.audit_log_file = v.to_string(),
+            "audit_log_file" if is_valid_ssh_path(v) => cfg.audit_log_file = v.to_string(),
             _ => {}
         }
     }
@@ -328,17 +399,42 @@ impl HelperResponse {
 }
 
 /// ssh.exe に渡す固定引数リストを組み立てる。
-/// -T (no-pty), BatchMode=yes, IdentitiesOnly=yes,
-/// StrictHostKeyChecking=yes, UserKnownHostsFile を必ず強制する。
+/// -F NUL/none でユーザ・システム ssh_config を完全に無視し、
+/// -T (no-pty), BatchMode=yes, IdentitiesOnly=yes, StrictHostKeyChecking=yes,
+/// 転送系・LocalCommand 無効化、および引用符付き UserKnownHostsFile を強制する。
+/// リモートシェルの stdin へ流すペイロードを組み立てる。
+/// - `bash` / `sh`: CRLF を LF に正規化し末尾改行を付与 (EOF で終了コードそのまま返却)
+/// - `cmd`: 末尾に `exit %ERRORLEVEL%` を付与し非 0 終了コードを保持
+/// - `pwsh` / `powershell`: UTF-8 出力エンコーディング指定を前置
+pub fn build_shell_stdin_payload(shell: &str, command: &str) -> String {
+    match shell {
+        "bash" | "sh" => format!("{}\n", command.replace("\r\n", "\n")),
+        "cmd" => format!("{}\r\nexit %ERRORLEVEL%\r\n", command),
+        _ => format!(
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n{}\n",
+            command
+        ),
+    }
+}
+
 pub fn build_ssh_args(req: &HelperRequest) -> Vec<String> {
     let remote_cmd = match req.shell.as_str() {
         "cmd" => "cmd.exe /Q /D".to_string(),
         "powershell" => {
             "powershell.exe -NoLogo -NoProfile -NonInteractive -Command -".to_string()
         }
+        "bash" => "bash --noprofile --norc -s".to_string(),
+        "sh" => "sh -s".to_string(),
         _ => "pwsh.exe -NoLogo -NoProfile -NonInteractive -Command -".to_string(),
     };
+    #[cfg(windows)]
+    let null_config = "NUL";
+    #[cfg(not(windows))]
+    let null_config = "none";
+
     vec![
+        "-F".to_string(),
+        null_config.to_string(),
         "-T".to_string(),
         "-o".to_string(),
         "BatchMode=yes".to_string(),
@@ -347,7 +443,15 @@ pub fn build_ssh_args(req: &HelperRequest) -> Vec<String> {
         "-o".to_string(),
         "StrictHostKeyChecking=yes".to_string(),
         "-o".to_string(),
-        format!("UserKnownHostsFile={}", req.known_hosts_file),
+        "ClearAllForwardings=yes".to_string(),
+        "-o".to_string(),
+        "ForwardAgent=no".to_string(),
+        "-o".to_string(),
+        "ForwardX11=no".to_string(),
+        "-o".to_string(),
+        "PermitLocalCommand=no".to_string(),
+        "-o".to_string(),
+        format!("UserKnownHostsFile=\"{}\"", req.known_hosts_file),
         "-o".to_string(),
         "ConnectTimeout=5".to_string(),
         "-p".to_string(),
@@ -628,24 +732,71 @@ mod tests {
     }
 
     #[test]
-    fn ssh_args_enforce_hardening_flags() {
+    fn shell_ini_rejects_malformed_ssh_fields_and_allows_spaces_in_paths() {
+        let bad = concat!(
+            "ssh_host=-oProxyCommand=evil\n",
+            "read_user=bad user\n",
+            "work_user=evil\"quote\n",
+            "admin_user=a@b\n",
+            "known_hosts_file=bad\"quote\n",
+            "read_key_file=has\x07bell\n",
+        );
+        let cfg = parse_shell_ini(bad);
+        let def = ShellConfig::default();
+        assert_eq!(cfg.ssh_host, def.ssh_host);
+        assert_eq!(cfg.read_user, def.read_user);
+        assert_eq!(cfg.work_user, def.work_user);
+        assert_eq!(cfg.admin_user, def.admin_user);
+        assert_eq!(cfg.known_hosts_file, def.known_hosts_file);
+        assert_eq!(cfg.read_key_file, def.read_key_file);
+
+        // スペース入りの Windows パスは受理される
+        let with_spaces = parse_shell_ini(
+            "known_hosts_file=C:\\Program Files\\TouchCursorMCP\\shell_keys\\known_hosts\n\
+             read_key_file=C:\\Program Files\\TouchCursorMCP\\shell_keys\\id_ed25519_read\n",
+        );
+        assert_eq!(
+            with_spaces.known_hosts_file,
+            "C:\\Program Files\\TouchCursorMCP\\shell_keys\\known_hosts"
+        );
+        assert_eq!(
+            with_spaces.read_key_file,
+            "C:\\Program Files\\TouchCursorMCP\\shell_keys\\id_ed25519_read"
+        );
+    }
+
+    #[test]
+    fn ssh_args_enforce_hardening_flags_and_quote_known_hosts() {
         let req = HelperRequest {
             host: "127.0.0.1".into(),
             port: 22,
             user: "shell_work".into(),
-            key_file: "shell_keys/id_ed25519_work".into(),
-            known_hosts_file: "shell_keys/known_hosts".into(),
+            key_file: "C:\\Program Files\\TouchCursorMCP\\shell_keys\\id_ed25519_work".into(),
+            known_hosts_file: "C:\\Program Files\\TouchCursorMCP\\shell_keys\\known_hosts".into(),
             shell: "pwsh".into(),
             command: "Get-Date".into(),
             timeout_ms: 30_000,
             max_output_bytes: 65_536,
         };
         let args = build_ssh_args(&req);
+        let f_pos = args.iter().position(|a| a == "-F").expect("-F flag");
+        #[cfg(windows)]
+        assert_eq!(args[f_pos + 1], "NUL");
+        #[cfg(not(windows))]
+        assert_eq!(args[f_pos + 1], "none");
+
         assert!(args.contains(&"-T".to_string()));
         assert!(args.contains(&"BatchMode=yes".to_string()));
         assert!(args.contains(&"IdentitiesOnly=yes".to_string()));
         assert!(args.contains(&"StrictHostKeyChecking=yes".to_string()));
-        assert!(args.contains(&"UserKnownHostsFile=shell_keys/known_hosts".to_string()));
+        assert!(args.contains(&"ClearAllForwardings=yes".to_string()));
+        assert!(args.contains(&"ForwardAgent=no".to_string()));
+        assert!(args.contains(&"ForwardX11=no".to_string()));
+        assert!(args.contains(&"PermitLocalCommand=no".to_string()));
+        assert!(args.contains(
+            &"UserKnownHostsFile=\"C:\\Program Files\\TouchCursorMCP\\shell_keys\\known_hosts\""
+                .to_string()
+        ));
         let dash_pos = args.iter().position(|a| a == "--").expect("-- separator");
         assert_eq!(args[dash_pos + 1], "shell_work@127.0.0.1");
         assert!(!args.iter().any(|a| a.contains("Get-Date")));
@@ -654,6 +805,95 @@ mod tests {
         cmd_req.shell = "cmd".into();
         let cmd_args = build_ssh_args(&cmd_req);
         assert_eq!(cmd_args.last().unwrap(), "cmd.exe /Q /D");
+
+        let mut bash_req = req.clone();
+        bash_req.shell = "bash".into();
+        let bash_args = build_ssh_args(&bash_req);
+        assert_eq!(bash_args.last().unwrap(), "bash --noprofile --norc -s");
+
+        let mut sh_req = req.clone();
+        sh_req.shell = "sh".into();
+        let sh_args = build_ssh_args(&sh_req);
+        assert_eq!(sh_args.last().unwrap(), "sh -s");
+    }
+
+    #[test]
+    fn shell_ini_accepts_bash_and_sh_and_payload_normalizes_crlf() {
+        let bash_cfg = parse_shell_ini("default_shell=bash\n");
+        assert_eq!(bash_cfg.default_shell, "bash");
+
+        let sh_cfg = parse_shell_ini("default_shell=SH\n");
+        assert_eq!(sh_cfg.default_shell, "sh");
+
+        let bad_cfg = parse_shell_ini("default_shell=zsh\n");
+        assert_eq!(bad_cfg.default_shell, "pwsh");
+
+        assert_eq!(
+            build_shell_stdin_payload("bash", "echo a\r\necho b"),
+            "echo a\necho b\n"
+        );
+        assert_eq!(
+            build_shell_stdin_payload("sh", "exit 7\r\n"),
+            "exit 7\n\n"
+        );
+        assert_eq!(
+            build_shell_stdin_payload("cmd", "ver"),
+            "ver\r\nexit %ERRORLEVEL%\r\n"
+        );
+        assert!(build_shell_stdin_payload("pwsh", "Get-Date")
+            .starts_with("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n"));
+    }
+
+    #[test]
+    fn shell_caller_authorization_and_profile_limits() {
+        // 1. 鍵 + shell_profile あり → 許可
+        let ok = authorize_shell_caller(
+            true,
+            ShellCallerKind::Key {
+                key_id: "k1",
+                name: "myu",
+                shell_profile: Some(ShellProfile::Work),
+            },
+        );
+        assert_eq!(ok, Ok(("k1".into(), "myu".into(), ShellProfile::Work)));
+
+        // 2. 鍵 + shell_profile なし → 拒否
+        let no_prof = authorize_shell_caller(
+            true,
+            ShellCallerKind::Key {
+                key_id: "k2",
+                name: "viewer",
+                shell_profile: None,
+            },
+        );
+        assert!(no_prof.is_err());
+
+        // 3. Bearer 認証 → 拒否
+        let bearer = authorize_shell_caller(true, ShellCallerKind::Bearer);
+        assert!(bearer.is_err());
+
+        // 4. shell_enabled = false → 鍵に権限があっても拒否
+        let disabled = authorize_shell_caller(
+            false,
+            ShellCallerKind::Key {
+                key_id: "k1",
+                name: "myu",
+                shell_profile: Some(ShellProfile::Admin),
+            },
+        );
+        assert!(disabled.is_err());
+
+        // 5. プロファイル上限チェックと省略時の既定解決
+        assert_eq!(
+            resolve_requested_profile(None, ShellProfile::Work),
+            Ok(ShellProfile::Work)
+        );
+        assert_eq!(
+            resolve_requested_profile(Some("read"), ShellProfile::Work),
+            Ok(ShellProfile::Read)
+        );
+        assert!(resolve_requested_profile(Some("admin"), ShellProfile::Work).is_err());
+        assert!(resolve_requested_profile(Some("root"), ShellProfile::Admin).is_err());
     }
 
     #[test]
