@@ -3,7 +3,7 @@
 //!   mcp-call gen-key [--force]       … 鍵を新しく作る (mcp-call.key)。公開鍵を表示する。
 //!                                      既存の鍵ファイルがある場合は --force が無いと上書きしない
 //!   mcp-call pair                    … 初回の鍵登録 (ペアリング)。鍵が無ければ作り、
-//!                                      ブリッジに要求を送って、PC 側で「許可」を押してもらう
+//!                                      TouchCursorMCPに要求を送って、PC 側で「許可」を押してもらう
 //!   mcp-call health                  … 生存確認 (認証なし)
 //!   mcp-call list_windows
 //!   mcp-call screenshot              … 画像は shot-screenshot-<時刻>.jpg にも保存する

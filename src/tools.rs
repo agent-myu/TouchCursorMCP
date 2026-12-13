@@ -416,7 +416,7 @@ fn call_tool_inner(shared: &Shared, name: &str, args: &serde_json::Value) -> ser
             .and_then(|v| v.as_i64())
             .and_then(|v| i32::try_from(v).ok())
     };
-    // mouse_up は例外扱い: ブリッジが mouse_down で押したままの
+    // mouse_up は例外扱い: TouchCursorMCPが mouse_down で押したままの
     // ボタンは、共有が止まっていても・共有範囲の外でも必ず離せる。
     // 離す操作は安全側であり、弾くとボタンが押されたまま残る
     // 実害があるため、共有ゲートと scope チェックの前に処理する

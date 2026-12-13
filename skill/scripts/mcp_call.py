@@ -19,7 +19,7 @@ http_proxy / https_proxy 環境変数があればそれを尊重する
 (ssh-ed25519、無暗号) のいずれか。
 依存は標準ライブラリのみ: Ed25519 は純 Python 実装 (RFC 8032、
 nyans の tc_mcp.py 由来) なので PyNaCl は不要。
-pair は初回の鍵登録: ブリッジに要求を送り、コードを表示するので、
+pair は初回の鍵登録: TouchCursorMCPに要求を送り、コードを表示するので、
 PC の画面のコードと一致を確認して「許可」を押してもらう。
 screenshot 系は画像を ~/workspace/touchcursor-mcp-shots/ に保存し、
 そのパスを表示する (myu はそれを読んで画面を見る)。
@@ -42,7 +42,7 @@ import urllib.request
 SEED_PATH = os.path.expanduser("~/.ssh/mcp_ed25519_seed")
 SHOTS_DIR = os.path.expanduser("~/workspace/touchcursor-mcp-shots")
 
-# 公開口 (Funnel の転送先) へ接続するときのゲートトークン。
+# 公開口 (標準MCPクライアント用。serve/funnel の転送先) へ接続するときのゲートトークン。
 # 正規の渡し方は環境変数 TCMCP_GATE_TOKEN (コマンドライン引数は
 # プロセス一覧やシェル履歴に平文で残るため、--gate-token は
 # 非推奨)。標準口では使わない (付けてもサーバは無視する)
@@ -69,7 +69,7 @@ def _check_gate_url(url: str) -> None:
         return
     sys.exit(
         "refusing to send the gate token to a non-https, non-loopback URL: "
-        f"{url} (use https, or a loopback URL such as the Funnel target)"
+        f"{url} (use https, or a loopback URL such as the public port behind serve/funnel)"
     )
 
 # ---------------- 純 Python Ed25519 (RFC 8032、tc_mcp.py 由来) ----------------

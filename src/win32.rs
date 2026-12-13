@@ -708,7 +708,7 @@ extern "system" fn enum_cb(hwnd: HWND, _param: LPARAM) -> BOOL {
         if GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0 {
             return BOOL(1);
         }
-        // 自分 (ブリッジ) の窓は対象外
+        // 自分 (TouchCursorMCP) の窓は対象外
         let mut pid: u32 = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         if pid == GetCurrentProcessId() {

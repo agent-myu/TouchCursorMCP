@@ -57,7 +57,7 @@ fn main() {
         }
         return;
     }
-    // ini が無ければ load_config が既定を書く (ブリッジ自身の記録)。
+    // ini が無ければ load_config が既定を書く (TouchCursorMCP自身の記録)。
     // 初回でもそのまま起動し、鍵は窓でのペアリング承認で登録する
     let loaded = load_config();
     // 更新で退避した *.old が残っていたら掃除する (前回プロセスは
