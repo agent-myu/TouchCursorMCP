@@ -12,7 +12,7 @@ use touchcursor_mcp::netprofile::ListenerProfile;
 use crate::auth::oauth::*;
 use crate::state::{log_line, Shared};
 
-use super::{find_header, now_unix_secs, respond_cors, respond_extra, CORS_HEADERS};
+use super::{find_header, now_unix_secs, respond_cors, respond_extra, HttpRequest, CORS_HEADERS};
 
 /// DCR 枠枯渇の拒否ログのレート制限の状態。枠が埋まって
 /// 正規クライアントが登録できない状態にログで気づけるよう
@@ -25,29 +25,27 @@ static DCR_REFUSAL_LOG: std::sync::Mutex<touchcursor_mcp::netprofile::RefusalLog
 pub(super) fn handle_preflight_and_discovery(
     stream: &mut TcpStream,
     profile: &ListenerProfile,
-    method: &str,
-    path_only: &str,
-    headers: &[(String, String)],
+    req: &HttpRequest<'_>,
 ) -> bool {
 // CORS プリフライト: ブラウザ上のクライアントが /oauth/* と
 // Discovery を叩く前の OPTIONS。認証は要らない (実リクエスト
 // 側で Bearer / 承認ダイアログが守る)
-if profile.bearer_required && method == "OPTIONS"
-    && (path_only.starts_with("/oauth/") || path_only.starts_with("/.well-known/"))
+if profile.bearer_required && req.method == "OPTIONS"
+    && (req.path_only.starts_with("/oauth/") || req.path_only.starts_with("/.well-known/"))
 {
     respond_extra(stream, "204 No Content", b"", "text/plain",
         &format!("{}Access-Control-Max-Age: 600\r\n", CORS_HEADERS));
     return true;
 }
-if profile.bearer_required && method == "GET" && (path_only == "/.well-known/oauth-protected-resource" || path_only == "/.well-known/oauth-authorization-server") {
+if profile.bearer_required && req.method == "GET" && (req.path_only == "/.well-known/oauth-protected-resource" || req.path_only == "/.well-known/oauth-authorization-server") {
     // Host は base URL へそのまま埋め込むので、形を絞る
-    let host = find_header(headers, "host").trim().to_string();
+    let host = find_header(req.headers, "host").trim().to_string();
     if !touchcursor_mcp::netprofile::valid_host_header(&host) {
         respond_cors(stream, "400 Bad Request", b"invalid host", "text/plain");
         return true;
     }
     let base = format!("https://{}", host);
-    let body = if path_only.contains("protected") {
+    let body = if req.path_only.contains("protected") {
         serde_json::json!({"resource": format!("{}/mcp", base), "authorization_servers": [base]})
     } else {
         serde_json::json!({"issuer": base, "authorization_endpoint": format!("{}/oauth/authorize", base), "token_endpoint": format!("{}/oauth/token", base), "registration_endpoint": format!("{}/oauth/register", base), "response_types_supported": ["code"], "grant_types_supported": ["authorization_code"], "code_challenge_methods_supported": ["S256"]})
@@ -60,18 +58,15 @@ if profile.bearer_required && method == "GET" && (path_only == "/.well-known/oau
 
 /// /oauth/* 本体 (register / authorize / token)。
 /// 本文の読み取りと上限チェックは handle_conn 側で済んでいる。
-#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_oauth(
     shared: &Shared,
     stream: &mut TcpStream,
-    method: &str,
-    path_only: &str,
-    query: &str,
-    body: &[u8],
-    peer: &str,
+    req: &HttpRequest<'_>,
 ) {
+    let (method, path_only, query, body, peer) =
+        (req.method, req.path_only, req.query, req.body, req.peer);
     if method == "POST" && path_only == "/oauth/register" {
-        let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or(serde_json::json!({}));
+        let v: serde_json::Value = serde_json::from_slice(body).unwrap_or(serde_json::json!({}));
         let name = normalize_client_name(v.get("client_name").and_then(|x| x.as_str()));
         let redirects: Vec<String> = v.get("redirect_uris").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
         if redirects.is_empty() || redirects.len() > MAX_REDIRECT_URIS || !redirects.iter().all(|u| valid_redirect(u)) {

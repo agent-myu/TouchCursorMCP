@@ -12,7 +12,7 @@ use crate::auth::pairing::{check_and_record_signature, pair_request_rpc, pair_st
 use crate::state::{set_caller_label, Shared};
 use crate::tools::{call_tool, tools_list};
 
-use super::{find_header, log_auth_failure, now_unix_secs, respond};
+use super::{find_header, log_auth_failure, now_unix_secs, respond, HttpRequest};
 
 // ---------- HTTP / JSON-RPC ----------
 
@@ -57,14 +57,11 @@ pub fn handle_rpc(shared: &Shared, req: &serde_json::Value) -> Option<serde_json
 
 
 /// GET /health。詳細 (名前・版・モード) は認証が通ったときだけ。
-#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_health(
     shared: &Shared,
     stream: &mut TcpStream,
     profile: &ListenerProfile,
-    method: &str,
-    path: &str,
-    headers: &[(String, String)],
+    req: &HttpRequest<'_>,
     bearer_authed: bool,
 ) {
     // 生存確認。素性 (名前・版・起動モード) は認証が通った
@@ -76,18 +73,18 @@ pub(super) fn handle_health(
     // 返る情報も版数だけなので、リプレイ記録はしない
     // (時刻窓 120 秒の検証のみ)。署名が通らなければ無認証と
     // 同じ扱いで、詳細は出さない
-    let signed = !profile.bearer_required && !find_header(headers, "x-signature").trim().is_empty() && {
+    let signed = !profile.bearer_required && !find_header(req.headers, "x-signature").trim().is_empty() && {
         let keys: Vec<_> = shared.keys.lock().unwrap().iter().map(|e| e.key).collect();
         let now = now_unix_secs() as i64;
-        let ts: i64 = find_header(headers, "x-timestamp").parse().unwrap_or(0);
+        let ts: i64 = find_header(req.headers, "x-timestamp").parse().unwrap_or(0);
         !keys.is_empty()
             && auth::verify(
                 &keys,
-                &find_header(headers, "x-key-id"),
-                &find_header(headers, "x-signature"),
+                &find_header(req.headers, "x-key-id"),
+                &find_header(req.headers, "x-signature"),
                 ts,
-                &method,
-                &path,
+                req.method,
+                req.path,
                 b"",
                 now,
             )
@@ -107,16 +104,11 @@ pub(super) fn handle_health(
 
 /// POST /mcp 本体 (署名検証・ペアリング・RPC 実行)。
 /// 本文の読み取りと上限チェックは handle_conn 側で済んでいる。
-#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_mcp_post(
     shared: &Shared,
     stream: &mut TcpStream,
     profile: &ListenerProfile,
-    method: &str,
-    path: &str,
-    headers: &[(String, String)],
-    body: &[u8],
-    peer: &str,
+    req: &HttpRequest<'_>,
     has_signature: bool,
     bearer_authed: bool,
 ) {
@@ -133,21 +125,21 @@ pub(super) fn handle_mcp_post(
             return;
         }
         let now = now_unix_secs() as i64;
-        let ts: i64 = find_header(headers, "x-timestamp").parse().unwrap_or(0);
+        let ts: i64 = find_header(req.headers, "x-timestamp").parse().unwrap_or(0);
         let verified = auth::verify(
             &keys,
-            &find_header(headers, "x-key-id"),
-            &find_header(headers, "x-signature"),
+            &find_header(req.headers, "x-key-id"),
+            &find_header(req.headers, "x-signature"),
             ts,
-            &method,
-            &path,
-            &body,
+            req.method,
+            req.path,
+            req.body,
             now,
         );
         if !verified {
             // 認証失敗は監査ログに残す (未知の鍵か、署名/時刻の不一致か)
             let presented: Option<[u8; 32]> = STANDARD
-                .decode(find_header(headers, "x-key-id").trim())
+                .decode(find_header(req.headers, "x-key-id").trim())
                 .ok()
                 .and_then(|raw| raw.try_into().ok());
             let known = presented
@@ -158,13 +150,13 @@ pub(super) fn handle_mcp_post(
             } else {
                 "unknown key"
             };
-            let kid_prefix = touchcursor_mcp::netprofile::sanitize_for_log(&find_header(headers, "x-key-id"), 8);
+            let kid_prefix = touchcursor_mcp::netprofile::sanitize_for_log(&find_header(req.headers, "x-key-id"), 8);
             log_auth_failure(&format!("{} (key-id {}...)", why, kid_prefix));
             respond(stream, "401 Unauthorized", b"unauthorized", "text/plain");
             return;
         }
         {
-            let kid = find_header(headers, "x-key-id");
+            let kid = find_header(req.headers, "x-key-id");
             if let Ok(raw) = STANDARD.decode(kid.trim()) {
                 if let Ok(arr) = <[u8; 32]>::try_from(raw.as_slice()) {
                     if let Some(e) = shared.keys.lock().unwrap().iter().find(|e| e.key.to_bytes() == arr) {
@@ -174,13 +166,14 @@ pub(super) fn handle_mcp_post(
             }
         }
         // 署名リプレイ対策: 検証に通っても、同一署名の再送は拒否する
-        if !check_and_record_signature(shared, &find_header(headers, "x-key-id"), &find_header(headers, "x-signature")) {
-            log_auth_failure(&format!("replayed signature rejected (from {})", peer));
+        if !check_and_record_signature(shared, &find_header(req.headers, "x-key-id"), &find_header(req.headers, "x-signature")) {
+            log_auth_failure(&format!("replayed signature rejected (from {})", req.peer));
             respond(stream, "401 Unauthorized", b"replayed signature", "text/plain");
             return;
         }
     }
-    let Ok(req) = serde_json::from_slice::<serde_json::Value>(&body) else {
+    let peer = req.peer;
+    let Ok(req) = serde_json::from_slice::<serde_json::Value>(req.body) else {
         respond(stream, "400 Bad Request", b"bad json", "text/plain");
         return;
     };

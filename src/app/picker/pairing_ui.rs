@@ -128,7 +128,7 @@ pub(super) unsafe fn clear_named_token_edit(hwnd: Hwnd) {
 /// テキストをクリップボードへ入れる。失敗したら false。
 /// トークンのコピー専用なので secure (履歴・同期・
 /// 監視から除外) で書く (M-7)
-pub(super) unsafe fn set_clipboard_text(_hwnd: Hwnd, text: &str) -> bool {
+pub(super) unsafe fn set_clipboard_text(text: &str) -> bool {
     win32::clipboard_write_text(text, true).is_ok()
 }
 

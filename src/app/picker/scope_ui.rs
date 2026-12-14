@@ -240,7 +240,7 @@ pub(super) unsafe fn start_with_saved(hwnd: Hwnd, saved: &scope::SavedScope, aut
         }
         _ => return false,
     };
-    clear_all_pins(hwnd);
+    clear_all_pins();
     close_callout();
     s.sharing.store(true, std::sync::atomic::Ordering::SeqCst);
     s.scope_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -286,7 +286,7 @@ pub(super) unsafe fn start_region_sharing(hwnd: Hwnd) {
         return;
     };
     let was_sharing = s.sharing.load(std::sync::atomic::Ordering::Relaxed);
-    clear_all_pins(hwnd);
+    clear_all_pins();
     close_callout();
     *s.scope.lock().unwrap() = "region".to_string();
     *s.shared_hwnd.lock().unwrap() = None;

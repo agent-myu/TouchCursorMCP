@@ -36,27 +36,6 @@ pub struct HitCandidate {
     pub click_through: bool,
 }
 
-/// 点 (x, y) の最前面の受け手が自プロセスの窓かどうか。
-///
-/// 候補は Z オーダー順 (手前から) で渡すこと。非表示・最小化・
-/// クローク・クリック透過の窓は受け手にならないので飛ばし、
-/// 最初に点を含む窓で決める。その窓が他プロセスなら、その下に
-/// 自窓があっても入力は届かないので false。
-///
-/// 所有プロセス ID が取れなかった窓 (0) が最前面の受け手なら、
-/// 自窓でないと証明できないので安全側に倒して true にする。
-pub fn point_hits_own_window(
-    candidates: &[HitCandidate],
-    own_process_id: u32,
-    x: i32,
-    y: i32,
-) -> bool {
-    matches!(
-        classify_point(candidates, own_process_id, &[], false, x, y),
-        PointTarget::OwnBlocked
-    )
-}
-
 /// 点の最前面の受け手の分類 (F15)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointTarget {
@@ -145,14 +124,20 @@ mod tests {
     #[test]
     fn own_window_on_top_is_blocked() {
         let wins = [cand(42, (0, 0, 400, 500))];
-        assert!(point_hits_own_window(&wins, 42, 200, 250));
+        assert_eq!(
+            classify_point(&wins, 42, &[], false, 200, 250),
+            PointTarget::OwnBlocked
+        );
     }
 
     #[test]
     fn other_window_covering_own_window_is_allowed() {
         // 他アプリが自窓を覆っている点は、そのアプリへの入力になる
         let wins = [cand(7, (0, 0, 400, 500)), cand(42, (0, 0, 400, 500))];
-        assert!(!point_hits_own_window(&wins, 42, 200, 250));
+        assert_eq!(
+            classify_point(&wins, 42, &[], false, 200, 250),
+            PointTarget::Other
+        );
     }
 
     #[test]
@@ -161,7 +146,10 @@ mod tests {
         let mut frame = cand(42, (0, 0, 1920, 1080));
         frame.click_through = true;
         let wins = [frame, cand(7, (0, 0, 800, 600))];
-        assert!(!point_hits_own_window(&wins, 42, 100, 100));
+        assert_eq!(
+            classify_point(&wins, 42, &[], false, 100, 100),
+            PointTarget::Other
+        );
     }
 
     #[test]
@@ -173,23 +161,41 @@ mod tests {
         let mut cloaked = cand(42, (0, 0, 400, 500));
         cloaked.cloaked = true;
         let wins = [hidden, minimized, cloaked, cand(7, (0, 0, 800, 600))];
-        assert!(!point_hits_own_window(&wins, 42, 100, 100));
+        assert_eq!(
+            classify_point(&wins, 42, &[], false, 100, 100),
+            PointTarget::Other
+        );
     }
 
     #[test]
     fn point_outside_own_window_is_allowed() {
         let wins = [cand(42, (100, 100, 500, 600))];
-        assert!(!point_hits_own_window(&wins, 42, 99, 300));
+        assert_eq!(
+            classify_point(&wins, 42, &[], false, 99, 300),
+            PointTarget::Other
+        );
         // 右・下の辺は矩形に含まない
-        assert!(!point_hits_own_window(&wins, 42, 500, 300));
-        assert!(!point_hits_own_window(&wins, 42, 300, 600));
-        assert!(point_hits_own_window(&wins, 42, 499, 599));
+        assert_eq!(
+            classify_point(&wins, 42, &[], false, 500, 300),
+            PointTarget::Other
+        );
+        assert_eq!(
+            classify_point(&wins, 42, &[], false, 300, 600),
+            PointTarget::Other
+        );
+        assert_eq!(
+            classify_point(&wins, 42, &[], false, 499, 599),
+            PointTarget::OwnBlocked
+        );
     }
 
     #[test]
     fn unknown_owner_on_top_fails_closed() {
         let wins = [cand(0, (0, 0, 400, 500))];
-        assert!(point_hits_own_window(&wins, 42, 200, 250));
+        assert_eq!(
+            classify_point(&wins, 42, &[], false, 200, 250),
+            PointTarget::OwnBlocked
+        );
         // 許可がオンでも所有者不明は安全側のまま
         assert_eq!(
             classify_point(&wins, 42, &[1000], true, 200, 250),
