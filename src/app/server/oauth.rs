@@ -169,7 +169,7 @@ pub(super) fn handle_oauth(
         let client_name = CLIENTS.lock().unwrap().as_ref().and_then(|m| m.get(&entry.client_id)).map(|c| c.name.clone()).unwrap_or_else(|| "oauth".into());
         let Some(token) = touchcursor_mcp::netprofile::generate_token() else { respond_cors(stream, "500 Internal Server Error", b"error", "text/plain"); return; };
         let hash = touchcursor_mcp::netprofile::hash_token(&token);
-        shared.tokens.lock().unwrap().push(touchcursor_mcp::authledger::TokenEntry { name: client_name, token_hash: hash, added_at: touchcursor_mcp::authledger::format_added_at(now() as i64), shell_user: None });
+        shared.tokens.lock().unwrap().push(touchcursor_mcp::authledger::TokenEntry { name: client_name, token_hash: hash, added_at: touchcursor_mcp::authledger::format_added_at(now() as i64), source: "oauth".into(), shell_user: None });
         let keys = shared.keys.lock().unwrap().clone();
         let toks = shared.tokens.lock().unwrap().clone();
         crate::config::persist_auth(&keys, &toks);

@@ -9,7 +9,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -136,12 +136,15 @@ fn now_hms_jst() -> String {
     format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
 }
 
+static JOB_ID_FALLBACK_SEQ: AtomicU64 = AtomicU64::new(1);
+
 fn generate_job_id() -> String {
     let mut bytes = [0u8; 8];
     if getrandom::fill(&mut bytes).is_ok() {
         bytes.iter().map(|b| format!("{:02x}", b)).collect()
     } else {
-        format!("{:x}", now_unix_secs())
+        let seq = JOB_ID_FALLBACK_SEQ.fetch_add(1, Ordering::Relaxed);
+        format!("{:x}-{:x}", now_unix_secs(), seq)
     }
 }
 
@@ -222,6 +225,7 @@ pub struct ShellManager {
     active_children: Mutex<HashMap<String, Arc<WorkerHandle>>>,
     shell_log: Mutex<VecDeque<String>>,
     shell_log_seq: AtomicU64,
+    test_running: AtomicBool,
 }
 
 impl ShellManager {
@@ -233,6 +237,7 @@ impl ShellManager {
             active_children: Mutex::new(HashMap::new()),
             shell_log: Mutex::new(VecDeque::new()),
             shell_log_seq: AtomicU64::new(0),
+            test_running: AtomicBool::new(false),
         }
     }
 
@@ -385,9 +390,10 @@ impl ShellManager {
         }
 
         let cmd_head = sanitize_for_log(command, 80);
+        let who_clean = sanitize_for_log(caller_name, 64);
         self.push_shell_log(&format!(
             "exec[{}] ({}) 開始 ({}): {}",
-            shell_user, job_id, caller_name, cmd_head
+            shell_user, job_id, who_clean, cmd_head
         ));
 
         if let Some(mut stdin_pipe) = child_stdin {
@@ -548,6 +554,21 @@ impl ShellManager {
 
     /// シェル設定窓からの接続テスト (`whoami` 固定、shell_enabled がオフでも実行可)
     pub fn run_connection_test(&self, user: &str) -> Result<String, String> {
+        if self
+            .test_running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err("接続テストは既に実行中です。完了までお待ちください".into());
+        }
+        struct ResetFlag<'a>(&'a AtomicBool);
+        impl Drop for ResetFlag<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let _test_guard = ResetFlag(&self.test_running);
+
         let cfg = self.get_config();
         let Some(key_file) = cfg.key_file_for_user(user).map(|s| s.to_string()) else {
             return Err(format!("OS ユーザー '{}' が登録されていません", user));
@@ -590,15 +611,16 @@ impl ShellManager {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("failed to spawn --shell-helper: {}", e))?;
+        let _job_guard = JobObjectGuard::create_and_assign(&child);
         if let Some(mut stdin_pipe) = child.stdin.take() {
             let payload = req.to_json_string();
             let _ = stdin_pipe.write_all(payload.as_bytes());
             let _ = stdin_pipe.flush();
         }
         let mut raw = String::new();
-        if let Some(mut stdout_pipe) = child.stdout.take() {
+        if let Some(stdout_pipe) = child.stdout.take() {
             use std::io::Read;
-            let _ = stdout_pipe.read_to_string(&mut raw);
+            let _ = stdout_pipe.take(65_536).read_to_string(&mut raw);
         }
         let _ = child.wait();
 
@@ -646,6 +668,28 @@ impl ShellManager {
             .get_owned(job_id, owner_key_id, now)
             .ok_or_else(|| format!("job not found: {}", job_id))
             .or(Ok(rec))
+    }
+
+    /// 指定 OS ユーザーで稼働中のジョブをプロセスツリーごと停止する
+    pub fn kill_by_user(&self, shell_user: &str) {
+        let ids = self.buffer.lock().unwrap().running_job_ids_by_user(shell_user);
+        self.kill_job_ids(&ids);
+    }
+
+    /// 指定トークン (owner_key_id) が稼働中のジョブをプロセスツリーごと停止する
+    pub fn kill_by_owner(&self, owner_key_id: &str) {
+        let ids = self.buffer.lock().unwrap().running_job_ids_by_owner(owner_key_id);
+        self.kill_job_ids(&ids);
+    }
+
+    fn kill_job_ids(&self, job_ids: &[String]) {
+        let now = now_unix_secs();
+        for job_id in job_ids {
+            self.buffer.lock().unwrap().mark_cancelled(job_id, now);
+            if let Some(handle) = self.active_children.lock().unwrap().get(job_id).cloned() {
+                handle.terminate_tree();
+            }
+        }
     }
 
     /// キルスイッチ・終了時用: 全稼働ワーカーをプロセスツリーごと停止する

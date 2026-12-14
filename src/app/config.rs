@@ -427,7 +427,7 @@ static INI_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// std::fs::rename は Windows では MoveFileEx の
 /// REPLACE_EXISTING に当たる。失敗したら一時ファイルを消す
 /// (呼び出し側は従来どおり結果を見ない)
-fn write_atomic(path: &std::path::Path, content: &str, tmp_ext: &str) -> std::io::Result<()> {
+pub fn write_atomic(path: &std::path::Path, content: &str, tmp_ext: &str) -> std::io::Result<()> {
     use std::io::Write;
     let tmp = path.with_extension(tmp_ext);
     let result = (|| -> std::io::Result<()> {

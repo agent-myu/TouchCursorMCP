@@ -23,6 +23,8 @@ pub struct TokenEntry {
     pub name: String,
     pub token_hash: String,
     pub added_at: String,
+    /// "manual" / "oauth" (旧台帳で省略された場合は "manual" 扱い)
+    pub source: String,
     /// シェル実行時に SSH 接続する OS ユーザー名。
     /// 省略・None はシェル実行不可
     pub shell_user: Option<String>,
@@ -86,10 +88,18 @@ pub fn parse(text: &str) -> Result<Ledger, String> {
         for t in tokens {
             let hash = t.get("token_hash").and_then(Value::as_str).unwrap_or("");
             if hash.is_empty() { continue; }
+            let src = t
+                .get("source")
+                .and_then(Value::as_str)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("manual")
+                .to_string();
             ledger.tokens.push(TokenEntry {
                 name: t.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
                 token_hash: hash.to_string(),
                 added_at: t.get("added_at").and_then(Value::as_str).unwrap_or("").to_string(),
+                source: src,
                 shell_user: t
                     .get("shell_user")
                     .and_then(Value::as_str)
@@ -122,6 +132,8 @@ pub fn serialize(ledger: &Ledger) -> String {
             obj.insert("name".into(), json!(t.name));
             obj.insert("token_hash".into(), json!(t.token_hash));
             obj.insert("added_at".into(), json!(t.added_at));
+            let src = if t.source.trim().is_empty() { "manual" } else { t.source.trim() };
+            obj.insert("source".into(), json!(src));
             if let Some(u) = &t.shell_user {
                 obj.insert("shell_user".into(), json!(u));
             }
@@ -192,12 +204,14 @@ mod tests {
                     name: "agy".into(),
                     token_hash: "def".into(),
                     added_at: "".into(),
+                    source: "manual".into(),
                     shell_user: Some("myu".into()),
                 },
                 TokenEntry {
                     name: "claude".into(),
                     token_hash: "abc".into(),
                     added_at: "".into(),
+                    source: "oauth".into(),
                     shell_user: None,
                 },
             ],

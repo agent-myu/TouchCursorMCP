@@ -768,7 +768,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     if shared().tokens.lock().unwrap().iter().any(|t| t.name == name) { set_status(hwnd, "同じ名前があります"); return 0; }
                     if let Some(token) = netprofile::generate_token() {
                         let hash = netprofile::hash_token(&token);
-                        shared().tokens.lock().unwrap().push(touchcursor_mcp::authledger::TokenEntry { name, token_hash: hash, added_at: touchcursor_mcp::authledger::format_added_at(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)), shell_user: None });
+                        shared().tokens.lock().unwrap().push(touchcursor_mcp::authledger::TokenEntry { name, token_hash: hash, added_at: touchcursor_mcp::authledger::format_added_at(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)), source: "manual".into(), shell_user: None });
                         persist_current_auth();
                         SetWindowTextW(GetDlgItem(hwnd, ID_NAMED_TOKEN_EDIT), wide(&token).as_ptr()); EnableWindow(GetDlgItem(hwnd, ID_NAMED_TOKEN_COPY), 1);
                         refresh_named_list(hwnd); set_status(hwnd, "名前付きトークンを発行しました");
@@ -777,9 +777,18 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 ID_NAMED_DELETE => {
                     let sel = SendMessageW(GetDlgItem(hwnd, ID_NAMED_LIST), LB_GETCURSEL as u32, 0, 0);
                     if sel >= 0 {
-                        let sh = shared(); let mut toks = sh.tokens.lock().unwrap();
-                        if (sel as usize) < toks.len() { toks.remove(sel as usize); }
-                        drop(toks);
+                        let sh = shared();
+                        let removed_hash = {
+                            let mut toks = sh.tokens.lock().unwrap();
+                            if (sel as usize) < toks.len() {
+                                Some(toks.remove(sel as usize).token_hash)
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(h) = removed_hash {
+                            sh.shell_manager.kill_by_owner(&h);
+                        }
                         persist_current_auth();
                         refresh_named_list(hwnd); set_status(hwnd, "名前付きトークンを削除しました");
                     }

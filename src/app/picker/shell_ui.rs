@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use touchcursor_mcp::shell::{
-    default_key_file_for_user, is_valid_ssh_token, parse_known_hosts_fingerprint, ShellUserEntry,
+    default_key_file_for_user, is_valid_ssh_token, parse_known_hosts_fingerprint,
+    parse_whoami_user_sid, verify_strict_icacls_output, ShellUserEntry,
 };
 
 use super::*;
@@ -22,7 +23,9 @@ use crate::shell_jobs::resolve_exe_relative;
 
 pub(super) static SHELL_HWND: Mutex<Hwnd> = Mutex::new(0);
 static SHELL_LOG_LAST_SEQ: Mutex<u64> = Mutex::new(0);
-static SHELL_TOKEN_SNAPSHOT: Mutex<Vec<(String, String, Option<String>)>> = Mutex::new(Vec::new());
+static SHELL_TOKEN_SNAPSHOT: Mutex<Vec<(String, String, String, Option<String>)>> =
+    Mutex::new(Vec::new());
+static SHELL_KH_CACHE: Mutex<Option<(PathBuf, String, Option<String>)>> = Mutex::new(None);
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -117,7 +120,7 @@ fn run_hidden_cmd(exe: &Path, args: &[&str]) -> Result<std::process::Output, Str
         .map_err(|e| format!("{} 実行失敗: {}", exe.display(), e))
 }
 
-fn read_known_hosts_fingerprint(kh_path: &Path) -> Option<String> {
+fn read_known_hosts_fingerprint_uncached(kh_path: &Path) -> Option<String> {
     if !kh_path.exists() {
         return None;
     }
@@ -133,6 +136,31 @@ fn read_known_hosts_fingerprint(kh_path: &Path) -> Option<String> {
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     parse_known_hosts_fingerprint(&stdout)
+}
+
+fn read_known_hosts_fingerprint_cached(kh_path: &Path) -> Option<String> {
+    let text = match std::fs::read_to_string(kh_path) {
+        Ok(s) => s,
+        Err(_) => {
+            *SHELL_KH_CACHE.lock().unwrap() = None;
+            return None;
+        }
+    };
+    if !text.lines().any(|l| !l.trim().is_empty() && !l.trim().starts_with('#')) {
+        *SHELL_KH_CACHE.lock().unwrap() = None;
+        return None;
+    }
+    {
+        let cache = SHELL_KH_CACHE.lock().unwrap();
+        if let Some((ref p, ref prev_text, ref fp)) = *cache {
+            if p == kh_path && prev_text == &text {
+                return fp.clone();
+            }
+        }
+    }
+    let fp = read_known_hosts_fingerprint_uncached(kh_path);
+    *SHELL_KH_CACHE.lock().unwrap() = Some((kh_path.to_path_buf(), text, fp.clone()));
+    fp
 }
 
 /// 公開タブ・トレイ・シェル設定窓のシェル受付トグルと F15 状態をまとめて同期する
@@ -260,7 +288,7 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd) {
     );
 
     // 2. 名前付きトークン → OS ユーザー紐付け
-    child(dlg, "STATIC", "2. 名前付きトークンと OS ユーザーの紐付け（空＝シェル不可、保存で即反映・再起動不要）", 0, 12, 294, 536, 18, 0);
+    child(dlg, "STATIC", "2. 名前付きトークンと OS ユーザーの紐付け（空＝不可・最小権限 OS ユーザー推奨・即反映）", 0, 12, 294, 536, 18, 0);
     child(dlg, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 12, 314, 300, 78, ID_SH_TOKEN_LIST);
     child(dlg, "STATIC", "割り当てる OS ユーザー:", 0, 322, 316, 226, 18, 0);
     child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 322, 338, 150, 160, ID_SH_BIND_COMBO);
@@ -404,13 +432,16 @@ pub(super) unsafe fn refresh_shell_window(hwnd: Hwnd) {
         wide(if f15 { "設定画面のエージェント操作を許す、だが断る。" } else { "" }).as_ptr(),
     );
 
-    // F15 ガード: F15 オン中は変更系コントロールをすべて無効化
+    // F15 ガード: F15 オン中は変更系・テスト系コントロールをすべて無効化
     for id in [
         ID_SH_ENABLE,
+        ID_SH_USER_EDIT,
         ID_SH_USER_ADD,
         ID_SH_USER_DEL,
         ID_SH_KEYGEN,
         ID_SH_COPY_PUB,
+        ID_SH_TEST,
+        ID_SH_BIND_COMBO,
         ID_SH_BIND_SAVE,
         ID_SH_KH_FETCH,
         ID_SH_SHELL_COMBO,
@@ -444,8 +475,9 @@ pub(super) unsafe fn refresh_shell_window(hwnd: Hwnd) {
     SendMessageW(tlist, LB_RESETCONTENT as u32, 0, 0);
     for t in &tokens {
         let name = if t.name.is_empty() { "(無名)" } else { &t.name };
+        let tag = if t.source == "oauth" { "[OAuth]" } else { "[手動]" };
         let bound = t.shell_user.as_deref().unwrap_or("なし");
-        let label = format!("{}  →  {}", name, bound);
+        let label = format!("{} {}  →  {}", tag, name, bound);
         SendMessageW(tlist, LB_ADDSTRING as u32, 0, wide(&label).as_ptr() as isize);
     }
     let combo = GetDlgItem(hwnd, ID_SH_BIND_COMBO);
@@ -464,13 +496,20 @@ pub(super) unsafe fn refresh_shell_window(hwnd: Hwnd) {
     }
     *SHELL_TOKEN_SNAPSHOT.lock().unwrap() = tokens
         .iter()
-        .map(|t| (t.name.clone(), t.token_hash.clone(), t.shell_user.clone()))
+        .map(|t| {
+            (
+                t.name.clone(),
+                t.token_hash.clone(),
+                t.source.clone(),
+                t.shell_user.clone(),
+            )
+        })
         .collect();
     refresh_bind_combo_selection(hwnd);
 
     // 3. known_hosts 状態
     let kh_path = resolve_exe_relative(&cfg.known_hosts_file);
-    let kh_text = match read_known_hosts_fingerprint(&kh_path) {
+    let kh_text = match read_known_hosts_fingerprint_cached(&kh_path) {
         Some(fp) => format!("状態: 固定済み ({})\r\n{}", cfg.known_hosts_file, fp),
         None => format!(
             "状態: 未固定 ({})\r\n右のボタンで {}:{} のホスト鍵を取得してください",
@@ -535,7 +574,7 @@ unsafe fn handle_del_user(hwnd: Hwnd) {
     if !win32::confirm_box(
         hwnd,
         &format!(
-            "OS ユーザー「{}」をリストから削除しますか？\n（秘密鍵ファイル自体は自動削除しません。紐付いていた MCP 鍵はシェル不可になります）",
+            "OS ユーザー「{}」をリストから削除しますか？\n（秘密鍵ファイル自体は自動削除しません。紐付いていた名前付きトークンはシェル不可になり、稼働中ジョブも停止します）",
             entry.user
         ),
         "TouchCursorMCP",
@@ -547,6 +586,7 @@ unsafe fn handle_del_user(hwnd: Hwnd) {
     cfg.users.retain(|u| u.user != entry.user);
     mgr.set_users(cfg.users.clone());
     persist_shell_users(&cfg.users);
+    mgr.kill_by_user(&entry.user);
 
     // 削除したユーザーに紐付いていた名前付きトークンを解除して即時保存
     let (keys_snap, toks_snap, unbound_count) = {
@@ -573,35 +613,48 @@ unsafe fn handle_del_user(hwnd: Hwnd) {
     refresh_shell_window(hwnd);
 }
 
+fn current_user_sid() -> Result<String, String> {
+    let whoami = find_system_exe("whoami.exe");
+    let out = run_hidden_cmd(&whoami, &["/user", "/fo", "csv", "/nh"])?;
+    if !out.status.success() {
+        return Err("whoami /user の実行に失敗しました".into());
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    parse_whoami_user_sid(&stdout)
+        .ok_or_else(|| "現在ユーザーの SID を取得できませんでした".into())
+}
+
 fn apply_strict_key_acl(target: &Path, mgr: &crate::shell_jobs::ShellManager) -> Result<(), String> {
     let icacls = find_system_exe("icacls.exe");
-    let username = std::env::var("USERNAME").unwrap_or_default();
-    if username.trim().is_empty() {
-        return Err("環境変数 USERNAME が取得できませんでした".into());
-    }
-    let principal = match std::env::var("USERDOMAIN") {
-        Ok(dom) if !dom.trim().is_empty() => format!("{}\\{}", dom.trim(), username.trim()),
-        _ => username.trim().to_string(),
-    };
-    let grant_user = format!("{}:(F)", principal);
+    let sid = current_user_sid()?;
+    let grant_user = format!("*{}:(F)", sid);
     let target_str = target.to_string_lossy().to_string();
+    // 既存の明示 ACE を掃除するため、まず継承リセットしてから継承削除＋2件のみ付与する
+    let reset_out = run_hidden_cmd(&icacls, &[&target_str, "/reset"])?;
+    if !reset_out.status.success() {
+        let err = String::from_utf8_lossy(&reset_out.stderr);
+        let out_s = String::from_utf8_lossy(&reset_out.stdout);
+        return Err(format!("icacls /reset 失敗: {} {}", out_s.trim(), err.trim()));
+    }
     let out = run_hidden_cmd(
         &icacls,
-        &[&target_str, "/inheritance:r", "/grant:r", &grant_user, "SYSTEM:(F)"],
+        &[&target_str, "/inheritance:r", "/grant:r", &grant_user, "*S-1-5-18:(F)"],
     )?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let out_s = String::from_utf8_lossy(&out.stdout);
         return Err(format!("icacls 失敗: {} {}", out_s.trim(), err.trim()));
     }
-    // 検証: BUILTIN\Users / Authenticated Users が残っていないこと
+    // 言語非依存で ACE 行数 (2 件のみ) と広すぎるグループの不在を検証する
     let verify = run_hidden_cmd(&icacls, &[&target_str])?;
-    let v_out = String::from_utf8_lossy(&verify.stdout);
-    let low = v_out.to_ascii_lowercase();
-    if low.contains("builtin\\users") || low.contains("authenticated users") || low.contains("everyone") {
-        return Err(format!("ACL 検証失敗: 広すぎる権限が残っています ({})", target_str));
+    if !verify.status.success() {
+        return Err(format!("ACL 検証コマンド失敗 ({})", target_str));
     }
-    mgr.push_shell_log(&format!("ACL 設定・検証OK ({} + SYSTEM のみ): {}", principal, target_str));
+    let v_out = String::from_utf8_lossy(&verify.stdout);
+    if let Err(reason) = verify_strict_icacls_output(&v_out) {
+        return Err(format!("ACL 検証失敗 ({}): {}", target_str, reason));
+    }
+    mgr.push_shell_log(&format!("ACL 設定・検証OK ({} + SYSTEM のみ): {}", sid, target_str));
     Ok(())
 }
 
@@ -626,8 +679,6 @@ unsafe fn handle_keygen(hwnd: Hwnd) {
         ) {
             return;
         }
-        let _ = std::fs::remove_file(&key_path);
-        let _ = std::fs::remove_file(&pub_path);
     }
     let mgr = &shared().shell_manager;
     if let Some(parent) = key_path.parent() {
@@ -643,34 +694,60 @@ unsafe fn handle_keygen(hwnd: Hwnd) {
             return;
         }
     }
+    // 既存鍵を失わないよう一時パスに生成＋厳格ACL＋読取確認してから置換する
+    let tmp_key = resolve_exe_relative(&format!("{}.new", entry.key_file));
+    let tmp_pub = resolve_exe_relative(&format!("{}.new.pub", entry.key_file));
+    let _ = std::fs::remove_file(&tmp_key);
+    let _ = std::fs::remove_file(&tmp_pub);
+
     let keygen = find_system_exe("ssh-keygen.exe");
-    let key_str = key_path.to_string_lossy().to_string();
+    let tmp_key_str = tmp_key.to_string_lossy().to_string();
     let comment = format!("TouchCursorMCP-{}", entry.user);
-    let out = match run_hidden_cmd(&keygen, &["-t", "ed25519", "-N", "", "-C", &comment, "-f", &key_str]) {
+    let out = match run_hidden_cmd(&keygen, &["-t", "ed25519", "-N", "", "-C", &comment, "-f", &tmp_key_str]) {
         Ok(o) => o,
         Err(e) => {
+            let _ = std::fs::remove_file(&tmp_key);
+            let _ = std::fs::remove_file(&tmp_pub);
             mgr.push_shell_log(&e);
             win32::error_box(hwnd, &e, "TouchCursorMCP");
             return;
         }
     };
     if !out.status.success() {
+        let _ = std::fs::remove_file(&tmp_key);
+        let _ = std::fs::remove_file(&tmp_pub);
         let err = String::from_utf8_lossy(&out.stderr);
         let msg = format!("ssh-keygen 失敗: {}", err.trim());
         mgr.push_shell_log(&msg);
         win32::error_box(hwnd, &msg, "TouchCursorMCP");
         return;
     }
-    if let Err(e) = apply_strict_key_acl(&key_path, mgr) {
-        let _ = std::fs::remove_file(&key_path);
-        let _ = std::fs::remove_file(&pub_path);
+    if let Err(e) = apply_strict_key_acl(&tmp_key, mgr) {
+        let _ = std::fs::remove_file(&tmp_key);
+        let _ = std::fs::remove_file(&tmp_pub);
         mgr.push_shell_log(&e);
         win32::error_box(hwnd, &e, "TouchCursorMCP");
         return;
     }
-    // 所有者本人が読めることを実読取で確認
-    if let Err(e) = std::fs::File::open(&key_path) {
+    if let Err(e) = std::fs::File::open(&tmp_key) {
+        let _ = std::fs::remove_file(&tmp_key);
+        let _ = std::fs::remove_file(&tmp_pub);
         let msg = format!("生成した秘密鍵の読取確認に失敗しました: {}", e);
+        mgr.push_shell_log(&msg);
+        win32::error_box(hwnd, &msg, "TouchCursorMCP");
+        return;
+    }
+    if let Err(e) = std::fs::rename(&tmp_key, &key_path) {
+        let _ = std::fs::remove_file(&tmp_key);
+        let _ = std::fs::remove_file(&tmp_pub);
+        let msg = format!("秘密鍵の配置に失敗しました: {}", e);
+        mgr.push_shell_log(&msg);
+        win32::error_box(hwnd, &msg, "TouchCursorMCP");
+        return;
+    }
+    if let Err(e) = std::fs::rename(&tmp_pub, &pub_path) {
+        let _ = std::fs::remove_file(&tmp_pub);
+        let msg = format!("公開鍵の配置に失敗しました: {}", e);
         mgr.push_shell_log(&msg);
         win32::error_box(hwnd, &msg, "TouchCursorMCP");
         return;
@@ -704,6 +781,9 @@ unsafe fn handle_copy_pubkey(hwnd: Hwnd) {
 }
 
 unsafe fn handle_connection_test(hwnd: Hwnd) {
+    if *shared().allow_settings_operation.lock().unwrap() {
+        return;
+    }
     let Some(entry) = selected_os_user(hwnd) else {
         win32::info_box(hwnd, "テストする OS ユーザーを選択してください。", "TouchCursorMCP");
         return;
@@ -748,10 +828,41 @@ unsafe fn handle_bind_save(hwnd: Hwnd) {
         }
     }
 
+    // スナップショットの token_hash で一意特定し、行番号ズレによる誤紐付けを防ぐ
+    let Some((snap_name, target_hash, snap_source, _)) = SHELL_TOKEN_SNAPSHOT
+        .lock()
+        .unwrap()
+        .get(tsel as usize)
+        .cloned()
+    else {
+        refresh_shell_window(hwnd);
+        return;
+    };
+    if snap_source == "oauth" && new_user.is_some() {
+        let u_disp = new_user.as_deref().unwrap_or("");
+        if !win32::confirm_box(
+            hwnd,
+            &format!(
+                "「{}」は OAuth 2.1 で自動発行されたトークンです。\n本当に OS ユーザー「{}」でのシェル実行を許可しますか？",
+                snap_name, u_disp
+            ),
+            "TouchCursorMCP",
+        ) {
+            return;
+        }
+    }
+
     let (keys_snap, toks_snap, log_msg) = {
         let s = shared();
         let mut toks = s.tokens.lock().unwrap();
-        let Some(entry) = toks.get_mut(tsel as usize) else {
+        let Some(entry) = toks.iter_mut().find(|t| t.token_hash == target_hash) else {
+            drop(toks);
+            win32::info_box(
+                hwnd,
+                "トークン一覧が更新されました。対象を選び直してから保存してください。",
+                "TouchCursorMCP",
+            );
+            refresh_shell_window(hwnd);
             return;
         };
         let old_disp = entry.shell_user.clone().unwrap_or_else(|| "なし".into());
@@ -784,13 +895,13 @@ unsafe fn handle_fetch_known_hosts(hwnd: Hwnd) {
     let mgr = &shared().shell_manager;
     let cfg = mgr.get_config();
     let kh_path = resolve_exe_relative(&cfg.known_hosts_file);
-    let old_fp = read_known_hosts_fingerprint(&kh_path);
+    let old_fp = read_known_hosts_fingerprint_uncached(&kh_path);
 
     let keyscan = find_system_exe("ssh-keyscan.exe");
     let port_str = cfg.ssh_port.to_string();
     let out = match run_hidden_cmd(
         &keyscan,
-        &["-p", &port_str, "-t", "ed25519,ecdsa,rsa", &cfg.ssh_host],
+        &["-T", "3", "-p", &port_str, "-t", "ed25519,ecdsa,rsa", &cfg.ssh_host],
     ) {
         Ok(o) => o,
         Err(e) => {
@@ -828,7 +939,7 @@ unsafe fn handle_fetch_known_hosts(hwnd: Hwnd) {
         win32::error_box(hwnd, &msg, "TouchCursorMCP");
         return;
     }
-    let new_fp = read_known_hosts_fingerprint(&tmp_path).unwrap_or_else(|| "(指紋取得不可)".into());
+    let new_fp = read_known_hosts_fingerprint_uncached(&tmp_path).unwrap_or_else(|| "(指紋取得不可)".into());
     let _ = std::fs::remove_file(&tmp_path);
 
     let prompt = match &old_fp {
@@ -849,12 +960,13 @@ unsafe fn handle_fetch_known_hosts(hwnd: Hwnd) {
         mgr.push_shell_log("ホスト鍵の固定をキャンセルしました");
         return;
     }
-    if let Err(e) = std::fs::write(&kh_path, &content) {
+    if let Err(e) = crate::config::write_atomic(&kh_path, &content, "kh.tmp") {
         let msg = format!("known_hosts 書き込み失敗: {}", e);
         mgr.push_shell_log(&msg);
         win32::error_box(hwnd, &msg, "TouchCursorMCP");
         return;
     }
+    *SHELL_KH_CACHE.lock().unwrap() = None;
     let msg = format!("ホスト鍵を固定しました ({}:{}): {}", cfg.ssh_host, cfg.ssh_port, new_fp);
     log_line(&msg);
     mgr.push_shell_log(&msg);
@@ -901,12 +1013,19 @@ pub(super) unsafe extern "system" fn shell_dialog_proc(
         WM_TIMER => {
             if w == SHELL_TIMER_ID {
                 refresh_shell_log_if_needed(hwnd, false);
-                let cur: Vec<(String, String, Option<String>)> = shared()
+                let cur: Vec<(String, String, String, Option<String>)> = shared()
                     .tokens
                     .lock()
                     .unwrap()
                     .iter()
-                    .map(|t| (t.name.clone(), t.token_hash.clone(), t.shell_user.clone()))
+                    .map(|t| {
+                        (
+                            t.name.clone(),
+                            t.token_hash.clone(),
+                            t.source.clone(),
+                            t.shell_user.clone(),
+                        )
+                    })
                     .collect();
                 if *SHELL_TOKEN_SNAPSHOT.lock().unwrap() != cur {
                     refresh_shell_window(hwnd);

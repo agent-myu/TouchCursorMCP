@@ -340,8 +340,61 @@ pub fn parse_known_hosts_fingerprint(keygen_stdout: &str) -> Option<String> {
     if fps.is_empty() {
         None
     } else {
+        fps.sort();
+        fps.dedup();
         Some(fps.join(" / "))
     }
+}
+
+/// `whoami /user /fo csv /nh` の出力から現在ユーザーの Windows SID (`S-1-...`) を抽出する
+pub fn parse_whoami_user_sid(output: &str) -> Option<String> {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((_, rest)) = trimmed.rsplit_once(',') else {
+            continue;
+        };
+        let sid = rest.trim().trim_matches('"').trim();
+        if sid.starts_with("S-1-")
+            && sid.len() >= 8
+            && sid.chars().all(|c| c.is_ascii_digit() || c == 'S' || c == '-')
+        {
+            return Some(sid.to_string());
+        }
+    }
+    None
+}
+
+/// `icacls <target>` の出力が「指定 2 プリンシパルのみ・危険グループ不在」かを言語非依存に検証する
+pub fn verify_strict_icacls_output(output: &str) -> Result<(), String> {
+    let mut ace_lines: Vec<&str> = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(pos) = trimmed.rfind(":(") {
+            let principal_part = trimmed[..pos].to_ascii_lowercase();
+            if principal_part.contains("builtin\\users")
+                || principal_part.contains("authenticated users")
+                || principal_part.contains("everyone")
+                || principal_part.contains("builtin\\administrators")
+                || principal_part.contains("\\users")
+            {
+                return Err(format!("broad principal remains in ACL: {}", trimmed));
+            }
+            ace_lines.push(trimmed);
+        }
+    }
+    if ace_lines.len() != 2 {
+        return Err(format!(
+            "unexpected ACL entry count (expected 2, got {})",
+            ace_lines.len()
+        ));
+    }
+    Ok(())
 }
 
 /// 親 (リスナー) → ワーカー (`--shell-helper`) への stdin JSON 入力
@@ -733,6 +786,22 @@ impl JobBuffer {
             .map_or(false, |j| j.status == JobStatus::Cancelled)
     }
 
+    pub fn running_job_ids_by_user(&self, shell_user: &str) -> Vec<String> {
+        self.jobs
+            .values()
+            .filter(|j| j.status == JobStatus::Running && j.shell_user == shell_user)
+            .map(|j| j.job_id.clone())
+            .collect()
+    }
+
+    pub fn running_job_ids_by_owner(&self, owner_key_id: &str) -> Vec<String> {
+        self.jobs
+            .values()
+            .filter(|j| j.status == JobStatus::Running && j.owner_key_id == owner_key_id)
+            .map(|j| j.job_id.clone())
+            .collect()
+    }
+
     pub fn mark_error(&mut self, job_id: &str, msg: String, now_secs: u64) {
         if let Some(rec) = self.jobs.get_mut(job_id) {
             if rec.status == JobStatus::Cancelled {
@@ -934,7 +1003,7 @@ mod tests {
     }
 
     #[test]
-    fn shell_caller_authorization_enforces_key_and_shell_user() {
+    fn shell_caller_authorization_enforces_bearer_and_shell_user() {
         // 1. 鍵 + 有効な shell_user → 許可
         let ok = authorize_shell_caller(
             true,
@@ -998,13 +1067,32 @@ mod tests {
     }
 
     #[test]
-    fn parse_known_hosts_fingerprint_extracts_sha256() {
-        let sample = "256 SHA256:abcdef123456 127.0.0.1 (ED25519)\n";
+    fn parse_known_hosts_fingerprint_extracts_and_normalizes_sha256() {
+        let sample = "3072 SHA256:zzzzzz999999 127.0.0.1 (RSA)\n256 SHA256:abcdef123456 127.0.0.1 (ED25519)\n256 SHA256:abcdef123456 127.0.0.1 (ED25519)\n";
         assert_eq!(
             parse_known_hosts_fingerprint(sample),
-            Some("SHA256:abcdef123456 (ED25519)".into())
+            Some("SHA256:abcdef123456 (ED25519) / SHA256:zzzzzz999999 (RSA)".into())
         );
         assert_eq!(parse_known_hosts_fingerprint(""), None);
+    }
+
+    #[test]
+    fn whoami_sid_and_strict_icacls_verification() {
+        let who = "\"DESKTOP\\myu\",\"S-1-5-21-1234567890-111111111-222222222-1001\"\r\n";
+        assert_eq!(
+            parse_whoami_user_sid(who),
+            Some("S-1-5-21-1234567890-111111111-222222222-1001".into())
+        );
+        assert_eq!(parse_whoami_user_sid("garbage"), None);
+
+        let ok_acl = "C:\\path\\key DESKTOP\\myu:(F)\r\n            NT AUTHORITY\\SYSTEM:(F)\r\n\r\n1 個のファイルが正常に処理されました\r\n";
+        assert!(verify_strict_icacls_output(ok_acl).is_ok());
+
+        let extra_acl = "C:\\path\\key DESKTOP\\myu:(F)\r\n            NT AUTHORITY\\SYSTEM:(F)\r\n            DESKTOP\\other:(R)\r\n";
+        assert!(verify_strict_icacls_output(extra_acl).is_err());
+
+        let broad_acl = "C:\\path\\key BUILTIN\\Users:(RX)\r\n            NT AUTHORITY\\SYSTEM:(F)\r\n";
+        assert!(verify_strict_icacls_output(broad_acl).is_err());
     }
 
     #[test]
