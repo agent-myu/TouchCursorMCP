@@ -124,7 +124,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     }
                 }
                 HOTKEY_ID_START => start_sharing_last(hwnd),
-                HOTKEY_ID_REGION => region_select_action(hwnd),
+                HOTKEY_ID_REGION => region_select_action(),
                 HOTKEY_ID_CAPTURE => toggle_capture_included(hwnd),
                 // 設定窓を前面化 (トレイ常駐で隠れていれば復帰、
                 // 最小化なら復元。bring_to_front が両方やる)
@@ -146,7 +146,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
         }
         WM_APP_PIN_CLEAR => {
             // get_pins clear=true からの依頼 (データは消し済み)
-            clear_all_pins(hwnd);
+            clear_all_pins();
             0
         }
         WM_APP_FLASH => {
@@ -253,7 +253,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 && s.scope.lock().unwrap().as_str() == "region"
             {
                 if let Some(r) = region {
-                    clear_all_pins(hwnd);
+                    clear_all_pins();
                     close_callout();
                     s.scope_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let saved = scope::SavedScope {
@@ -487,7 +487,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         *s.scope.lock().unwrap() = "screen".to_string();
                         *s.shared_hwnd.lock().unwrap() = None;
                     }
-                    clear_all_pins(hwnd);
+                    clear_all_pins();
                     s.sharing.store(true, std::sync::atomic::Ordering::SeqCst);
                     s.scope_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     set_sharing_ui(hwnd, true);
@@ -682,7 +682,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         stop_sharing(hwnd);
                     }
                 }
-                ID_HK_EXEC_REGION => region_select_action(hwnd),
+                ID_HK_EXEC_REGION => region_select_action(),
                 ID_HK_EXEC_CLEAR => clear_pins_and_callouts(hwnd),
                 ID_HK_EXEC_CAPTURE => toggle_capture_included(hwnd),
                 ID_HK_EXEC_UIA_READ => {
@@ -866,7 +866,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     let n = GetWindowTextW(edit, buf.as_mut_ptr(), buf.len() as i32);
                     if n > 0 {
                         let text = String::from_utf16_lossy(&buf[..n as usize]);
-                        if set_clipboard_text(hwnd, &text) {
+                        if set_clipboard_text(&text) {
                             set_status(hwnd, "トークンをコピーしました");
                         } else {
                             set_status(hwnd, "コピーに失敗しました");

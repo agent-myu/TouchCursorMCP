@@ -1117,7 +1117,7 @@ pub(super) unsafe fn begin_pin_select(hwnd: Hwnd) {
 
 /// ピン窓を全部閉じ、データも空にする (id 連番は継続)
 /// (共有停止・範囲変更・全消し・get_pins clear で共用)
-pub(super) unsafe fn clear_all_pins(_hwnd: Hwnd) {
+pub(super) unsafe fn clear_all_pins() {
     *PIN_ANCHOR_HIDDEN.lock().unwrap() = false;
     let all: Vec<(Hwnd, Hwnd, (bool, bool))> = PIN_WINDOWS.lock().unwrap().drain().map(|(_, v)| v).collect();
     shared().clear_pins_data();
@@ -1562,7 +1562,7 @@ pub(super) unsafe fn sync_pin_anchors() {
     // 1回だけ引いて使い回す (TOCTOU 回避)
     let Some(wr) = win32::window_rect(ah) else {
         // 共有窓が消えたらピンも全部消す
-        clear_all_pins(*MAIN_HWND.lock().unwrap());
+        clear_all_pins();
         return;
     };
     let windows: Vec<(u32, Hwnd, Hwnd)> = PIN_WINDOWS.lock().unwrap().iter()

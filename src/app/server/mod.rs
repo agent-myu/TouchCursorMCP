@@ -14,6 +14,17 @@ mod oauth;
 #[allow(unused_imports)]
 pub use mcp::{handle_rpc, Caller};
 
+/// HTTP ハンドラ群で共有するパース済みリクエスト情報
+pub(super) struct HttpRequest<'a> {
+    pub method: &'a str,
+    pub path: &'a str,
+    pub path_only: &'a str,
+    pub query: &'a str,
+    pub headers: &'a [(String, String)],
+    pub body: &'a [u8],
+    pub peer: &'a str,
+}
+
 /// 現在時刻の UNIX 秒 (取得できなければ 0)
 pub(super) fn now_unix_secs() -> u64 {
     std::time::SystemTime::now()
@@ -226,10 +237,6 @@ fn read_request_head(
     Some((head, body_prefix))
 }
 
-/// 公開口の Bearer チェック。通れば Some(true)、標準口なら
-/// Some(false)、拒否応答を書いたら None。
-/// /oauth/* は未認証でも通す (承認ダイアログが守る)
-#[allow(clippy::too_many_arguments)]
 fn is_known_key_id(shared: &Shared, key_b64: &str) -> bool {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let Ok(raw) = STANDARD.decode(key_b64.trim()) else {
@@ -246,19 +253,18 @@ fn is_known_key_id(shared: &Shared, key_b64: &str) -> bool {
         .any(|e| e.key.to_bytes() == arr)
 }
 
+/// 公開口の Bearer チェック。通れば Some(Some(トークン名))、
+/// 署名ヘッダまたは標準口なら Some(None)、拒否応答を書いたら None。
+/// /oauth/* は未認証でも通す (承認ダイアログが守る)
 fn check_bearer(
     shared: &Shared,
     stream: &mut TcpStream,
     profile: &ListenerProfile,
-    method: &str,
-    path: &str,
-    path_only: &str,
-    headers: &[(String, String)],
-    peer: &str,
+    req: &HttpRequest<'_>,
 ) -> Option<Option<String>> {
     let mut bearer_name: Option<String> = None;
     if profile.allow_bearer {
-        let bearer_presented = Some(find_header(&headers, "authorization"))
+        let bearer_presented = Some(find_header(req.headers, "authorization"))
             .and_then(|v| v.trim().strip_prefix("Bearer ").map(|t| t.trim().to_string()))
             .filter(|v| !v.is_empty());
         let token_name = bearer_presented.as_deref().and_then(|t| {
@@ -274,9 +280,9 @@ fn check_bearer(
             bearer_name = Some(label);
         }
         let has_sig = profile.allow_signature
-            && !find_header(headers, "x-signature").trim().is_empty()
-            && is_known_key_id(shared, &find_header(headers, "x-key-id"));
-        if bearer_name.is_none() && !has_sig && !path_only.starts_with("/oauth/") {
+            && !find_header(req.headers, "x-signature").trim().is_empty()
+            && is_known_key_id(shared, &find_header(req.headers, "x-key-id"));
+        if bearer_name.is_none() && !has_sig && !req.path_only.starts_with("/oauth/") {
             // 拒否のたびにログを出すと、インターネット側の
             // スキャンでログ欄とコンソールが埋まってしまう。
             // 最初の 1 件だけ詳細を出し、以降は窓 (60 秒) 内の
@@ -290,9 +296,9 @@ fn check_bearer(
                 RefusalLogEvent::First | RefusalLogEvent::Summary(_) => {
                     let detail = format!(
                         "{} {} from {}",
-                        sanitize_for_log(&method, 16),
-                        sanitize_for_log(&path, 64),
-                        peer
+                        sanitize_for_log(req.method, 16),
+                        sanitize_for_log(req.path, 64),
+                        req.peer
                     );
                     if let RefusalLogEvent::Summary(n) = event {
                         log_line(&format!(
@@ -308,7 +314,7 @@ fn check_bearer(
                 RefusalLogEvent::Suppressed => {}
             }
             // Host は WWW-Authenticate へ埋め込むので、形を絞る
-            let host = find_header(&headers, "host").trim().to_string();
+            let host = find_header(req.headers, "host").trim().to_string();
             if !touchcursor_mcp::netprofile::valid_host_header(&host) {
                 respond_cors(stream, "400 Bad Request", b"invalid host", "text/plain");
                 return None;
@@ -362,25 +368,26 @@ pub fn handle_conn(
     // 公開口は Bearer 認証のみ: 名前付きトークン (手動発行・
     // OAuth 発行) が合わない接続は、/health を含めて何も
     // 見せずに落とす (存在自体を隠すのが役目)
-    let (path_only, query) = match path.split_once('?') { Some((p,q))=>(p.to_string(),q.to_string()), None=>(path.clone(),String::new()) };
+    let (path_only, query) = path.split_once('?').unwrap_or((&path, ""));
+    let req = HttpRequest {
+        method: &method,
+        path: &path,
+        path_only,
+        query,
+        headers: &headers,
+        // 本文読み取り前は空のプレースホルダ。本文依存の処理へ渡さない
+        body: &[],
+        peer: &peer,
+    };
     // CORS プリフライトと Discovery は Bearer チェックより前
-    if oauth::handle_preflight_and_discovery(&mut stream, profile, &method, &path_only, &headers) {
+    if oauth::handle_preflight_and_discovery(&mut stream, profile, &req) {
         return;
     }
-    let Some(bearer_name) = check_bearer(
-        &shared,
-        &mut stream,
-        profile,
-        &method,
-        &path,
-        &path_only,
-        &headers,
-        &peer,
-    ) else {
+    let Some(bearer_name) = check_bearer(&shared, &mut stream, profile, &req) else {
         return;
     };
     if method == "GET" && path == "/health" {
-        mcp::handle_health(&shared, &mut stream, profile, &method, &path, &headers, bearer_name.as_deref());
+        mcp::handle_health(&shared, &mut stream, profile, &req, bearer_name.as_deref());
         return;
     }
     // Origin 検証 (DNS リバインディング防止)。ブラウザ由来の
@@ -451,38 +458,29 @@ pub fn handle_conn(
         }
     }
 
+    let req = HttpRequest { body: &body, ..req };
     if profile.is_public && path_only.starts_with("/oauth/") {
-        oauth::handle_oauth(&shared, &mut stream, &method, &path_only, &query, &body, &peer);
+        oauth::handle_oauth(&shared, &mut stream, &req);
         return;
     }
-    mcp::handle_mcp_post(
-        &shared,
-        &mut stream,
-        profile,
-        &method,
-        &path,
-        &headers,
-        &body,
-        &peer,
-        has_signature,
-        bearer_name.as_deref(),
-    );
+    mcp::handle_mcp_post(&shared, &mut stream, profile, &req, has_signature, bearer_name.as_deref());
 }
 
 /// 標準口の待ち受け (従来どおり)
 pub fn run_server(shared: Arc<Shared>) {
     let profile = ListenerProfile::main(&shared.bind, shared.port);
-    serve(shared, profile, true);
+    serve(shared, profile);
 }
 
 /// 公開口の待ち受け（標準MCPクライアント用。プロファイルは
 /// 127.0.0.1 bind + Bearer 必須 + ペアリング不可)
 pub fn run_public_server(shared: Arc<Shared>) {
     let profile = ListenerProfile::public(shared.public_port);
-    serve(shared, profile, false);
+    serve(shared, profile);
 }
 
-fn serve(shared: Arc<Shared>, profile: ListenerProfile, is_main: bool) {
+fn serve(shared: Arc<Shared>, profile: ListenerProfile) {
+    let is_main = !profile.is_public;
     let addr = format!("{}:{}", profile.bind, profile.port);
     // バインドは少し粘る: 自己再起動 (更新の適用) では、後継
     // プロセスが先代の終了を待たずに上がってくるため、先代が

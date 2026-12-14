@@ -123,6 +123,34 @@ pub fn walk_window(
     }
 }
 
+/// タイムアウト後の暴走防止 (H-3) 用の実行時ガード。
+/// 呼び出し側が timeout で諦めた後もワーカーは走り続けるため、
+/// 走査中と実行直前に「期限内か・共有と許可が生きているか」を確認する
+pub struct ExecGuard {
+    pub timeout: Duration,
+    pub deadline: Instant,
+    pub still_allowed: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+/// `ui_invoke` の実行パラメータ
+pub struct InvokeRequest<'a> {
+    pub hwnd: i64,
+    pub query: &'a uia::TargetQuery,
+    pub action: uia::InvokeAction,
+    pub value: Option<&'a str>,
+    pub region: Option<uia::UiRect>,
+    pub move_req: Option<uia::MoveRequest>,
+    pub dest_limit: Option<uia::UiRect>,
+}
+
+/// `ui_text` の実行パラメータ
+pub struct ReadTextRequest<'a> {
+    pub hwnd: i64,
+    pub query: &'a uia::TargetQuery,
+    pub max_chars: i32,
+    pub region: Option<uia::UiRect>,
+}
+
 /// ui_invoke 用: 対象要素をその場で引き直し、パターンを実行
 /// する。region が Some のときは、中心がその矩形の中にある
 /// 要素だけを候補にする (region scope の中心ルール)。
@@ -130,52 +158,22 @@ pub fn walk_window(
 /// region / monitor scope での行き先の制限矩形 (移動後の
 /// 中心がその中になければ拒否する)。
 ///
-/// deadline と still_allowed はタイムアウト後の暴走防止
+/// guard (deadline と still_allowed) はタイムアウト後の暴走防止
 /// (H-3): 呼び出し側が timeout で諦めた後もワーカーは
 /// 走り続けるため、走査中とパターン実行直前に「期限内か・
 /// 共有と UIA 操作許可がまだ生きているか」を確認し、
 /// どちらかが切れていたら実行せずに中断する
 pub fn invoke_on_element(
-    hwnd: i64,
-    query: &uia::TargetQuery,
-    action: uia::InvokeAction,
-    value: Option<&str>,
-    timeout: Duration,
-    region: Option<uia::UiRect>,
-    move_req: Option<uia::MoveRequest>,
-    dest_limit: Option<uia::UiRect>,
-    deadline: Instant,
-    still_allowed: Arc<dyn Fn() -> bool + Send + Sync>,
+    req: InvokeRequest<'_>,
+    guard: ExecGuard,
 ) -> Result<InvokeOutcome, String> {
     #[cfg(windows)]
     {
-        win::invoke_on_element(
-            hwnd,
-            query,
-            action,
-            value,
-            timeout,
-            region,
-            move_req,
-            dest_limit,
-            deadline,
-            still_allowed,
-        )
+        win::invoke_on_element(req, guard)
     }
     #[cfg(not(windows))]
     {
-        let _ = (
-            hwnd,
-            query,
-            action,
-            value,
-            timeout,
-            region,
-            move_req,
-            dest_limit,
-            deadline,
-            still_allowed,
-        );
+        let _ = (req, guard);
         Err("UI Automation is only available on Windows".into())
     }
 }
@@ -184,21 +182,16 @@ pub fn invoke_on_element(
 /// (無ければ ValuePattern) で本文を読む。パスワード欄は拒否。
 /// 門番は UIA 読取のみ (操作チェック不要)
 pub fn read_text_on_element(
-    hwnd: i64,
-    query: &uia::TargetQuery,
-    max_chars: i32,
-    timeout: Duration,
-    region: Option<uia::UiRect>,
-    deadline: Instant,
-    still_allowed: Arc<dyn Fn() -> bool + Send + Sync>,
+    req: ReadTextRequest<'_>,
+    guard: ExecGuard,
 ) -> Result<TextOutcome, String> {
     #[cfg(windows)]
     {
-        win::read_text_on_element(hwnd, query, max_chars, timeout, region, deadline, still_allowed)
+        win::read_text_on_element(req, guard)
     }
     #[cfg(not(windows))]
     {
-        let _ = (hwnd, query, max_chars, timeout, region, deadline, still_allowed);
+        let _ = (req, guard);
         Err("UI Automation is only available on Windows".into())
     }
 }
@@ -542,43 +535,48 @@ mod win {
         }
     }
 
-    pub fn invoke_on_element(
+    struct OwnedInvoke {
         hwnd: i64,
-        query: &uia::TargetQuery,
+        query: uia::TargetQuery,
         action: uia::InvokeAction,
-        value: Option<&str>,
-        timeout: Duration,
+        value: Option<String>,
         region: Option<uia::UiRect>,
         move_req: Option<uia::MoveRequest>,
         dest_limit: Option<uia::UiRect>,
-        deadline: Instant,
-        still_allowed: Arc<dyn Fn() -> bool + Send + Sync>,
+    }
+
+    struct OwnedReadText {
+        hwnd: i64,
+        query: uia::TargetQuery,
+        max_chars: i32,
+        region: Option<uia::UiRect>,
+    }
+
+    pub fn invoke_on_element(
+        req: InvokeRequest<'_>,
+        exec_guard: ExecGuard,
     ) -> Result<InvokeOutcome, String> {
         // ワーカー枠が無ければ spawn せず busy として即返す (H-3)
-        let Some(guard) = try_acquire_worker() else {
+        let Some(worker_guard) = try_acquire_worker() else {
             return Err(
                 "UI Automation is busy (too many concurrent UIA operations); try again shortly"
                     .into(),
             );
         };
         let (tx, rx) = mpsc::channel::<Result<InvokeOutcome, String>>();
-        let query = query.clone();
-        let value = value.map(|v| v.to_string());
+        let timeout = exec_guard.timeout;
+        let owned = OwnedInvoke {
+            hwnd: req.hwnd,
+            query: req.query.clone(),
+            action: req.action,
+            value: req.value.map(|v| v.to_string()),
+            region: req.region,
+            move_req: req.move_req,
+            dest_limit: req.dest_limit,
+        };
         std::thread::spawn(move || {
-            let _guard = guard;
-            let result = unsafe {
-                do_invoke(
-                    hwnd,
-                    &query,
-                    action,
-                    value.as_deref(),
-                    region,
-                    move_req,
-                    dest_limit,
-                    deadline,
-                    &still_allowed,
-                )
-            };
+            let _guard = worker_guard;
+            let result = unsafe { do_invoke(&owned, &exec_guard) };
             let _ = tx.send(result);
         });
         match rx.recv_timeout(timeout) {
@@ -590,29 +588,27 @@ mod win {
         }
     }
 
-
     pub fn read_text_on_element(
-        hwnd: i64,
-        query: &uia::TargetQuery,
-        max_chars: i32,
-        timeout: Duration,
-        region: Option<uia::UiRect>,
-        deadline: Instant,
-        still_allowed: Arc<dyn Fn() -> bool + Send + Sync>,
+        req: ReadTextRequest<'_>,
+        exec_guard: ExecGuard,
     ) -> Result<TextOutcome, String> {
-        let Some(guard) = try_acquire_worker() else {
+        let Some(worker_guard) = try_acquire_worker() else {
             return Err(
                 "UI Automation is busy (too many concurrent UIA operations); try again shortly"
                     .into(),
             );
         };
         let (tx, rx) = mpsc::channel::<Result<TextOutcome, String>>();
-        let query = query.clone();
+        let timeout = exec_guard.timeout;
+        let owned = OwnedReadText {
+            hwnd: req.hwnd,
+            query: req.query.clone(),
+            max_chars: req.max_chars,
+            region: req.region,
+        };
         std::thread::spawn(move || {
-            let _guard = guard;
-            let result = unsafe {
-                do_read_text(hwnd, &query, max_chars, region, deadline, &still_allowed)
-            };
+            let _guard = worker_guard;
+            let result = unsafe { do_read_text(&owned, &exec_guard) };
             let _ = tx.send(result);
         });
         match rx.recv_timeout(timeout) {
@@ -622,14 +618,12 @@ mod win {
     }
 
     unsafe fn do_read_text(
-        hwnd: i64,
-        query: &uia::TargetQuery,
-        max_chars: i32,
-        region: Option<uia::UiRect>,
-        deadline: Instant,
-        still_allowed: &Arc<dyn Fn() -> bool + Send + Sync>,
+        req: &OwnedReadText,
+        guard: &ExecGuard,
     ) -> Result<TextOutcome, String> {
-        let cancelled = || Instant::now() >= deadline || !still_allowed();
+        let OwnedReadText { hwnd, query, max_chars, region } = req;
+        let (hwnd, max_chars, region) = (*hwnd, *max_chars, *region);
+        let cancelled = || Instant::now() >= guard.deadline || !(guard.still_allowed)();
         if cancelled() {
             return Err("ui_text was cancelled (timed out or permission revoked)".into());
         }
@@ -730,20 +724,16 @@ mod win {
     }
 
     unsafe fn do_invoke(
-        hwnd: i64,
-        query: &uia::TargetQuery,
-        action: uia::InvokeAction,
-        value: Option<&str>,
-        region: Option<uia::UiRect>,
-        move_req: Option<uia::MoveRequest>,
-        dest_limit: Option<uia::UiRect>,
-        deadline: Instant,
-        still_allowed: &Arc<dyn Fn() -> bool + Send + Sync>,
+        req: &OwnedInvoke,
+        guard: &ExecGuard,
     ) -> Result<InvokeOutcome, String> {
+        let OwnedInvoke { hwnd, query, action, value, region, move_req, dest_limit } = req;
+        let (hwnd, action, value, region, move_req, dest_limit) =
+            (*hwnd, *action, value.as_deref(), *region, *move_req, *dest_limit);
         // 期限切れ・許可取り消しの判定 (H-3)。呼び出し側が
         // タイムアウトで諦めた後や、持ち主が共有/UIA 操作を
         // 切った後にパターンを実行しないための門番
-        let cancelled = || Instant::now() >= deadline || !still_allowed();
+        let cancelled = || Instant::now() >= guard.deadline || !(guard.still_allowed)();
         if cancelled() {
             return Err(
                 "ui_invoke was cancelled before execution (timed out or permission revoked)"

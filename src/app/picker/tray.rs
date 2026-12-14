@@ -702,7 +702,7 @@ pub(super) unsafe fn set_allow_settings_operation(hwnd: Hwnd, on: bool) {
 
 /// ピンと吹き出しをすべて消す (操作盤／ホットキー／トレイ)
 pub(super) unsafe fn clear_pins_and_callouts(hwnd: Hwnd) {
-    clear_all_pins(hwnd);
+    clear_all_pins();
     close_callout();
     set_status(hwnd, "ピンと吹き出しをすべて消しました");
     log_line("pins and callouts cleared by owner");
@@ -710,7 +710,7 @@ pub(super) unsafe fn clear_pins_and_callouts(hwnd: Hwnd) {
 
 /// 範囲選択アクション: 共有中は囲い直し (確定で差し替え)、
 /// 未共有時は選択してその範囲で共有開始
-pub(super) unsafe fn region_select_action(_hwnd: Hwnd) {
+pub(super) unsafe fn region_select_action() {
     *REGION_THEN_START.lock().unwrap() = true;
     begin_region_select();
     if *REGION_HWND.lock().unwrap() == 0 {
@@ -733,7 +733,7 @@ pub(super) fn stop_shell() {
 pub(super) unsafe fn stop_sharing(hwnd: Hwnd) {
     flash_reset(hwnd);
     close_callout();
-    clear_all_pins(hwnd);
+    clear_all_pins();
     let s = shared();
     s.sharing.store(false, std::sync::atomic::Ordering::SeqCst);
     s.scope_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -847,7 +847,7 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
                 stop_sharing(hwnd);
             }
         }
-        ID_TRAY_REGION => region_select_action(hwnd),
+        ID_TRAY_REGION => region_select_action(),
         ID_TRAY_PIN_ADD => begin_pin_select(hwnd),
         ID_TRAY_CLEAR | ID_TRAY_PIN_CLEAR => clear_pins_and_callouts(hwnd),
         ID_TRAY_CAPTURE => toggle_capture_included(hwnd),

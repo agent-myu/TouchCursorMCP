@@ -201,16 +201,20 @@ pub(super) fn tool_ui_invoke(shared: &Shared, scope: &str, name: &str, args: &se
         })
     };
     match uia_client::invoke_on_element(
-        target.hwnd,
-        &query,
-        action,
-        value,
-        invoke_timeout,
-        scope_region(shared, &scope),
-        move_req,
-        scope_limit_rect(shared, &scope),
-        std::time::Instant::now() + invoke_timeout,
-        still_allowed,
+        uia_client::InvokeRequest {
+            hwnd: target.hwnd,
+            query: &query,
+            action,
+            value,
+            region: scope_region(shared, &scope),
+            move_req,
+            dest_limit: scope_limit_rect(shared, &scope),
+        },
+        uia_client::ExecGuard {
+            timeout: invoke_timeout,
+            deadline: std::time::Instant::now() + invoke_timeout,
+            still_allowed,
+        },
     ) {
         Ok(out) => {
             // 入力系ツールと同様、監査ログに 1 行残す
@@ -269,13 +273,17 @@ pub(super) fn tool_ui_text(shared: &Shared, scope: &str, name: &str, args: &serd
         })
     };
     match uia_client::read_text_on_element(
-        target.hwnd,
-        &query,
-        max_chars,
-        timeout,
-        scope_region(shared, &scope),
-        std::time::Instant::now() + timeout,
-        still_allowed,
+        uia_client::ReadTextRequest {
+            hwnd: target.hwnd,
+            query: &query,
+            max_chars,
+            region: scope_region(shared, &scope),
+        },
+        uia_client::ExecGuard {
+            timeout,
+            deadline: std::time::Instant::now() + timeout,
+            still_allowed,
+        },
     ) {
         Ok(out) => {
             log_line(&format!(
