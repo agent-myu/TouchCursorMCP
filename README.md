@@ -23,6 +23,19 @@ checks, same 23 tools):
 
 ![8377 (standard port) and 8378 (public port)](docs/ports-8377-8378-en.webp)
 
+Optionally, the owner can also enable **shell execution**
+(public port only): a named token bound to an OS user name
+(`shell_user`) gains `exec` / `exec_result` / `exec_cancel`
+tools that run non-interactive commands over SSH as that OS
+user. There are no permission profiles — the bound OS
+account's ACL is the ceiling, and the caller cannot choose
+the user. The standard port (8377, signed keys) cannot run
+commands. Setup lives in the public-port tab's SSH checkbox
+and its settings window (key generation with ACL hardening,
+host-key pinning, connection test); every run is recorded
+in a dedicated shell log and `shell_audit.log`. Off by
+default.
+
 Beyond the tools themselves, the owner and the agent can point at
 things for each other: the agent shows a **callout** (speech bubble +
 highlight frame) on the owner's screen, and the owner drops **pins**

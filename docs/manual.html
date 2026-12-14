@@ -161,6 +161,7 @@
     <a href="#operation">操作盤とホットキー</a>
     <a href="#auth">標準口とペアリング</a>
     <a href="#public">公開口・トークン・OAuth</a>
+    <a href="#shell">シェル実行（SSH）</a>
     <a href="#permissions">UIAとクリップボード</a>
     <a href="#callout-pin">吹き出しとピン</a>
     <a href="#log-settings">ログ・設定・トレイ</a>
@@ -173,7 +174,7 @@
       <div class="eyebrow">TouchCursorMCP manual</div>
       <h1>見せる範囲と、触れる範囲を<br>持ち主が決める</h1>
       <p class="lead">TouchCursorMCP は、AIエージェントが Windows PC の画面を取得し、キーボードとマウスを操作するための MCP サーバーです。エージェントが取得・操作できるのは、持ち主が選んだ共有範囲の中だけです。共有していない間は、画面取得も入力注入もできません。</p>
-      <p class="muted">対象は TouchCursorMCP v0.25 系です。画面例のチェック状態やホットキーは設定例で、実際の表示は持ち主の設定によって変わります。エージェント向けの運用メモは <a href="FOR-AI.md">FOR-AI.md</a> を参照してください。</p>
+      <p class="muted">対象は TouchCursorMCP v0.26 系です。画面例のチェック状態やホットキーは設定例で、実際の表示は持ち主の設定によって変わります。エージェント向けの運用メモは <a href="FOR-AI.md">FOR-AI.md</a> を参照してください。</p>
       <div class="cards">
         <div class="card"><strong>共有範囲で制限</strong>画面全体、1つの窓、矩形、モニタ1面から選びます。範囲外の窓の題名は返しません。</div>
         <div class="card"><strong>入口は2つ</strong>署名で入る標準口 8377 と、Bearer／OAuth で入る公開口 8378。どちらにも同じ共有範囲と許可設定が適用されます。</div>
@@ -300,6 +301,30 @@
       </figure>
     </section>
 
+    <section id="shell">
+      <h2>シェル実行（SSH）</h2>
+      <p>シェル実行は、公開口の名前付きトークンに OS ユーザー名を紐付けた場合だけ使える、SSH 経由の非対話コマンド実行です。画面共有とは独立で、既定では無効です。標準口（8377）の署名鍵からは実行できません。</p>
+      <ul>
+        <li>権限の上限は、紐付けた OS アカウントそのものの ACL で決まります。読み取りだけに絞りたい場合は、読み取り専用のアカウントを作って紐付けてください。</li>
+        <li>エージェント側が OS ユーザーを選ぶことはできません。トークンに紐付けたユーザーがそのまま使われます。</li>
+        <li>OAuth で発行されたトークンは既定ではシェル実行できません。紐付けるときは確認ダイアログが出ます。</li>
+        <li>実行はシェル専用ログと監査ログ（shell_audit.log）に記録されます。失敗時は stderr の先頭も残ります。</li>
+      </ul>
+      <h3>セットアップ手順</h3>
+      <ol class="steps">
+        <li><strong>公開</strong> タブで名前付きトークンを発行し、エージェント側へ渡します。</li>
+        <li>公開タブの「SSH（シェル実行）を有効にする」をオンにし、「シェル設定...」ボタンで設定窓を開きます。トレイからも受付を切り替えられます。</li>
+        <li>設定窓で、接続に使う OS ユーザー名を追加します。</li>
+        <li>「接続用の鍵を生成」を押します。秘密鍵の権限（ACL）は自動で絞られます。「公開鍵をコピー」で公開鍵を取得します。</li>
+        <li>コピーした公開鍵を、その OS ユーザーの <code>authorized_keys</code> へ登録します。登録先は sshd の設定によります（管理者アカウントでは <code>C:\ProgramData\ssh\administrators_authorized_keys</code> 等）。推奨オプションは <code>no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty</code> です。</li>
+        <li>名前付きトークン一覧で対象トークンを選び、割り当てる OS ユーザーを保存します。変更はすぐ反映されます。空欄（なし）に戻すとシェル実行は不可になります。</li>
+        <li>「ホスト鍵を取得して固定」を押し、表示された指紋を確認して固定します。これは接続用の鍵とは別物で、接続先 sshd のホスト鍵です。</li>
+        <li>リモートシェルを確認します。既定は Windows 標準の <code>powershell</code> です。<code>pwsh</code> は PowerShell 7 系の別物で、無い環境では警告が出ます。</li>
+        <li>「接続テスト (whoami)」を押して、紐付けた OS ユーザー名が返ることを確認します。失敗した場合は、シェルログに stderr の先頭が表示されます。</li>
+      </ol>
+      <div class="warning"><strong>シェル設定窓は持ち主だけが操作します。</strong>「設定画面のエージェント操作を許す」がオンでも、シェル設定まわりはエージェント操作の対象外です。使わないときは、SSH 有効チェックをオフにしてください。</div>
+    </section>
+
     <section id="permissions">
       <h2>UI Automation とクリップボード</h2>
       <h3>UI Automation</h3>
@@ -379,7 +404,7 @@
 
     <section id="tools">
       <h2>エージェント側のツール</h2>
-      <p>エージェントが使えるツールは23個です。次の表は、共有範囲と許可を設定するときに、可能な操作を確認するための一覧です。</p>
+      <p>エージェントが使えるツールは23個で、シェル実行を有効にしトークンへ OS ユーザーを紐付けた場合だけ、追加で3個が現れます。次の表は、共有範囲と許可を設定するときに、可能な操作を確認するための一覧です。</p>
       <div class="table-wrap">
         <table>
           <thead><tr><th>分類</th><th>ツール</th><th>できること</th></tr></thead>
@@ -390,6 +415,7 @@
             <tr><td>要素</td><td><code>ui_list</code>、<code>ui_detail</code>、<code>ui_text</code>、<code>ui_invoke</code></td><td>UI Automation による要素の読み取りと直接操作。許可が必要</td></tr>
             <tr><td>指し示す</td><td><code>callout</code>、<code>get_pins</code></td><td>吹き出し表示と、持ち主が置いたピンの取得</td></tr>
             <tr><td>受け渡す</td><td><code>clipboard_read</code>、<code>clipboard_write</code></td><td>クリップボードの読み書き。許可が必要</td></tr>
+            <tr><td>実行する</td><td><code>exec</code>、<code>exec_result</code>、<code>exec_cancel</code></td><td>SSH 経由の非対話コマンド実行。公開口の紐付け済みトークンのみ</td></tr>
             <tr><td>まとめる</td><td><code>batch</code></td><td>入力系ツールだけを順に実行。失敗したらそこで停止</td></tr>
           </tbody>
         </table>
@@ -407,6 +433,7 @@
             <tr><td>ペアリングが受け付けられない</td><td>初回でなければ、認証タブで受け付けを開いてから120秒以内かを確認します。拒否・期限切れの直後は60秒待ってください。</td></tr>
             <tr><td>公開口につながらない</td><td>公開タブで有効化して再起動したか、名前付きトークンまたはOAuthのトークンが削除されていないか、転送設定が有効かを確認します。</td></tr>
             <tr><td>キャプチャがエラーになる</td><td>共有している窓が最小化されていないか確認してください。復元すると、再びキャプチャできます。</td></tr>
+            <tr><td>シェル実行が拒否される／失敗する</td><td>SSH 有効チェック、トークンへの OS ユーザー紐付け、公開鍵の authorized_keys 登録、ホスト鍵の固定を確認します。シェル設定窓の接続テストとシェルログで、どこで止まっているかを確認できます。</td></tr>
             <tr><td>UIAやクリップボードが拒否される</td><td>対応する許可チェックがオフになっていないか確認します。UIA操作には読取の許可も必要です。</td></tr>
             <tr><td>ポート使用中と表示される</td><td>別の TouchCursorMCP が既に待ち受けている可能性があります。自動的に別のポートでは待ち受けないため、既存のプロセスを確認してください。</td></tr>
             <tr><td>文字入力が変換されてしまう</td><td>対象アプリのIME状態が影響します。長文を正確に入力する場合は、クリップボード書き込みを許可し、貼り付けてください。</td></tr>
