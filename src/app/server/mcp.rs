@@ -16,17 +16,19 @@ use super::{find_header, log_auth_failure, now_unix_secs, respond, HttpRequest};
 
 // ---------- HTTP / JSON-RPC ----------
 
-/// 認証済みの呼び出し元。tools/list の出し分けや exec の上限判定に使う
+/// 認証済みの呼び出し元。tools/list の出し分けや exec の認可に使う
 #[derive(Clone, Debug)]
 pub enum Caller {
     Key {
+        #[allow(dead_code)]
         key_id: String,
-        name: String,
-        shell_profile: Option<touchcursor_mcp::shell::ShellProfile>,
-    },
-    Bearer {
         #[allow(dead_code)]
         name: String,
+    },
+    Bearer {
+        token_id: String,
+        name: String,
+        shell_user: Option<String>,
     },
 }
 
@@ -128,7 +130,7 @@ pub(super) fn handle_mcp_post(
     profile: &ListenerProfile,
     req: &HttpRequest<'_>,
     has_signature: bool,
-    bearer_name: Option<&str>,
+    bearer_auth: Option<&super::BearerAuth>,
 ) {
     // 署名のある経路では、JSON パースより先に署名検証と
     // リプレイ判定を済ませる (M-4 追補: ダミーの X-Signature
@@ -182,14 +184,9 @@ pub(super) fn handle_mcp_post(
                 if let Ok(arr) = <[u8; 32]>::try_from(raw.as_slice()) {
                     if let Some(e) = key_entries.iter().find(|e| e.key.to_bytes() == arr) {
                         set_caller_label(&e.name);
-                        let shell_profile = e
-                            .shell_profile
-                            .as_deref()
-                            .and_then(touchcursor_mcp::shell::ShellProfile::parse);
                         key_caller = Some(Caller::Key {
                             key_id: STANDARD.encode(arr),
                             name: e.name.clone(),
-                            shell_profile,
                         });
                     }
                 }
@@ -238,9 +235,20 @@ pub(super) fn handle_mcp_post(
         respond(stream, "200 OK", &bytes, "application/json");
         return;
     }
-    let caller = match (key_caller, bearer_name) {
+    let caller = match (key_caller, bearer_auth) {
         (Some(c), _) => c,
-        (None, Some(name)) => Caller::Bearer { name: name.to_string() },
+        (None, Some(b)) => {
+            let shell_user = b
+                .shell_user
+                .as_deref()
+                .map(|u| u.trim().to_string())
+                .filter(|u| touchcursor_mcp::shell::is_valid_ssh_token(u));
+            Caller::Bearer {
+                token_id: b.token_hash.clone(),
+                name: b.name.clone(),
+                shell_user,
+            }
+        }
         (None, None) => {
         // 署名なしでペアリング以外は受けない。鍵が未登録の間は
         // 従来どおり 503 で「まず鍵を登録せよ」と分かる形にする

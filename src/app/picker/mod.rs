@@ -50,6 +50,7 @@ type Hwnd = isize;
 mod overlay;
 mod pairing_ui;
 mod scope_ui;
+mod shell_ui;
 mod tray;
 mod update_check;
 mod wnd_proc;
@@ -57,6 +58,7 @@ mod wnd_proc;
 use overlay::*;
 use pairing_ui::*;
 use scope_ui::*;
+use shell_ui::*;
 use tray::*;
 use update_check::*;
 use wnd_proc::*;
@@ -329,6 +331,8 @@ const ID_KEY_MANUAL_ADD: i32 = 273;
 /// 公開タブ: 現在状態表示と再起動ボタン
 const ID_PUB_STATE: i32 = 274;
 const ID_PUB_RESTART: i32 = 275;
+const ID_PUB_SHELL_ENABLE: i32 = 390;
+const ID_PUB_SHELL_SETTINGS: i32 = 391;
 /// トレイメニューの項目 ID (WM_COMMAND ではなく TrackPopupMenu の
 /// 戻り値で受けるので、コントロール ID とは別枠でよい)
 const ID_TRAY_OPEN: i32 = 401;
@@ -877,6 +881,20 @@ pub fn run(shared: Arc<Shared>) {
             class_name: color_class_name.as_ptr(),
         };
         RegisterClassW(&color_cls);
+        let shell_class_name = wide("TouchCursorMCPShellDlg");
+        let shell_cls = WndClassW {
+            style: 0,
+            wnd_proc: shell_dialog_proc as *const () as usize,
+            cls_extra: 0,
+            wnd_extra: 0,
+            instance: GetModuleHandleW(std::ptr::null()),
+            icon: trayicon::window_icon(32),
+            cursor: LoadCursorW(0, 32512 as *const u16),
+            background: 0,
+            menu_name: std::ptr::null(),
+            class_name: shell_class_name.as_ptr(),
+        };
+        RegisterClassW(&shell_cls);
         let region_class_name = wide("TouchCursorMCPRegion");
         let region_cls = WndClassW {
             style: 0,
@@ -1214,6 +1232,9 @@ pub fn run(shared: Arc<Shared>) {
         let named_copy = child(hwnd, "BUTTON", "\u{e8c8}", 0, 340, 403, 44, 24, ID_NAMED_TOKEN_COPY);
         let icon_font2 = CreateFontW(-px(16), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, wide("Segoe Fluent Icons").as_ptr());
         SendMessageW(named_copy, WM_SETFONT, icon_font2 as usize, 1); EnableWindow(named_copy, 0);
+        // SSH (mcp-shell) の有効チェックと別窓入口だけを公開タブ下段に置く
+        child(hwnd, "BUTTON", "SSH（シェル実行）を有効にする", 0x00000003, 16, 442, 240, 22, ID_PUB_SHELL_ENABLE); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "シェル設定...", 0, 264, 439, 120, 28, ID_PUB_SHELL_SETTINGS);
         // --- 「UIA」タブ ---
         // UIA の見出し。要素ツリーは画面に見えていない要素も
         // 対象になることを、見出しの注記で伝える。下の 2 つの
@@ -1522,8 +1543,9 @@ pub fn run(shared: Arc<Shared>) {
         }
         refresh_pair_button(hwnd);
         refresh_key_list(hwnd);
+        sync_shell_enabled_ui(hwnd);
+        preselect_last_scope(hwnd); // 前回範囲を初期選択にする (apply_tab より先に済ませる: B1)
         apply_tab(hwnd); // 初期タブは「操作」(タブ番号0が既定選択)
-        preselect_last_scope(hwnd); // 前回範囲を初期選択にする
         picker_apply_theme(hwnd); // OS テーマを地・タイトルバー・全コントロールへ
         SetTimer(hwnd, 1, 1000, 0);
         SetTimer(hwnd, 2, 250, 0); // 赤枠とプレビュー枠の追随用

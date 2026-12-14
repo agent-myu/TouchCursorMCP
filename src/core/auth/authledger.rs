@@ -16,9 +16,6 @@ pub struct KeyEntry {
     pub added_at: String,
     /// "pairing" / "manual"
     pub source: String,
-    /// シェル実行の許可上限プロファイル ("read" | "work" | "admin")。
-    /// 省略・None はシェル実行不可
-    pub shell_profile: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -26,6 +23,9 @@ pub struct TokenEntry {
     pub name: String,
     pub token_hash: String,
     pub added_at: String,
+    /// シェル実行時に SSH 接続する OS ユーザー名。
+    /// 省略・None はシェル実行不可
+    pub shell_user: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -79,11 +79,6 @@ pub fn parse(text: &str) -> Result<Ledger, String> {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string(),
-                shell_profile: k
-                    .get("shell_profile")
-                    .and_then(Value::as_str)
-                    .map(|x| x.trim().to_ascii_lowercase())
-                    .filter(|x| matches!(x.as_str(), "read" | "work" | "admin")),
             });
         }
     }
@@ -95,6 +90,11 @@ pub fn parse(text: &str) -> Result<Ledger, String> {
                 name: t.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
                 token_hash: hash.to_string(),
                 added_at: t.get("added_at").and_then(Value::as_str).unwrap_or("").to_string(),
+                shell_user: t
+                    .get("shell_user")
+                    .and_then(Value::as_str)
+                    .map(|x| x.trim().to_string())
+                    .filter(|x| crate::shell::is_valid_ssh_token(x)),
             });
         }
     }
@@ -106,13 +106,24 @@ pub fn serialize(ledger: &Ledger) -> String {
         .keys
         .iter()
         .map(|k| {
+            json!({
+                "name": k.name,
+                "public_key": STANDARD.encode(k.key.to_bytes()),
+                "added_at": k.added_at,
+                "source": k.source,
+            })
+        })
+        .collect();
+    let tokens: Vec<Value> = ledger
+        .tokens
+        .iter()
+        .map(|t| {
             let mut obj = serde_json::Map::new();
-            obj.insert("name".into(), json!(k.name));
-            obj.insert("public_key".into(), json!(STANDARD.encode(k.key.to_bytes())));
-            obj.insert("added_at".into(), json!(k.added_at));
-            obj.insert("source".into(), json!(k.source));
-            if let Some(p) = &k.shell_profile {
-                obj.insert("shell_profile".into(), json!(p));
+            obj.insert("name".into(), json!(t.name));
+            obj.insert("token_hash".into(), json!(t.token_hash));
+            obj.insert("added_at".into(), json!(t.added_at));
+            if let Some(u) = &t.shell_user {
+                obj.insert("shell_user".into(), json!(u));
             }
             Value::Object(obj)
         })
@@ -120,9 +131,7 @@ pub fn serialize(ledger: &Ledger) -> String {
     let v = json!({
         "version": 1,
         "keys": keys,
-        "tokens": ledger.tokens.iter().map(|t| json!({
-            "name": t.name, "token_hash": t.token_hash, "added_at": t.added_at,
-        })).collect::<Vec<_>>(),
+        "tokens": tokens,
     });
     serde_json::to_string_pretty(&v).unwrap() + "\n"
 }
@@ -177,9 +186,21 @@ mod tests {
                 key,
                 added_at: "2026-12-12T08:40:00+09:00".into(),
                 source: "manual".into(),
-                shell_profile: Some("work".into()),
             }],
-            tokens: vec![TokenEntry { name: "agy".into(), token_hash: "def".into(), added_at: "".into() }],
+            tokens: vec![
+                TokenEntry {
+                    name: "agy".into(),
+                    token_hash: "def".into(),
+                    added_at: "".into(),
+                    shell_user: Some("myu".into()),
+                },
+                TokenEntry {
+                    name: "claude".into(),
+                    token_hash: "abc".into(),
+                    added_at: "".into(),
+                    shell_user: None,
+                },
+            ],
         };
         assert_eq!(parse(&serialize(&l)).unwrap(), l);
     }

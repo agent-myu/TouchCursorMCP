@@ -25,7 +25,7 @@ pub struct ListenerProfile {
     pub is_public: bool,
     /// Bearer トークン認証を受け付けるか (公開口のみ)
     pub allow_bearer: bool,
-    /// 登録鍵による署名認証を受け付けるか (標準口・公開口の両方)
+    /// 登録鍵による署名認証を受け付けるか (標準口のみ)
     pub allow_signature: bool,
     /// この口からペアリング申請 (pair_request / pair_status) を
     /// 受け付けるか
@@ -46,9 +46,8 @@ impl ListenerProfile {
         }
     }
 
-    /// 公開口（標準MCPクライアント用＋署名認証クライアント用。
-    /// ループバックにだけ bind し、Bearer または登録鍵の署名認証を
-    /// 通ったものだけを後段へ進める)
+    /// 公開口（標準MCPクライアント用。ループバックにだけ bind し、
+    /// Bearer 認証を通ったものだけを後段へ進める)
     pub fn public(port: u16) -> ListenerProfile {
         ListenerProfile {
             name: "public",
@@ -56,7 +55,7 @@ impl ListenerProfile {
             port,
             is_public: true,
             allow_bearer: true,
-            allow_signature: true,
+            allow_signature: false,
             allow_pairing: false,
         }
     }
@@ -332,7 +331,7 @@ mod tests {
         assert_eq!(p.bind, "127.0.0.1");
         assert!(p.is_public);
         assert!(p.allow_bearer);
-        assert!(p.allow_signature);
+        assert!(!p.allow_signature);
         assert!(!p.allow_pairing);
     }
 

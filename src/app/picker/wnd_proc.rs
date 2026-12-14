@@ -768,7 +768,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     if shared().tokens.lock().unwrap().iter().any(|t| t.name == name) { set_status(hwnd, "同じ名前があります"); return 0; }
                     if let Some(token) = netprofile::generate_token() {
                         let hash = netprofile::hash_token(&token);
-                        shared().tokens.lock().unwrap().push(touchcursor_mcp::authledger::TokenEntry { name, token_hash: hash, added_at: touchcursor_mcp::authledger::format_added_at(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)) });
+                        shared().tokens.lock().unwrap().push(touchcursor_mcp::authledger::TokenEntry { name, token_hash: hash, added_at: touchcursor_mcp::authledger::format_added_at(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)), shell_user: None });
                         persist_current_auth();
                         SetWindowTextW(GetDlgItem(hwnd, ID_NAMED_TOKEN_EDIT), wide(&token).as_ptr()); EnableWindow(GetDlgItem(hwnd, ID_NAMED_TOKEN_COPY), 1);
                         refresh_named_list(hwnd); set_status(hwnd, "名前付きトークンを発行しました");
@@ -793,6 +793,13 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 ID_PUB_ENABLE => {
                     let on = SendMessageW(GetDlgItem(hwnd, ID_PUB_ENABLE), BM_GETCHECK as u32, 0, 0) == 1;
                     set_public_enabled_setting(hwnd, on);
+                }
+                ID_PUB_SHELL_ENABLE => {
+                    let on = SendMessageW(GetDlgItem(hwnd, ID_PUB_SHELL_ENABLE), BM_GETCHECK as u32, 0, 0) == 1;
+                    set_shell_enabled(hwnd, on);
+                }
+                ID_PUB_SHELL_SETTINGS => {
+                    open_shell_settings_window(hwnd);
                 }
                 ID_PUB_RESTART | ID_AUTH_RESTART => {
                     // 公開ポート設定の反映などに使う自己再起動。
@@ -916,6 +923,10 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 let color = *COLOR_HWND.lock().unwrap();
                 if color != 0 {
                     DestroyWindow(color);
+                }
+                let sh_dlg = *SHELL_HWND.lock().unwrap();
+                if sh_dlg != 0 {
+                    DestroyWindow(sh_dlg);
                 }
                 clear_named_token_edit(hwnd);
                 ShowWindow(hwnd, 0); // SW_HIDE

@@ -1,99 +1,86 @@
-//! mcp-shell に関する純粋ロジック (プロファイル、mcp-shell.ini 解析、
-//! ワーカー IPC、ssh.exe 引数構築、認可判定、結果リングバッファ)。
+//! mcp-shell に関する純粋ロジック (OS ユーザー⇔秘密鍵対応、mcp-shell.ini 解析、
+//! ワーカー IPC、ssh.exe 引数構築、認可判定、結果リングバッファ、ログ整形)。
 //!
 //! OS 依存のプロセス起動・ファイル IO は app 側 (`shell_helper` /
-//! `shell_jobs` / `config`) が担い、ここはユニットテスト可能な純粋
-//! 関数とデータ構造だけを持つ。
+//! `shell_jobs` / `config` / `picker::shell_ui`) が担い、ここはユニットテスト可能な
+//! 純粋関数とデータ構造だけを持つ。
 
 use std::collections::{HashMap, VecDeque};
 
 use serde_json::{json, Value};
 
-/// 権限プロファイル。数値の大小で上限比較できるようにする
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ShellProfile {
-    Read = 1,
-    Work = 2,
-    Admin = 3,
-}
-
-impl ShellProfile {
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "read" => Some(Self::Read),
-            "work" => Some(Self::Work),
-            "admin" => Some(Self::Admin),
-            _ => None,
-        }
-    }
-
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Read => "read",
-            Self::Work => "work",
-            Self::Admin => "admin",
-        }
-    }
-
-    /// 要求プロファイルがクライアントに許可された上限以内か
-    pub fn is_within(self, max_allowed: Self) -> bool {
-        (self as u8) <= (max_allowed as u8)
-    }
-}
+/// audit.log / ログ欄へ載せる stderr 先頭の最大文字数
+pub const MAX_STDERR_HEAD_CHARS: usize = 512;
 
 /// 認可判定に渡す呼び出し元の種別 (app::server::Caller からマッピングする)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellCallerKind<'a> {
-    Key {
-        key_id: &'a str,
+    Key,
+    Bearer {
+        token_id: &'a str,
         name: &'a str,
-        shell_profile: Option<ShellProfile>,
+        shell_user: Option<&'a str>,
     },
-    Bearer,
+}
+
+/// ssh_host / OS ユーザー名用の安全なトークン判定。
+/// オプション誤認 (`-` 始まり)、空白、制御文字、`"`、`@`、パス区切り (`/` `\`)、`=` を拒否する。
+pub fn is_valid_ssh_token(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && !s.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(c, '"' | '@' | '/' | '\\' | '=')
+        })
+}
+
+/// known_hosts_file / 秘密鍵パス / audit_log_file 用のパス値判定。
+/// スペースを含む Windows パスは許可しつつ、制御文字と `"` を拒否する。
+pub fn is_valid_ssh_path(s: &str) -> bool {
+    !s.is_empty() && !s.chars().any(|c| c.is_control() || c == '"')
+}
+
+/// OS ユーザー名から既定の接続用秘密鍵パス (exe フォルダ基準の相対パス) を作る
+pub fn default_key_file_for_user(user: &str) -> String {
+    format!("shell_keys/id_ed25519_{}", user)
 }
 
 /// シェル系ツール (`exec` / `exec_result` / `exec_cancel`) の呼び出し元認可。
-/// 画面共有ゲートとは独立し、`shell_enabled` と鍵の `shell_profile` で判定する。
+/// 画面共有ゲートとは独立し、`shell_enabled` と名前付きトークンの `shell_user` で判定する。
 pub fn authorize_shell_caller(
     shell_enabled: bool,
     caller: ShellCallerKind<'_>,
-) -> Result<(String, String, ShellProfile), String> {
+) -> Result<(String, String, String), String> {
     if !shell_enabled {
         return Err("shell execution is disabled by the owner".into());
     }
     match caller {
-        ShellCallerKind::Key {
-            key_id,
+        ShellCallerKind::Bearer {
+            token_id,
             name,
-            shell_profile: Some(max_profile),
-        } => Ok((key_id.to_string(), name.to_string(), max_profile)),
-        ShellCallerKind::Key {
-            shell_profile: None,
-            ..
-        } => Err("this key is not authorized for shell execution".into()),
-        ShellCallerKind::Bearer => {
-            Err("shell tools require key-signature authentication".into())
+            shell_user: Some(user),
+        } => {
+            let trimmed = user.trim();
+            if !is_valid_ssh_token(trimmed) {
+                return Err(format!("invalid shell_user configured for token: {}", name));
+            }
+            Ok((token_id.to_string(), name.to_string(), trimmed.to_string()))
+        }
+        ShellCallerKind::Bearer {
+            shell_user: None, ..
+        } => Err("this token is not authorized for shell execution".into()),
+        ShellCallerKind::Key => {
+            Err("shell tools are only available via named Bearer tokens on the public port".into())
         }
     }
 }
 
-/// 要求プロファイルを解決し、鍵の許可上限以内かを検証する。
-pub fn resolve_requested_profile(
-    requested: Option<&str>,
-    max_profile: ShellProfile,
-) -> Result<ShellProfile, String> {
-    let req_profile = match requested {
-        Some(p) => ShellProfile::parse(p).ok_or_else(|| format!("unknown profile: {}", p))?,
-        None => max_profile,
-    };
-    if !req_profile.is_within(max_profile) {
-        return Err(format!(
-            "requested profile '{}' exceeds key limit '{}'",
-            req_profile.as_str(),
-            max_profile.as_str()
-        ));
-    }
-    Ok(req_profile)
+/// OS ユーザーと接続用 SSH 秘密鍵パスの 1 対 1 対応
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellUserEntry {
+    pub user: String,
+    pub key_file: String,
 }
 
 /// 既定の mcp-shell.ini 内容 (exe と同じフォルダに無ければ自動生成)
@@ -109,16 +96,11 @@ ssh_port=22
 # Pinned host key file relative to exe directory (or absolute path)
 known_hosts_file=shell_keys/known_hosts
 
-# Per-profile Windows account and Ed25519 private key path (separate from SFTP!)
-read_user=shell_read
-read_key_file=shell_keys/id_ed25519_read
-work_user=shell_work
-work_key_file=shell_keys/id_ed25519_work
-admin_user=shell_admin
-admin_key_file=shell_keys/id_ed25519_admin
+# OS user -> SSH private key mappings (managed from Shell Settings UI):
+# user.<os_user>=shell_keys/id_ed25519_<os_user>
 
-# Remote shell wrapper: pwsh | powershell | cmd | bash | sh
-default_shell=pwsh
+# Remote shell wrapper: powershell | pwsh | cmd | bash | sh
+default_shell=powershell
 
 # Worker pool and job retention limits
 max_workers=5
@@ -138,12 +120,7 @@ pub struct ShellConfig {
     pub ssh_host: String,
     pub ssh_port: u16,
     pub known_hosts_file: String,
-    pub read_user: String,
-    pub read_key_file: String,
-    pub work_user: String,
-    pub work_key_file: String,
-    pub admin_user: String,
-    pub admin_key_file: String,
+    pub users: Vec<ShellUserEntry>,
     pub default_shell: String,
     pub max_workers: usize,
     pub sync_wait_ms: u64,
@@ -161,13 +138,8 @@ impl Default for ShellConfig {
             ssh_host: "127.0.0.1".into(),
             ssh_port: 22,
             known_hosts_file: "shell_keys/known_hosts".into(),
-            read_user: "shell_read".into(),
-            read_key_file: "shell_keys/id_ed25519_read".into(),
-            work_user: "shell_work".into(),
-            work_key_file: "shell_keys/id_ed25519_work".into(),
-            admin_user: "shell_admin".into(),
-            admin_key_file: "shell_keys/id_ed25519_admin".into(),
-            default_shell: "pwsh".into(),
+            users: Vec::new(),
+            default_shell: "powershell".into(),
             max_workers: 5,
             sync_wait_ms: 15_000,
             job_timeout_ms: 600_000,
@@ -180,29 +152,13 @@ impl Default for ShellConfig {
 }
 
 impl ShellConfig {
-    pub fn user_and_key(&self, profile: ShellProfile) -> (&str, &str) {
-        match profile {
-            ShellProfile::Read => (&self.read_user, &self.read_key_file),
-            ShellProfile::Work => (&self.work_user, &self.work_key_file),
-            ShellProfile::Admin => (&self.admin_user, &self.admin_key_file),
-        }
+    /// 登録済み OS ユーザーに対応する秘密鍵パスを返す
+    pub fn key_file_for_user(&self, user: &str) -> Option<&str> {
+        self.users
+            .iter()
+            .find(|u| u.user == user)
+            .map(|u| u.key_file.as_str())
     }
-}
-
-/// ssh_host / *_user 用の安全なトークン判定。
-/// オプション誤認 (`-` 始まり)、空白、制御文字、`"`、`@` を拒否する。
-fn is_valid_ssh_token(s: &str) -> bool {
-    !s.is_empty()
-        && !s.starts_with('-')
-        && !s
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || c == '"' || c == '@')
-}
-
-/// known_hosts_file / *_key_file / audit_log_file 用のパス値判定。
-/// スペースを含む Windows パスは許可しつつ、制御文字と `"` を拒否する。
-fn is_valid_ssh_path(s: &str) -> bool {
-    !s.is_empty() && !s.chars().any(|c| c.is_control() || c == '"')
 }
 
 /// mcp-shell.ini のパース。異常値は無視して安全な既定値を保ち、数値は範囲にクランプする
@@ -218,6 +174,28 @@ pub fn parse_shell_ini(text: &str) -> ShellConfig {
         };
         let k = k.trim();
         let v = v.trim();
+        if let Some(user_name) = k.strip_prefix("user.") {
+            let user_name = user_name.trim();
+            if !is_valid_ssh_token(user_name) {
+                continue;
+            }
+            let key_file = if v.is_empty() {
+                default_key_file_for_user(user_name)
+            } else if is_valid_ssh_path(v) {
+                v.to_string()
+            } else {
+                continue;
+            };
+            if let Some(existing) = cfg.users.iter_mut().find(|u| u.user == user_name) {
+                existing.key_file = key_file;
+            } else {
+                cfg.users.push(ShellUserEntry {
+                    user: user_name.to_string(),
+                    key_file,
+                });
+            }
+            continue;
+        }
         match k {
             "shell_enabled" => cfg.enabled = v == "1",
             "ssh_host" if is_valid_ssh_token(v) => cfg.ssh_host = v.to_string(),
@@ -229,12 +207,6 @@ pub fn parse_shell_ini(text: &str) -> ShellConfig {
                 }
             }
             "known_hosts_file" if is_valid_ssh_path(v) => cfg.known_hosts_file = v.to_string(),
-            "read_user" if is_valid_ssh_token(v) => cfg.read_user = v.to_string(),
-            "read_key_file" if is_valid_ssh_path(v) => cfg.read_key_file = v.to_string(),
-            "work_user" if is_valid_ssh_token(v) => cfg.work_user = v.to_string(),
-            "work_key_file" if is_valid_ssh_path(v) => cfg.work_key_file = v.to_string(),
-            "admin_user" if is_valid_ssh_token(v) => cfg.admin_user = v.to_string(),
-            "admin_key_file" if is_valid_ssh_path(v) => cfg.admin_key_file = v.to_string(),
             "default_shell" => {
                 let low = v.to_ascii_lowercase();
                 if matches!(low.as_str(), "pwsh" | "powershell" | "cmd" | "bash" | "sh") {
@@ -276,6 +248,100 @@ pub fn parse_shell_ini(text: &str) -> ShellConfig {
         }
     }
     cfg
+}
+
+/// mcp-shell.ini テキスト中の `user.*=` 行だけを新しい一覧で差し替える。
+/// 他の設定行やコメントはそのまま保持する。
+pub fn apply_shell_users_to_ini(text: &str, users: &[ShellUserEntry]) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut insert_at: Option<usize> = None;
+    for l in text.lines() {
+        let trimmed = l.trim();
+        if !trimmed.starts_with('#') {
+            if let Some((k, _)) = trimmed.split_once('=') {
+                if k.trim().starts_with("user.") {
+                    if insert_at.is_none() {
+                        insert_at = Some(out.len());
+                    }
+                    continue;
+                }
+            }
+        }
+        out.push(l.to_string());
+    }
+    let user_lines: Vec<String> = users
+        .iter()
+        .filter(|u| is_valid_ssh_token(&u.user) && is_valid_ssh_path(&u.key_file))
+        .map(|u| format!("user.{}={}", u.user, u.key_file))
+        .collect();
+    if let Some(pos) = insert_at {
+        for (i, line) in user_lines.into_iter().enumerate() {
+            out.insert(pos + i, line);
+        }
+    } else {
+        out.extend(user_lines);
+    }
+    out.join("\n") + "\n"
+}
+
+/// 失敗時の stderr 先頭を 1 行の安全な文字列へ整形して返す (audit.log / ログ欄共用)
+pub fn format_stderr_head(stderr: &str, max_chars: usize) -> Option<String> {
+    if max_chars == 0 {
+        return None;
+    }
+    let mut cleaned = String::new();
+    let mut prev_space = true;
+    for ch in stderr.chars() {
+        if ch == '\r' || ch == '\n' || ch == '\t' {
+            if !prev_space {
+                cleaned.push(' ');
+                prev_space = true;
+            }
+        } else if !ch.is_control() {
+            if ch == ' ' {
+                if !prev_space {
+                    cleaned.push(' ');
+                    prev_space = true;
+                }
+            } else {
+                cleaned.push(ch);
+                prev_space = false;
+            }
+        }
+    }
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let count = trimmed.chars().count();
+    if count <= max_chars {
+        Some(trimmed.to_string())
+    } else {
+        let keep = max_chars.saturating_sub(3);
+        let head: String = trimmed.chars().take(keep).collect();
+        Some(format!("{}...", head))
+    }
+}
+
+/// `ssh-keygen -lf <known_hosts>` の標準出力から指紋サマリ (例: "SHA256:...") を抽出する
+pub fn parse_known_hosts_fingerprint(keygen_stdout: &str) -> Option<String> {
+    let mut fps: Vec<String> = Vec::new();
+    for line in keygen_stdout.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() >= 2 && parts[1].starts_with("SHA256:") {
+            let alg = parts.last().copied().unwrap_or("");
+            if alg.starts_with('(') && alg.ends_with(')') {
+                fps.push(format!("{} {}", parts[1], alg));
+            } else {
+                fps.push(parts[1].to_string());
+            }
+        }
+    }
+    if fps.is_empty() {
+        None
+    } else {
+        Some(fps.join(" / "))
+    }
 }
 
 /// 親 (リスナー) → ワーカー (`--shell-helper`) への stdin JSON 入力
@@ -326,7 +392,7 @@ impl HelperRequest {
             shell: v
                 .get("shell")
                 .and_then(Value::as_str)
-                .unwrap_or("pwsh")
+                .unwrap_or("powershell")
                 .to_string(),
             command: get_str("command")?,
             timeout_ms: v
@@ -398,10 +464,6 @@ impl HelperResponse {
     }
 }
 
-/// ssh.exe に渡す固定引数リストを組み立てる。
-/// -F NUL/none でユーザ・システム ssh_config を完全に無視し、
-/// -T (no-pty), BatchMode=yes, IdentitiesOnly=yes, StrictHostKeyChecking=yes,
-/// 転送系・LocalCommand 無効化、および引用符付き UserKnownHostsFile を強制する。
 /// リモートシェルの stdin へ流すペイロードを組み立てる。
 /// - `bash` / `sh`: CRLF を LF に正規化し末尾改行を付与 (EOF で終了コードそのまま返却)
 /// - `cmd`: 末尾に `exit %ERRORLEVEL%` を付与し非 0 終了コードを保持
@@ -417,15 +479,17 @@ pub fn build_shell_stdin_payload(shell: &str, command: &str) -> String {
     }
 }
 
+/// ssh.exe に渡す固定引数リストを組み立てる。
+/// -F NUL/none でユーザ・システム ssh_config を完全に無視し、
+/// -T (no-pty), BatchMode=yes, IdentitiesOnly=yes, StrictHostKeyChecking=yes,
+/// 転送系・LocalCommand 無効化、および引用符付き UserKnownHostsFile を強制する。
 pub fn build_ssh_args(req: &HelperRequest) -> Vec<String> {
     let remote_cmd = match req.shell.as_str() {
         "cmd" => "cmd.exe /Q /D".to_string(),
-        "powershell" => {
-            "powershell.exe -NoLogo -NoProfile -NonInteractive -Command -".to_string()
-        }
+        "pwsh" => "pwsh.exe -NoLogo -NoProfile -NonInteractive -Command -".to_string(),
         "bash" => "bash --noprofile --norc -s".to_string(),
         "sh" => "sh -s".to_string(),
-        _ => "pwsh.exe -NoLogo -NoProfile -NonInteractive -Command -".to_string(),
+        _ => "powershell.exe -NoLogo -NoProfile -NonInteractive -Command -".to_string(),
     };
     #[cfg(windows)]
     let null_config = "NUL";
@@ -518,7 +582,7 @@ impl JobStatus {
 pub struct JobRecord {
     pub job_id: String,
     pub owner_key_id: String,
-    pub profile: ShellProfile,
+    pub shell_user: String,
     pub status: JobStatus,
     pub exit_code: Option<i32>,
     pub stdout: String,
@@ -533,7 +597,7 @@ impl JobRecord {
     pub fn to_json(&self) -> Value {
         json!({
             "job_id": self.job_id,
-            "profile": self.profile.as_str(),
+            "shell_user": self.shell_user,
             "status": self.status.as_str(),
             "exit_code": self.exit_code,
             "stdout": self.stdout,
@@ -582,7 +646,6 @@ impl JobBuffer {
 
     fn evict_if_full(&mut self) {
         while self.jobs.len() >= self.max_retained {
-            // 完了済みの最も古いジョブから優先して追い出す
             let pos = self
                 .order
                 .iter()
@@ -604,7 +667,7 @@ impl JobBuffer {
         &mut self,
         job_id: String,
         owner_key_id: String,
-        profile: ShellProfile,
+        shell_user: String,
         now_secs: u64,
     ) {
         self.prune_expired(now_secs);
@@ -612,7 +675,7 @@ impl JobBuffer {
         let rec = JobRecord {
             job_id: job_id.clone(),
             owner_key_id,
-            profile,
+            shell_user,
             status: JobStatus::Running,
             exit_code: None,
             stdout: String::new(),
@@ -635,7 +698,6 @@ impl JobBuffer {
         let Some(rec) = self.jobs.get_mut(job_id) else {
             return;
         };
-        // 既にキャンセル済みなら結果を上書きしない
         if rec.status == JobStatus::Cancelled {
             return;
         }
@@ -654,8 +716,6 @@ impl JobBuffer {
         rec.finished_at_secs = Some(now_secs);
     }
 
-    /// Running 中のジョブだけを Cancelled に遷移させる。
-    /// 既に完了済みなら上書きせず false を返す。
     pub fn mark_cancelled(&mut self, job_id: &str, now_secs: u64) -> bool {
         if let Some(rec) = self.jobs.get_mut(job_id) {
             if rec.status == JobStatus::Running {
@@ -684,7 +744,6 @@ impl JobBuffer {
         }
     }
 
-    /// 所有鍵が一致するジョブだけ返す
     pub fn get_owned(&mut self, job_id: &str, caller_key_id: &str, now_secs: u64) -> Option<JobRecord> {
         self.prune_expired(now_secs);
         self.jobs
@@ -704,65 +763,84 @@ mod tests {
     use super::*;
 
     #[test]
-    fn profile_ordering_and_parsing() {
-        assert_eq!(ShellProfile::parse("read"), Some(ShellProfile::Read));
-        assert_eq!(ShellProfile::parse(" WORK "), Some(ShellProfile::Work));
-        assert_eq!(ShellProfile::parse("admin"), Some(ShellProfile::Admin));
-        assert_eq!(ShellProfile::parse("root"), None);
-
-        assert!(ShellProfile::Read.is_within(ShellProfile::Read));
-        assert!(ShellProfile::Read.is_within(ShellProfile::Work));
-        assert!(ShellProfile::Work.is_within(ShellProfile::Admin));
-        assert!(!ShellProfile::Work.is_within(ShellProfile::Read));
-        assert!(!ShellProfile::Admin.is_within(ShellProfile::Work));
-    }
-
-    #[test]
-    fn shell_ini_parses_defaults_and_clamps() {
+    fn shell_ini_parses_defaults_users_and_clamps() {
         let def = parse_shell_ini(DEFAULT_SHELL_INI);
         assert_eq!(def, ShellConfig::default());
+        assert_eq!(def.default_shell, "powershell");
         assert_eq!(def.max_workers, 5);
         assert!(!def.enabled);
+        assert!(def.users.is_empty());
 
-        let custom = parse_shell_ini("shell_enabled=1\nmax_workers=99\ndefault_shell=cmd\nssh_port=2222\n");
+        let custom = parse_shell_ini(
+            "shell_enabled=1\n\
+             max_workers=99\n\
+             default_shell=cmd\n\
+             ssh_port=2222\n\
+             user.myu=shell_keys/id_ed25519_myu\n\
+             user.ai_read=\n",
+        );
         assert!(custom.enabled);
         assert_eq!(custom.max_workers, 16);
         assert_eq!(custom.default_shell, "cmd");
         assert_eq!(custom.ssh_port, 2222);
+        assert_eq!(custom.users.len(), 2);
+        assert_eq!(custom.key_file_for_user("myu"), Some("shell_keys/id_ed25519_myu"));
+        assert_eq!(custom.key_file_for_user("ai_read"), Some("shell_keys/id_ed25519_ai_read"));
     }
 
     #[test]
     fn shell_ini_rejects_malformed_ssh_fields_and_allows_spaces_in_paths() {
         let bad = concat!(
             "ssh_host=-oProxyCommand=evil\n",
-            "read_user=bad user\n",
-            "work_user=evil\"quote\n",
-            "admin_user=a@b\n",
+            "user.-bad=shell_keys/a\n",
+            "user.bad user=shell_keys/b\n",
+            "user.a@b=shell_keys/c\n",
+            "user.myu=has\x07bell\n",
             "known_hosts_file=bad\"quote\n",
-            "read_key_file=has\x07bell\n",
         );
         let cfg = parse_shell_ini(bad);
         let def = ShellConfig::default();
         assert_eq!(cfg.ssh_host, def.ssh_host);
-        assert_eq!(cfg.read_user, def.read_user);
-        assert_eq!(cfg.work_user, def.work_user);
-        assert_eq!(cfg.admin_user, def.admin_user);
+        assert!(cfg.users.is_empty());
         assert_eq!(cfg.known_hosts_file, def.known_hosts_file);
-        assert_eq!(cfg.read_key_file, def.read_key_file);
 
-        // スペース入りの Windows パスは受理される
         let with_spaces = parse_shell_ini(
             "known_hosts_file=C:\\Program Files\\TouchCursorMCP\\shell_keys\\known_hosts\n\
-             read_key_file=C:\\Program Files\\TouchCursorMCP\\shell_keys\\id_ed25519_read\n",
+             user.myu=C:\\Program Files\\TouchCursorMCP\\shell_keys\\id_ed25519_myu\n",
         );
         assert_eq!(
             with_spaces.known_hosts_file,
             "C:\\Program Files\\TouchCursorMCP\\shell_keys\\known_hosts"
         );
         assert_eq!(
-            with_spaces.read_key_file,
-            "C:\\Program Files\\TouchCursorMCP\\shell_keys\\id_ed25519_read"
+            with_spaces.key_file_for_user("myu"),
+            Some("C:\\Program Files\\TouchCursorMCP\\shell_keys\\id_ed25519_myu")
         );
+    }
+
+    #[test]
+    fn apply_shell_users_to_ini_replaces_only_user_lines() {
+        let base = "# comment\nshell_enabled=1\nuser.old=shell_keys/old\ndefault_shell=powershell\n";
+        let updated = apply_shell_users_to_ini(
+            base,
+            &[
+                ShellUserEntry {
+                    user: "myu".into(),
+                    key_file: "shell_keys/id_ed25519_myu".into(),
+                },
+                ShellUserEntry {
+                    user: "ai_read".into(),
+                    key_file: "shell_keys/id_ed25519_ai_read".into(),
+                },
+            ],
+        );
+        assert_eq!(
+            updated,
+            "# comment\nshell_enabled=1\nuser.myu=shell_keys/id_ed25519_myu\nuser.ai_read=shell_keys/id_ed25519_ai_read\ndefault_shell=powershell\n"
+        );
+        let parsed = parse_shell_ini(&updated);
+        assert_eq!(parsed.users.len(), 2);
+        assert_eq!(parsed.key_file_for_user("old"), None);
     }
 
     #[test]
@@ -770,10 +848,10 @@ mod tests {
         let req = HelperRequest {
             host: "127.0.0.1".into(),
             port: 22,
-            user: "shell_work".into(),
-            key_file: "C:\\Program Files\\TouchCursorMCP\\shell_keys\\id_ed25519_work".into(),
+            user: "myu".into(),
+            key_file: "C:\\Program Files\\TouchCursorMCP\\shell_keys\\id_ed25519_myu".into(),
             known_hosts_file: "C:\\Program Files\\TouchCursorMCP\\shell_keys\\known_hosts".into(),
-            shell: "pwsh".into(),
+            shell: "powershell".into(),
             command: "Get-Date".into(),
             timeout_ms: 30_000,
             max_output_bytes: 65_536,
@@ -798,23 +876,34 @@ mod tests {
                 .to_string()
         ));
         let dash_pos = args.iter().position(|a| a == "--").expect("-- separator");
-        assert_eq!(args[dash_pos + 1], "shell_work@127.0.0.1");
+        assert_eq!(args[dash_pos + 1], "myu@127.0.0.1");
+        assert_eq!(
+            args.last().unwrap(),
+            "powershell.exe -NoLogo -NoProfile -NonInteractive -Command -"
+        );
         assert!(!args.iter().any(|a| a.contains("Get-Date")));
+
+        let mut pwsh_req = req.clone();
+        pwsh_req.shell = "pwsh".into();
+        assert_eq!(
+            build_ssh_args(&pwsh_req).last().unwrap(),
+            "pwsh.exe -NoLogo -NoProfile -NonInteractive -Command -"
+        );
 
         let mut cmd_req = req.clone();
         cmd_req.shell = "cmd".into();
-        let cmd_args = build_ssh_args(&cmd_req);
-        assert_eq!(cmd_args.last().unwrap(), "cmd.exe /Q /D");
+        assert_eq!(build_ssh_args(&cmd_req).last().unwrap(), "cmd.exe /Q /D");
 
         let mut bash_req = req.clone();
         bash_req.shell = "bash".into();
-        let bash_args = build_ssh_args(&bash_req);
-        assert_eq!(bash_args.last().unwrap(), "bash --noprofile --norc -s");
+        assert_eq!(
+            build_ssh_args(&bash_req).last().unwrap(),
+            "bash --noprofile --norc -s"
+        );
 
         let mut sh_req = req.clone();
         sh_req.shell = "sh".into();
-        let sh_args = build_ssh_args(&sh_req);
-        assert_eq!(sh_args.last().unwrap(), "sh -s");
+        assert_eq!(build_ssh_args(&sh_req).last().unwrap(), "sh -s");
     }
 
     #[test]
@@ -826,7 +915,7 @@ mod tests {
         assert_eq!(sh_cfg.default_shell, "sh");
 
         let bad_cfg = parse_shell_ini("default_shell=zsh\n");
-        assert_eq!(bad_cfg.default_shell, "pwsh");
+        assert_eq!(bad_cfg.default_shell, "powershell");
 
         assert_eq!(
             build_shell_stdin_payload("bash", "echo a\r\necho b"),
@@ -840,60 +929,82 @@ mod tests {
             build_shell_stdin_payload("cmd", "ver"),
             "ver\r\nexit %ERRORLEVEL%\r\n"
         );
-        assert!(build_shell_stdin_payload("pwsh", "Get-Date")
+        assert!(build_shell_stdin_payload("powershell", "Get-Date")
             .starts_with("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n"));
     }
 
     #[test]
-    fn shell_caller_authorization_and_profile_limits() {
-        // 1. 鍵 + shell_profile あり → 許可
+    fn shell_caller_authorization_enforces_key_and_shell_user() {
+        // 1. 鍵 + 有効な shell_user → 許可
         let ok = authorize_shell_caller(
             true,
-            ShellCallerKind::Key {
-                key_id: "k1",
-                name: "myu",
-                shell_profile: Some(ShellProfile::Work),
+            ShellCallerKind::Bearer {
+                token_id: "t1",
+                name: "agy",
+                shell_user: Some("myu"),
             },
         );
-        assert_eq!(ok, Ok(("k1".into(), "myu".into(), ShellProfile::Work)));
+        assert_eq!(ok, Ok(("t1".into(), "agy".into(), "myu".into())));
 
-        // 2. 鍵 + shell_profile なし → 拒否
-        let no_prof = authorize_shell_caller(
+        // 2. Bearer + shell_user なし → 拒否
+        let no_user = authorize_shell_caller(
             true,
-            ShellCallerKind::Key {
-                key_id: "k2",
+            ShellCallerKind::Bearer {
+                token_id: "t2",
                 name: "viewer",
-                shell_profile: None,
+                shell_user: None,
             },
         );
-        assert!(no_prof.is_err());
+        assert!(no_user.is_err());
 
-        // 3. Bearer 認証 → 拒否
-        let bearer = authorize_shell_caller(true, ShellCallerKind::Bearer);
-        assert!(bearer.is_err());
+        // 3. Bearer + 不正トークンの shell_user → 拒否
+        let bad_user = authorize_shell_caller(
+            true,
+            ShellCallerKind::Bearer {
+                token_id: "t3",
+                name: "bad",
+                shell_user: Some("-oProxyCommand=evil"),
+            },
+        );
+        assert!(bad_user.is_err());
 
-        // 4. shell_enabled = false → 鍵に権限があっても拒否
+        // 4. 標準口 Key 認証 → 拒否
+        let key_caller = authorize_shell_caller(true, ShellCallerKind::Key);
+        assert!(key_caller.is_err());
+
+        // 5. shell_enabled = false → トークンに紐付けがあっても拒否
         let disabled = authorize_shell_caller(
             false,
-            ShellCallerKind::Key {
-                key_id: "k1",
-                name: "myu",
-                shell_profile: Some(ShellProfile::Admin),
+            ShellCallerKind::Bearer {
+                token_id: "t1",
+                name: "agy",
+                shell_user: Some("myu"),
             },
         );
         assert!(disabled.is_err());
+    }
 
-        // 5. プロファイル上限チェックと省略時の既定解決
+    #[test]
+    fn format_stderr_head_cleans_and_truncates_utf8() {
+        assert_eq!(format_stderr_head("   \r\n\t ", 512), None);
         assert_eq!(
-            resolve_requested_profile(None, ShellProfile::Work),
-            Ok(ShellProfile::Work)
+            format_stderr_head("line1\r\n  line2\x07\nline3", 512),
+            Some("line1 line2 line3".into())
         );
         assert_eq!(
-            resolve_requested_profile(Some("read"), ShellProfile::Work),
-            Ok(ShellProfile::Read)
+            format_stderr_head("あいうえおかきく", 6),
+            Some("あいう...".into())
         );
-        assert!(resolve_requested_profile(Some("admin"), ShellProfile::Work).is_err());
-        assert!(resolve_requested_profile(Some("root"), ShellProfile::Admin).is_err());
+    }
+
+    #[test]
+    fn parse_known_hosts_fingerprint_extracts_sha256() {
+        let sample = "256 SHA256:abcdef123456 127.0.0.1 (ED25519)\n";
+        assert_eq!(
+            parse_known_hosts_fingerprint(sample),
+            Some("SHA256:abcdef123456 (ED25519)".into())
+        );
+        assert_eq!(parse_known_hosts_fingerprint(""), None);
     }
 
     #[test]
@@ -909,7 +1020,7 @@ mod tests {
     #[test]
     fn job_buffer_enforces_ownership_eviction_and_ttl() {
         let mut buf = JobBuffer::new(2, 60);
-        buf.insert_running("j1".into(), "keyA".into(), ShellProfile::Work, 100);
+        buf.insert_running("j1".into(), "keyA".into(), "myu".into(), 100);
         buf.finish_with_response(
             "j1",
             HelperResponse {
@@ -922,17 +1033,16 @@ mod tests {
             },
             105,
         );
-        // 別鍵からは見えない
         assert!(buf.get_owned("j1", "keyB", 110).is_none());
-        assert!(buf.get_owned("j1", "keyA", 110).is_some());
+        let owned = buf.get_owned("j1", "keyA", 110).unwrap();
+        assert_eq!(owned.shell_user, "myu");
+        assert_eq!(owned.to_json()["shell_user"], "myu");
 
-        // 上限 2 件を超えると古い完了済みから追い出される
-        buf.insert_running("j2".into(), "keyA".into(), ShellProfile::Read, 110);
-        buf.insert_running("j3".into(), "keyA".into(), ShellProfile::Read, 115);
+        buf.insert_running("j2".into(), "keyA".into(), "ai_read".into(), 110);
+        buf.insert_running("j3".into(), "keyA".into(), "ai_read".into(), 115);
         assert!(buf.get_owned("j1", "keyA", 115).is_none());
         assert!(buf.get_owned("j2", "keyA", 115).is_some());
 
-        // TTL 経過後に完了済みジョブは消える (Running は残る)
         buf.finish_with_response(
             "j2",
             HelperResponse {
@@ -948,8 +1058,7 @@ mod tests {
         assert!(buf.get_owned("j2", "keyA", 180).is_none());
         assert!(buf.get_owned("j3", "keyA", 180).is_some());
 
-        // 完了済みジョブへの cancel は上書きしない
-        buf.insert_running("j4".into(), "keyA".into(), ShellProfile::Read, 200);
+        buf.insert_running("j4".into(), "keyA".into(), "ai_read".into(), 200);
         buf.finish_with_response(
             "j4",
             HelperResponse {

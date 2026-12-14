@@ -1,20 +1,22 @@
-//! リスナー側のシェルジョブ管理・リングバッファ・監査ログ。
+//! リスナー側のシェルジョブ管理・リングバッファ・監査ログ・専用ログ・接続テスト。
 //!
 //! ワーカー (`--shell-helper`) を最大 `max_workers` 並列まで起動し、
 //! 短時間 (`sync_wait_ms`) は同期で待ってそのまま結果を返す。
 //! それを超えた場合は `running` + `job_id` を返してバックグラウンドで
 //! 完了させ、結果をメモリ内リングバッファに溜めて `exec_result` で取り出す。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use touchcursor_mcp::netprofile::sanitize_for_log;
 use touchcursor_mcp::shell::{
-    HelperRequest, HelperResponse, JobBuffer, JobRecord, ShellConfig, ShellProfile,
+    format_stderr_head, HelperRequest, HelperResponse, JobBuffer, JobRecord, ShellConfig,
+    ShellUserEntry, MAX_STDERR_HEAD_CHARS,
 };
 
 use crate::config::exe_dir;
@@ -22,6 +24,9 @@ use crate::state::log_line;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// シェル設定窓の専用ログ欄が保持する最大行数
+const MAX_SHELL_LOG_LINES: usize = 200;
 
 /// 並列ワーカー完了時の shell_audit.log 追記を直列化するロック
 static AUDIT_LOG_LOCK: Mutex<()> = Mutex::new(());
@@ -102,9 +107,6 @@ impl JobObjectGuard {
 }
 
 /// 稼働中ワーカーの停止ハンドル。
-/// `job` はロック不要で `terminate()` でき、`child` は `wait()` 前に
-/// 所有権を取り出すため UI スレッドからの `kill_all()` / `cancel_job()` が
-/// `child.wait()` にブロックされない。
 struct WorkerHandle {
     job: Option<Arc<JobObjectGuard>>,
     child: Mutex<Option<Child>>,
@@ -128,6 +130,12 @@ fn now_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
+fn now_hms_jst() -> String {
+    let jst = now_unix_secs() + 9 * 3600;
+    let secs = jst % 86400;
+    format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+}
+
 fn generate_job_id() -> String {
     let mut bytes = [0u8; 8];
     if getrandom::fill(&mut bytes).is_ok() {
@@ -137,40 +145,54 @@ fn generate_job_id() -> String {
     }
 }
 
-fn resolve_audit_path(cfg: &ShellConfig) -> PathBuf {
-    let p = Path::new(&cfg.audit_log_file);
-    if p.is_absolute() {
-        p.to_path_buf()
+pub fn resolve_exe_relative(p: &str) -> PathBuf {
+    let path = Path::new(p);
+    if path.is_absolute() {
+        path.to_path_buf()
     } else {
-        exe_dir().join(p)
+        exe_dir().join(path)
     }
+}
+
+fn resolve_audit_path(cfg: &ShellConfig) -> PathBuf {
+    resolve_exe_relative(&cfg.audit_log_file)
+}
+
+fn known_hosts_is_pinned(cfg: &ShellConfig) -> bool {
+    let p = resolve_exe_relative(&cfg.known_hosts_file);
+    std::fs::read_to_string(&p)
+        .map(|s| s.lines().any(|l| !l.trim().is_empty() && !l.trim().starts_with('#')))
+        .unwrap_or(false)
 }
 
 fn append_audit_log(
     cfg: &ShellConfig,
     caller_name: &str,
-    profile: ShellProfile,
+    shell_user: &str,
     job_id: &str,
     command: &str,
     exit_code: Option<i32>,
     status: &str,
     elapsed_ms: u128,
+    stderr_head: Option<&str>,
 ) {
     let path = resolve_audit_path(cfg);
     let ts = touchcursor_mcp::authledger::format_added_at(now_unix_secs() as i64);
     let cmd_clean = sanitize_for_log(command, 512);
     let who = sanitize_for_log(caller_name, 64);
-    let line = serde_json::json!({
-        "ts": ts,
-        "job_id": job_id,
-        "caller": who,
-        "profile": profile.as_str(),
-        "status": status,
-        "exit_code": exit_code,
-        "elapsed_ms": elapsed_ms,
-        "command": cmd_clean,
-    })
-    .to_string();
+    let mut obj = serde_json::Map::new();
+    obj.insert("ts".into(), serde_json::json!(ts));
+    obj.insert("job_id".into(), serde_json::json!(job_id));
+    obj.insert("caller".into(), serde_json::json!(who));
+    obj.insert("shell_user".into(), serde_json::json!(shell_user));
+    obj.insert("status".into(), serde_json::json!(status));
+    obj.insert("exit_code".into(), serde_json::json!(exit_code));
+    obj.insert("elapsed_ms".into(), serde_json::json!(elapsed_ms));
+    obj.insert("command".into(), serde_json::json!(cmd_clean));
+    if let Some(sh) = stderr_head {
+        obj.insert("stderr_head".into(), serde_json::json!(sh));
+    }
+    let line = serde_json::Value::Object(obj).to_string();
     let _guard = AUDIT_LOG_LOCK.lock().unwrap();
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
@@ -195,19 +217,54 @@ pub enum ExecOutcome {
 }
 
 pub struct ShellManager {
-    pub cfg: ShellConfig,
+    pub cfg: Mutex<ShellConfig>,
     buffer: Mutex<JobBuffer>,
     active_children: Mutex<HashMap<String, Arc<WorkerHandle>>>,
+    shell_log: Mutex<VecDeque<String>>,
+    shell_log_seq: AtomicU64,
 }
 
 impl ShellManager {
     pub fn new(cfg: ShellConfig) -> Self {
         let buffer = JobBuffer::new(cfg.max_jobs_retained, cfg.job_ttl_secs);
         Self {
-            cfg,
+            cfg: Mutex::new(cfg),
             buffer: Mutex::new(buffer),
             active_children: Mutex::new(HashMap::new()),
+            shell_log: Mutex::new(VecDeque::new()),
+            shell_log_seq: AtomicU64::new(0),
         }
+    }
+
+    pub fn get_config(&self) -> ShellConfig {
+        self.cfg.lock().unwrap().clone()
+    }
+
+    pub fn set_users(&self, users: Vec<ShellUserEntry>) {
+        self.cfg.lock().unwrap().users = users;
+    }
+
+    pub fn set_default_shell(&self, shell: String) {
+        self.cfg.lock().unwrap().default_shell = shell;
+    }
+
+    pub fn push_shell_log(&self, msg: &str) {
+        let entry = format!("[{}] {}", now_hms_jst(), msg);
+        let mut q = self.shell_log.lock().unwrap();
+        while q.len() >= MAX_SHELL_LOG_LINES {
+            q.pop_front();
+        }
+        q.push_back(entry);
+        self.shell_log_seq.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn shell_log_seq(&self) -> u64 {
+        self.shell_log_seq.load(Ordering::SeqCst)
+    }
+
+    pub fn shell_log_text(&self) -> String {
+        let q = self.shell_log.lock().unwrap();
+        q.iter().cloned().collect::<Vec<_>>().join("\r\n")
     }
 
     #[allow(dead_code)]
@@ -220,25 +277,42 @@ impl ShellManager {
         shell_enabled: &Mutex<bool>,
         owner_key_id: &str,
         caller_name: &str,
-        profile: ShellProfile,
+        shell_user: &str,
         command: &str,
     ) -> Result<ExecOutcome, String> {
         if !*shell_enabled.lock().unwrap() {
             return Err("shell execution is disabled by the owner".into());
         }
 
+        let cfg = self.get_config();
+        let Some(key_file) = cfg.key_file_for_user(shell_user).map(|s| s.to_string()) else {
+            let msg = format!(
+                "OS ユーザー '{}' がシェル設定に登録されていません (shell_user not configured)",
+                shell_user
+            );
+            log_line(&format!("exec[{}] refused: {}", shell_user, msg));
+            self.push_shell_log(&format!("exec[{}] 拒否: {}", shell_user, msg));
+            return Err(msg);
+        };
+
+        if !known_hosts_is_pinned(&cfg) {
+            let msg = "ホスト鍵が未固定です。シェル設定窓で「ホスト鍵を取得して固定」を実行してください (known_hosts not pinned)".to_string();
+            log_line(&format!("exec[{}] refused: known_hosts not pinned", shell_user));
+            self.push_shell_log(&format!("exec[{}] 拒否: {}", shell_user, msg));
+            return Err(msg);
+        }
+
         let job_id = generate_job_id();
-        let (user, key_file) = self.cfg.user_and_key(profile);
         let req = HelperRequest {
-            host: self.cfg.ssh_host.clone(),
-            port: self.cfg.ssh_port,
-            user: user.to_string(),
-            key_file: key_file.to_string(),
-            known_hosts_file: self.cfg.known_hosts_file.clone(),
-            shell: self.cfg.default_shell.clone(),
+            host: cfg.ssh_host.clone(),
+            port: cfg.ssh_port,
+            user: shell_user.to_string(),
+            key_file,
+            known_hosts_file: cfg.known_hosts_file.clone(),
+            shell: cfg.default_shell.clone(),
             command: command.to_string(),
-            timeout_ms: self.cfg.job_timeout_ms,
-            max_output_bytes: self.cfg.max_output_bytes,
+            timeout_ms: cfg.job_timeout_ms,
+            max_output_bytes: cfg.max_output_bytes,
         };
 
         let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {}", e))?;
@@ -253,16 +327,13 @@ impl ShellManager {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        // 先にリングバッファへ Running 登録しておくことで、直後に kill_all() が
-        // 走っても必ず Cancelled へ遷移させられる
         self.buffer.lock().unwrap().insert_running(
             job_id.clone(),
             owner_key_id.to_string(),
-            profile,
+            shell_user.to_string(),
             now_unix_secs(),
         );
 
-        // 同時ワーカー数のチェックと枠確保・spawn を原子的に行う
         let (worker_handle, child_stdin): (Arc<WorkerHandle>, Option<std::process::ChildStdin>) = {
             let mut active = self.active_children.lock().unwrap();
             if !*shell_enabled.lock().unwrap() {
@@ -270,12 +341,12 @@ impl ShellManager {
                 self.buffer.lock().unwrap().remove_job(&job_id);
                 return Err("shell execution is disabled by the owner".into());
             }
-            if active.len() >= self.cfg.max_workers {
+            if active.len() >= cfg.max_workers {
                 drop(active);
                 self.buffer.lock().unwrap().remove_job(&job_id);
                 return Err(format!(
                     "too many concurrent shell workers (limit {})",
-                    self.cfg.max_workers
+                    cfg.max_workers
                 ));
             }
             let mut child = match cmd.spawn() {
@@ -303,7 +374,6 @@ impl ShellManager {
             (handle, stdin_pipe)
         };
 
-        // 登録直後にキルスイッチが倒れていた場合は即座に止めてエラー返却する (TOCTOU 対策)
         if !*shell_enabled.lock().unwrap() {
             worker_handle.terminate_tree();
             if let Some(mut c) = worker_handle.child.lock().unwrap().take() {
@@ -314,8 +384,12 @@ impl ShellManager {
             return Err("shell execution is disabled by the owner".into());
         }
 
-        // active_children ロックの外かつ別スレッドで stdin を書くことで、
-        // 4KB 超のリクエスト JSON でも親スレッドをブロックしない
+        let cmd_head = sanitize_for_log(command, 80);
+        self.push_shell_log(&format!(
+            "exec[{}] ({}) 開始 ({}): {}",
+            shell_user, job_id, caller_name, cmd_head
+        ));
+
         if let Some(mut stdin_pipe) = child_stdin {
             let payload = req.to_json_string();
             std::thread::spawn(move || {
@@ -329,7 +403,9 @@ impl ShellManager {
         let mgr_bg = Arc::clone(self);
         let job_id_bg = job_id.clone();
         let caller_bg = caller_name.to_string();
+        let user_bg = shell_user.to_string();
         let cmd_bg = command.to_string();
+        let cfg_bg = cfg.clone();
         let started = Instant::now();
 
         std::thread::spawn(move || {
@@ -337,14 +413,12 @@ impl ShellManager {
                 let mut guard = worker_handle.child.lock().unwrap();
                 guard.as_mut().and_then(|c| c.stdout.take())
             };
-            let max_ipc = (mgr_bg.cfg.max_output_bytes.saturating_mul(4)).saturating_add(65_536) as u64;
+            let max_ipc = (cfg_bg.max_output_bytes.saturating_mul(4)).saturating_add(65_536) as u64;
             let mut raw = String::new();
             if let Some(s) = stdout_pipe {
                 use std::io::Read;
                 let _ = s.take(max_ipc).read_to_string(&mut raw);
             }
-            // Child の所有権をロック外へ取り出してから wait() し、UI スレッドからの
-            // kill_all() / cancel_job() を絶対にブロックしないようにする
             let child_to_wait = worker_handle.child.lock().unwrap().take();
             if let Some(mut c) = child_to_wait {
                 let _ = c.wait();
@@ -358,21 +432,19 @@ impl ShellManager {
 
             if mgr_bg.buffer.lock().unwrap().is_cancelled(&job_id_bg) {
                 append_audit_log(
-                    &mgr_bg.cfg,
+                    &cfg_bg,
                     &caller_bg,
-                    profile,
+                    &user_bg,
                     &job_id_bg,
                     &cmd_bg,
                     None,
                     "cancelled",
                     elapsed_ms,
+                    None,
                 );
-                log_line(&format!(
-                    "exec[{}] ({}) -> cancelled ({}ms)",
-                    profile.as_str(),
-                    job_id_bg,
-                    elapsed_ms
-                ));
+                let line = format!("exec[{}] ({}) -> cancelled ({}ms)", user_bg, job_id_bg, elapsed_ms);
+                log_line(&line);
+                mgr_bg.push_shell_log(&line);
             } else {
                 match &parsed {
                     Ok(res) => {
@@ -383,52 +455,66 @@ impl ShellManager {
                         } else {
                             "completed"
                         };
+                        let failed = res.exit_code != 0 || res.timed_out || res.error.is_some();
+                        let stderr_head = if failed {
+                            format_stderr_head(&res.stderr, MAX_STDERR_HEAD_CHARS).or_else(|| {
+                                res.error
+                                    .as_deref()
+                                    .and_then(|e| format_stderr_head(e, MAX_STDERR_HEAD_CHARS))
+                            })
+                        } else {
+                            None
+                        };
                         mgr_bg
                             .buffer
                             .lock()
                             .unwrap()
                             .finish_with_response(&job_id_bg, res.clone(), now);
                         append_audit_log(
-                            &mgr_bg.cfg,
+                            &cfg_bg,
                             &caller_bg,
-                            profile,
+                            &user_bg,
                             &job_id_bg,
                             &cmd_bg,
                             Some(res.exit_code),
                             st,
                             elapsed_ms,
+                            stderr_head.as_deref(),
                         );
-                        log_line(&format!(
-                            "exec[{}] ({}) -> {} (exit={}, {}ms)",
-                            profile.as_str(),
-                            job_id_bg,
-                            st,
-                            res.exit_code,
-                            elapsed_ms
-                        ));
+                        let line = match &stderr_head {
+                            Some(sh) => format!(
+                                "exec[{}] ({}) -> {} (exit={}, {}ms): {}",
+                                user_bg, job_id_bg, st, res.exit_code, elapsed_ms, sh
+                            ),
+                            None => format!(
+                                "exec[{}] ({}) -> {} (exit={}, {}ms)",
+                                user_bg, job_id_bg, st, res.exit_code, elapsed_ms
+                            ),
+                        };
+                        log_line(&line);
+                        mgr_bg.push_shell_log(&line);
                     }
                     Err(e) => {
+                        let stderr_head = format_stderr_head(e, MAX_STDERR_HEAD_CHARS);
                         mgr_bg
                             .buffer
                             .lock()
                             .unwrap()
                             .mark_error(&job_id_bg, e.clone(), now);
                         append_audit_log(
-                            &mgr_bg.cfg,
+                            &cfg_bg,
                             &caller_bg,
-                            profile,
+                            &user_bg,
                             &job_id_bg,
                             &cmd_bg,
                             None,
                             "error",
                             elapsed_ms,
+                            stderr_head.as_deref(),
                         );
-                        log_line(&format!(
-                            "exec[{}] ({}) -> helper error: {}",
-                            profile.as_str(),
-                            job_id_bg,
-                            e
-                        ));
+                        let line = format!("exec[{}] ({}) -> helper error: {}", user_bg, job_id_bg, e);
+                        log_line(&line);
+                        mgr_bg.push_shell_log(&line);
                     }
                 }
             }
@@ -438,7 +524,7 @@ impl ShellManager {
             cv.notify_all();
         });
 
-        let wait_dur = Duration::from_millis(self.cfg.sync_wait_ms);
+        let wait_dur = Duration::from_millis(cfg.sync_wait_ms);
         let (lock, cv) = &*notify;
         let mut guard = lock.lock().unwrap();
         if !wait_dur.is_zero() && guard.is_none() {
@@ -457,6 +543,78 @@ impl ShellManager {
                 Err(e)
             }
             None => Ok(ExecOutcome::Running { job_id }),
+        }
+    }
+
+    /// シェル設定窓からの接続テスト (`whoami` 固定、shell_enabled がオフでも実行可)
+    pub fn run_connection_test(&self, user: &str) -> Result<String, String> {
+        let cfg = self.get_config();
+        let Some(key_file) = cfg.key_file_for_user(user).map(|s| s.to_string()) else {
+            return Err(format!("OS ユーザー '{}' が登録されていません", user));
+        };
+        let key_path = resolve_exe_relative(&key_file);
+        if !key_path.exists() {
+            return Err(format!(
+                "接続用の秘密鍵がありません ({})。先に「接続用の鍵を生成」を実行してください",
+                key_file
+            ));
+        }
+        if !known_hosts_is_pinned(&cfg) {
+            return Err("ホスト鍵が未固定です。先に「ホスト鍵を取得して固定」を実行してください".into());
+        }
+
+        let req = HelperRequest {
+            host: cfg.ssh_host.clone(),
+            port: cfg.ssh_port,
+            user: user.to_string(),
+            key_file,
+            known_hosts_file: cfg.known_hosts_file.clone(),
+            shell: cfg.default_shell.clone(),
+            command: "whoami".to_string(),
+            timeout_ms: 10_000,
+            max_output_bytes: 8_192,
+        };
+
+        let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {}", e))?;
+        let mut cmd = Command::new(exe);
+        cmd.arg("--shell-helper")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("failed to spawn --shell-helper: {}", e))?;
+        if let Some(mut stdin_pipe) = child.stdin.take() {
+            let payload = req.to_json_string();
+            let _ = stdin_pipe.write_all(payload.as_bytes());
+            let _ = stdin_pipe.flush();
+        }
+        let mut raw = String::new();
+        if let Some(mut stdout_pipe) = child.stdout.take() {
+            use std::io::Read;
+            let _ = stdout_pipe.read_to_string(&mut raw);
+        }
+        let _ = child.wait();
+
+        let res = HelperResponse::from_json_str(raw.trim())?;
+        if res.exit_code == 0 && !res.timed_out && res.error.is_none() {
+            let out = res.stdout.trim().to_string();
+            Ok(if out.is_empty() { "(ok)".into() } else { out })
+        } else {
+            let detail = format_stderr_head(&res.stderr, MAX_STDERR_HEAD_CHARS)
+                .or_else(|| {
+                    res.error
+                        .as_deref()
+                        .and_then(|e| format_stderr_head(e, MAX_STDERR_HEAD_CHARS))
+                })
+                .unwrap_or_else(|| format!("exit={}", res.exit_code));
+            Err(format!("exit={} : {}", res.exit_code, detail))
         }
     }
 

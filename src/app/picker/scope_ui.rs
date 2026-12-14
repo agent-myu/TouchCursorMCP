@@ -77,11 +77,12 @@ pub(super) unsafe fn sync_list_visibility(hwnd: Hwnd) {
     let window_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_WINDOW), BM_GETCHECK as u32, 0, 0) == 1;
     let monitor_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_MONITOR), BM_GETCHECK as u32, 0, 0) == 1;
     let sharing = shared().sharing.load(std::sync::atomic::Ordering::Relaxed);
+    let share_tab = current_tab(hwnd) == TAB_SHARE as isize;
     let list = GetDlgItem(hwnd, ID_LIST);
-    ShowWindow(list, if window_mode { 5 } else { 0 });
+    ShowWindow(list, if share_tab && window_mode { 5 } else { 0 });
     EnableWindow(list, if window_mode && !sharing { 1 } else { 0 });
     let mlist = GetDlgItem(hwnd, ID_MONITOR_LIST);
-    ShowWindow(mlist, if monitor_mode { 5 } else { 0 });
+    ShowWindow(mlist, if share_tab && monitor_mode { 5 } else { 0 });
     EnableWindow(mlist, if monitor_mode && !sharing { 1 } else { 0 });
 }
 
@@ -377,6 +378,8 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         ID_NAMED_LABEL,
         ID_NAMED_TOKEN_COPY,
         ID_NAMED_TOKEN_EDIT,
+        ID_PUB_SHELL_ENABLE,
+        ID_PUB_SHELL_SETTINGS,
     ] {
         ShowWindow(GetDlgItem(hwnd, id), if pub_tab { 5 } else { 0 });
     }

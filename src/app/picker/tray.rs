@@ -536,7 +536,7 @@ pub(super) unsafe fn sync_operation_ui(hwnd: Hwnd) {
     EnableWindow(GetDlgItem(hwnd, ID_HK_EXEC_UIA_MIN), if uia_on { 1 } else { 0 });
 }
 
-unsafe fn set_check(hwnd: Hwnd, id: i32, on: bool) {
+pub(super) unsafe fn set_check(hwnd: Hwnd, id: i32, on: bool) {
     SendMessageW(GetDlgItem(hwnd, id), BM_SETCHECK as u32, if on { 1 } else { 0 }, 0);
 }
 
@@ -654,6 +654,7 @@ pub(super) const CREDENTIAL_BUTTON_IDS: &[i32] = &[
     ID_NAMED_ADD,
     ID_NAMED_DELETE,
     ID_NAMED_TOKEN_COPY,
+    ID_PUB_SHELL_ENABLE,
 ];
 
 /// F15 の現在値を UI へ反映する: 設定タブのチェック、
@@ -686,6 +687,7 @@ pub(super) unsafe fn apply_settings_operation_ui(hwnd: Hwnd) {
     let tab = current_tab(hwnd);
     ShowWindow(GetDlgItem(hwnd, ID_AUTH_NOTICE), if on && tab == TAB_AUTH as isize { 5 } else { 0 });
     ShowWindow(GetDlgItem(hwnd, ID_PUB_NOTICE), if on && tab == TAB_PUBLIC as isize { 5 } else { 0 });
+    sync_shell_enabled_ui(hwnd);
 }
 
 pub(super) unsafe fn set_allow_settings_operation(hwnd: Hwnd, on: bool) {
@@ -721,6 +723,7 @@ pub(super) unsafe fn region_select_action() {
 /// 共有を止める (ボタン・トレイ・キルスイッチで共用)。
 /// ホットキーは常時登録なのでここでは外さない
 pub(super) const ID_TRAY_SHELL_TOGGLE: i32 = 9190;
+pub(super) const ID_TRAY_SHELL_SETTINGS: i32 = 9191;
 
 pub(super) fn stop_shell() {
     let s = shared();
@@ -728,6 +731,10 @@ pub(super) fn stop_shell() {
     crate::config::persist_shell_enabled(false);
     s.shell_manager.kill_all();
     log_line("shell execution stopped");
+    s.shell_manager.push_shell_log("キルスイッチによりシェル受付を停止しました");
+    unsafe {
+        sync_shell_enabled_ui(*MAIN_HWND.lock().unwrap());
+    }
 }
 
 pub(super) unsafe fn stop_sharing(hwnd: Hwnd) {
@@ -829,6 +836,7 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
     let f15_on = *s.allow_settings_operation.lock().unwrap();
     let shell_flags = checked(shell_on) | grayed(!f15_on);
     AppendMenuW(menu, shell_flags, ID_TRAY_SHELL_TOGGLE as usize, wide("シェル受付").as_ptr());
+    AppendMenuW(menu, 0, ID_TRAY_SHELL_SETTINGS as usize, wide("シェル設定...").as_ptr());
     AppendMenuW(menu, 0, ID_TRAY_OPEN as usize, wide(&open_label).as_ptr());
     AppendMenuW(menu, 0, ID_TRAY_EXIT as usize, wide("終了").as_ptr());
     let mut pt = POINT::default();
@@ -868,18 +876,11 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
             set_console_shown(hwnd, on);
         }
         ID_TRAY_SHELL_TOGGLE => {
-            let s = shared();
-            if !*s.allow_settings_operation.lock().unwrap() {
-                let mut guard = s.shell_enabled.lock().unwrap();
-                let next = !*guard;
-                *guard = next;
-                drop(guard);
-                crate::config::persist_shell_enabled(next);
-                if !next {
-                    s.shell_manager.kill_all();
-                }
-                log_line(if next { "shell execution enabled" } else { "shell execution disabled" });
-            }
+            let next = !*shared().shell_enabled.lock().unwrap();
+            set_shell_enabled(hwnd, next);
+        }
+        ID_TRAY_SHELL_SETTINGS => {
+            open_shell_settings_window(hwnd);
         }
         ID_TRAY_EXIT => {
             shared().sharing.store(false, std::sync::atomic::Ordering::SeqCst);

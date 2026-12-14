@@ -237,52 +237,47 @@ fn read_request_head(
     Some((head, body_prefix))
 }
 
-fn is_known_key_id(shared: &Shared, key_b64: &str) -> bool {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    let Ok(raw) = STANDARD.decode(key_b64.trim()) else {
-        return false;
-    };
-    let Ok(arr): Result<[u8; 32], _> = raw.try_into() else {
-        return false;
-    };
-    shared
-        .keys
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|e| e.key.to_bytes() == arr)
+/// 公開口で認証に成功した名前付き Bearer トークンのスナップショット
+#[derive(Clone, Debug)]
+pub(super) struct BearerAuth {
+    pub name: String,
+    pub token_hash: String,
+    pub shell_user: Option<String>,
 }
 
-/// 公開口の Bearer チェック。通れば Some(Some(トークン名))、
-/// 署名ヘッダまたは標準口なら Some(None)、拒否応答を書いたら None。
+/// 公開口の Bearer チェック。通れば Some(Some(BearerAuth))、
+/// 標準口または /oauth/* なら Some(None)、拒否応答を書いたら None。
 /// /oauth/* は未認証でも通す (承認ダイアログが守る)
 fn check_bearer(
     shared: &Shared,
     stream: &mut TcpStream,
     profile: &ListenerProfile,
     req: &HttpRequest<'_>,
-) -> Option<Option<String>> {
-    let mut bearer_name: Option<String> = None;
+) -> Option<Option<BearerAuth>> {
+    let mut bearer_auth: Option<BearerAuth> = None;
     if profile.allow_bearer {
         let bearer_presented = Some(find_header(req.headers, "authorization"))
             .and_then(|v| v.trim().strip_prefix("Bearer ").map(|t| t.trim().to_string()))
             .filter(|v| !v.is_empty());
-        let token_name = bearer_presented.as_deref().and_then(|t| {
+        let matched = bearer_presented.as_deref().and_then(|t| {
             shared.tokens.lock().unwrap().iter()
                 .find(|e| token_matches(t, &e.token_hash))
-                .map(|e| e.name.clone())
+                .map(|e| BearerAuth {
+                    name: e.name.clone(),
+                    token_hash: e.token_hash.clone(),
+                    shell_user: e.shell_user.clone(),
+                })
         });
-        if let Some(name) = token_name {
+        if let Some(mut info) = matched {
             set_log_prefix_mcp(true);
             // 台帳の手編集等で名前が空でも無名ラベルにしない保険
-            let label = if name.trim().is_empty() { "Bearer".to_string() } else { name };
-            set_caller_label(&label);
-            bearer_name = Some(label);
+            if info.name.trim().is_empty() {
+                info.name = "Bearer".to_string();
+            }
+            set_caller_label(&info.name);
+            bearer_auth = Some(info);
         }
-        let has_sig = profile.allow_signature
-            && !find_header(req.headers, "x-signature").trim().is_empty()
-            && is_known_key_id(shared, &find_header(req.headers, "x-key-id"));
-        if bearer_name.is_none() && !has_sig && !req.path_only.starts_with("/oauth/") {
+        if bearer_auth.is_none() && !req.path_only.starts_with("/oauth/") {
             // 拒否のたびにログを出すと、インターネット側の
             // スキャンでログ欄とコンソールが埋まってしまう。
             // 最初の 1 件だけ詳細を出し、以降は窓 (60 秒) 内の
@@ -324,7 +319,7 @@ fn check_bearer(
             return None;
         }
     }
-    Some(bearer_name)
+    Some(bearer_auth)
 }
 
 pub fn handle_conn(
@@ -383,11 +378,17 @@ pub fn handle_conn(
     if oauth::handle_preflight_and_discovery(&mut stream, profile, &req) {
         return;
     }
-    let Some(bearer_name) = check_bearer(&shared, &mut stream, profile, &req) else {
+    let Some(bearer_auth) = check_bearer(&shared, &mut stream, profile, &req) else {
         return;
     };
     if method == "GET" && path == "/health" {
-        mcp::handle_health(&shared, &mut stream, profile, &req, bearer_name.as_deref());
+        mcp::handle_health(
+            &shared,
+            &mut stream,
+            profile,
+            &req,
+            bearer_auth.as_ref().map(|b| b.name.as_str()),
+        );
         return;
     }
     // Origin 検証 (DNS リバインディング防止)。ブラウザ由来の
@@ -419,12 +420,8 @@ pub fn handle_conn(
     let has_signature = headers
         .iter()
         .any(|(k, v)| k == "x-signature" && !v.trim().is_empty());
-    // 公開口では署名ヘッダの X-Key-Id が登録鍵と一致する場合のみ
-    // 本文上限を 1MB に引き上げる (M-4: ダミー署名での DoS 防止)
-    let sig_candidate = profile.allow_signature
-        && has_signature
-        && (!profile.is_public || is_known_key_id(&shared, &find_header(&headers, "x-key-id")));
-    let body_limit = if sig_candidate || bearer_name.is_some() {
+    let sig_candidate = profile.allow_signature && has_signature;
+    let body_limit = if sig_candidate || bearer_auth.is_some() {
         MAX_BODY_BYTES
     } else {
         MAX_UNSIGNED_BODY_BYTES
@@ -463,7 +460,7 @@ pub fn handle_conn(
         oauth::handle_oauth(&shared, &mut stream, &req);
         return;
     }
-    mcp::handle_mcp_post(&shared, &mut stream, profile, &req, has_signature, bearer_name.as_deref());
+    mcp::handle_mcp_post(&shared, &mut stream, profile, &req, has_signature, bearer_auth.as_ref());
 }
 
 /// 標準口の待ち受け (従来どおり)
@@ -534,7 +531,7 @@ fn serve(shared: Arc<Shared>, profile: ListenerProfile) {
     }
     if profile.is_public {
         log_line(&format!(
-            "[TouchCursorMCP] listening on {} (public, bearer+sig)",
+            "[TouchCursorMCP] listening on {} (public, bearer)",
             addr
         ));
     } else {

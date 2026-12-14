@@ -265,7 +265,6 @@ pub(super) unsafe fn add_manual_key(hwnd: Hwnd) {
                 key,
                 added_at: touchcursor_mcp::authledger::format_added_at(now_unix()),
                 source: "manual".into(),
-                shell_profile: None,
             });
             true
         }
@@ -478,7 +477,6 @@ pub(super) fn approve_pairing() {
                 key,
                 added_at: touchcursor_mcp::authledger::format_added_at(now_unix()),
                 source: "pairing".into(),
-                shell_profile: None,
             });
         }
         drop(keys);

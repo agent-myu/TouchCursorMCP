@@ -1,11 +1,9 @@
 //! MCP ツール: exec / exec_result / exec_cancel。
 //! 画面共有 (sharing) ゲートとは独立し、shell_enabled と
-//! Caller::Key の shell_profile 上限で制御する。
+//! 公開口の名前付き Bearer トークン (Caller::Bearer) に紐付いた shell_user で制御する。
 
 use serde_json::json;
-use touchcursor_mcp::shell::{
-    authorize_shell_caller, resolve_requested_profile, ShellCallerKind, ShellProfile,
-};
+use touchcursor_mcp::shell::{authorize_shell_caller, ShellCallerKind};
 
 use super::{err_logged, tool_text};
 use crate::server::Caller;
@@ -16,19 +14,19 @@ fn require_shell_caller(
     shared: &Shared,
     caller: &Caller,
     tool_name: &str,
-) -> Result<(String, String, ShellProfile), serde_json::Value> {
+) -> Result<(String, String, String), serde_json::Value> {
     let enabled = *shared.shell_enabled.lock().unwrap();
     let kind = match caller {
-        Caller::Key {
-            key_id,
+        Caller::Bearer {
+            token_id,
             name,
-            shell_profile,
-        } => ShellCallerKind::Key {
-            key_id,
+            shell_user,
+        } => ShellCallerKind::Bearer {
+            token_id,
             name,
-            shell_profile: *shell_profile,
+            shell_user: shell_user.as_deref(),
         },
-        Caller::Bearer { .. } => ShellCallerKind::Bearer,
+        Caller::Key { .. } => ShellCallerKind::Key,
     };
     authorize_shell_caller(enabled, kind).map_err(|msg| err_logged(tool_name, msg))
 }
@@ -39,7 +37,7 @@ pub(super) fn tool_exec(
     name: &str,
     args: &serde_json::Value,
 ) -> serde_json::Value {
-    let (key_id, key_name, max_profile) = match require_shell_caller(shared, caller, name) {
+    let (key_id, key_name, shell_user) = match require_shell_caller(shared, caller, name) {
         Ok(v) => v,
         Err(e) => return e,
     };
@@ -61,18 +59,11 @@ pub(super) fn tool_exec(
             ),
         );
     }
-    let req_profile = match resolve_requested_profile(
-        args.get("profile").and_then(|v| v.as_str()),
-        max_profile,
-    ) {
-        Ok(sp) => sp,
-        Err(msg) => return err_logged(name, msg),
-    };
     match shared.shell_manager.start_exec(
         &shared.shell_enabled,
         &key_id,
         &key_name,
-        req_profile,
+        &shell_user,
         command,
     ) {
         Ok(ExecOutcome::Completed { job_id, response }) => {
@@ -86,7 +77,7 @@ pub(super) fn tool_exec(
             tool_text(
                 json!({
                     "job_id": job_id,
-                    "profile": req_profile.as_str(),
+                    "shell_user": shell_user,
                     "status": status,
                     "exit_code": response.exit_code,
                     "stdout": response.stdout,
@@ -100,7 +91,7 @@ pub(super) fn tool_exec(
         Ok(ExecOutcome::Running { job_id }) => tool_text(
             json!({
                 "job_id": job_id,
-                "profile": req_profile.as_str(),
+                "shell_user": shell_user,
                 "status": "running",
             })
             .to_string(),
@@ -108,7 +99,7 @@ pub(super) fn tool_exec(
         Ok(ExecOutcome::Cancelled { job_id }) => tool_text(
             json!({
                 "job_id": job_id,
-                "profile": req_profile.as_str(),
+                "shell_user": shell_user,
                 "status": "cancelled",
             })
             .to_string(),

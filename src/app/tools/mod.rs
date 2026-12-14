@@ -290,14 +290,13 @@ pub fn tools_list(shared: &Shared, caller: &crate::server::Caller) -> serde_json
         ]
     });
     if *shared.shell_enabled.lock().unwrap() {
-        if let crate::server::Caller::Key { shell_profile: Some(max_p), .. } = caller {
+        if let crate::server::Caller::Bearer { shell_user: Some(user), .. } = caller {
             if let Some(arr) = val.get_mut("tools").and_then(|v| v.as_array_mut()) {
                 arr.push(serde_json::json!({
                     "name": "exec",
-                    "description": format!("Run a non-interactive shell command on the target host over SSH (max allowed profile for this key: {}). Waits briefly for fast commands and returns {{job_id, status, exit_code, stdout, stderr, truncated}} or {{job_id, status: \"running\"}} for longer jobs.", max_p.as_str()),
+                    "description": format!("Run a non-interactive shell command on the target host over SSH as the bound OS user ({}). Waits briefly for fast commands and returns {{job_id, shell_user, status, exit_code, stdout, stderr, truncated}} or {{job_id, shell_user, status: \"running\"}} for longer jobs.", user),
                     "inputSchema": s(serde_json::json!({
-                        "command": {"type": "string"},
-                        "profile": {"type": "string", "enum": ["read", "work", "admin"]}
+                        "command": {"type": "string"}
                     }), serde_json::json!(["command"]))
                 }));
                 arr.push(serde_json::json!({
