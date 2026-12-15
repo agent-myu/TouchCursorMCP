@@ -701,6 +701,13 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     let on = !*shared().show_console.lock().unwrap();
                     set_console_shown(hwnd, on);
                 }
+                ID_HK_EXEC_SHELL_TOGGLE => {
+                    let next = !*shared().shell_enabled.lock().unwrap();
+                    set_shell_enabled(hwnd, next);
+                }
+                ID_HK_EXEC_SHELL_SETTINGS => {
+                    open_shell_settings_window(hwnd, true);
+                }
                 ID_HK_EXEC_OPEN => {
                     open_picker_tab(hwnd, TAB_OPERATION);
                 }
@@ -808,7 +815,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     set_shell_enabled(hwnd, on);
                 }
                 ID_PUB_SHELL_SETTINGS => {
-                    open_shell_settings_window(hwnd);
+                    open_shell_settings_window(hwnd, true);
                 }
                 ID_PUB_RESTART | ID_AUTH_RESTART => {
                     // 公開ポート設定の反映などに使う自己再起動。
@@ -933,10 +940,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 if color != 0 {
                     DestroyWindow(color);
                 }
-                let sh_dlg = *SHELL_HWND.lock().unwrap();
-                if sh_dlg != 0 {
-                    DestroyWindow(sh_dlg);
-                }
+                close_shell_window_if_from_picker();
                 clear_named_token_edit(hwnd);
                 ShowWindow(hwnd, 0); // SW_HIDE
             } else {
@@ -951,6 +955,11 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             let _ = shared().release_pressed_buttons();
             // 稼働中の mcp-shell ワーカーも終了時に確実に停止する
             shared().shell_manager.kill_all();
+            // トレイ起動等で独立表示中のシェル設定窓も終了時に確実に破棄する
+            let sh_dlg = *SHELL_HWND.lock().unwrap();
+            if sh_dlg != 0 {
+                DestroyWindow(sh_dlg);
+            }
             // ログキューの通知先とログ欄の登録を外す (消えた
             // 窓への誤ポスト防止。以後の log_line はコンソール
             // と履歴だけに出る)

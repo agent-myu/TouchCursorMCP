@@ -22,6 +22,7 @@ use crate::config::{persist_shell_default_shell, persist_shell_enabled, persist_
 use crate::shell_jobs::resolve_exe_relative;
 
 pub(super) static SHELL_HWND: Mutex<Hwnd> = Mutex::new(0);
+static SHELL_OPENED_FROM_PICKER: Mutex<bool> = Mutex::new(false);
 static SHELL_LOG_LAST_SEQ: Mutex<u64> = Mutex::new(0);
 static SHELL_TOKEN_SNAPSHOT: Mutex<Vec<(String, String, String, Option<String>)>> =
     Mutex::new(Vec::new());
@@ -49,14 +50,12 @@ const ID_SH_USER_DEL: i32 = 713;
 const ID_SH_KEYGEN: i32 = 714;
 const ID_SH_COPY_PUB: i32 = 715;
 const ID_SH_TEST: i32 = 716;
-const ID_SH_PUBKEY_EDIT: i32 = 717;
 const ID_SH_SEC1_HINT: i32 = 718;
 const ID_SH_SEC3_LABEL: i32 = 719;
 const ID_SH_TOKEN_LIST: i32 = 720;
 const ID_SH_BIND_COMBO: i32 = 721;
 const ID_SH_BIND_SAVE: i32 = 722;
 const ID_SH_BIND_LABEL: i32 = 723;
-const ID_SH_TOKEN_EMPTY_HINT: i32 = 724;
 const ID_SH_SEC2_LABEL: i32 = 729;
 const ID_SH_KH_STATUS: i32 = 730;
 const ID_SH_KH_FETCH: i32 = 731;
@@ -77,7 +76,6 @@ const SH_SETUP_TAB_IDS: &[i32] = &[
     ID_SH_USER_DEL,
     ID_SH_KEYGEN,
     ID_SH_COPY_PUB,
-    ID_SH_PUBKEY_EDIT,
     ID_SH_SEC1_HINT,
     ID_SH_SEC2_LABEL,
     ID_SH_KH_FETCH,
@@ -89,7 +87,6 @@ const SH_SETUP_TAB_IDS: &[i32] = &[
     ID_SH_BIND_LABEL,
     ID_SH_BIND_COMBO,
     ID_SH_BIND_SAVE,
-    ID_SH_TOKEN_EMPTY_HINT,
     ID_SH_SEC4_LABEL,
     ID_SH_SHELL_COMBO,
     ID_SH_SHELL_NOTE,
@@ -214,6 +211,7 @@ pub(super) unsafe fn sync_shell_enabled_ui(main_hwnd: Hwnd) {
     if main_hwnd != 0 {
         set_check(main_hwnd, ID_PUB_SHELL_ENABLE, on);
         EnableWindow(GetDlgItem(main_hwnd, ID_PUB_SHELL_ENABLE), if f15 { 0 } else { 1 });
+        sync_operation_ui(main_hwnd);
     }
     let sh = *SHELL_HWND.lock().unwrap();
     if sh != 0 {
@@ -248,8 +246,19 @@ pub(super) unsafe fn set_shell_enabled(main_hwnd: Hwnd, next: bool) {
     sync_shell_enabled_ui(main_hwnd);
 }
 
-/// シェル設定ウィンドウを開く (既に開いていれば前面化)
-pub(super) unsafe fn open_shell_settings_window(owner: Hwnd) {
+/// 設定窓（公開タブ／操作盤）経由で開かれていた場合のみシェル設定窓を閉じる (#9)
+pub(super) unsafe fn close_shell_window_if_from_picker() {
+    if !*SHELL_OPENED_FROM_PICKER.lock().unwrap() {
+        return;
+    }
+    let sh_dlg = *SHELL_HWND.lock().unwrap();
+    if sh_dlg != 0 {
+        DestroyWindow(sh_dlg);
+    }
+}
+
+/// シェル設定ウィンドウを開く (既に開いていれば経路を変えず前面化のみ)
+pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) {
     let existing = *SHELL_HWND.lock().unwrap();
     if existing != 0 {
         win32::bring_to_front(existing);
@@ -260,7 +269,7 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd) {
         left: 0,
         top: 0,
         right: px(560),
-        bottom: px(610),
+        bottom: px(566),
     };
     AdjustWindowRectEx(&mut want, 0x00CA0000, 0, 0);
     let win_w = want.right - want.left;
@@ -289,7 +298,7 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd) {
         pos_y,
         win_w,
         win_h,
-        owner,
+        if from_picker { owner } else { 0 },
         0,
         GetModuleHandleW(std::ptr::null()),
         std::ptr::null_mut(),
@@ -299,6 +308,7 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd) {
         return;
     }
     *SHELL_HWND.lock().unwrap() = dlg;
+    *SHELL_OPENED_FROM_PICKER.lock().unwrap() = from_picker;
     *SHELL_LOG_LAST_SEQ.lock().unwrap() = 0;
     *SHELL_TEST_STATUS_LAST.lock().unwrap() = String::new();
 
@@ -346,7 +356,7 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd) {
         12,
         148,
         536,
-        448,
+        404,
         ID_SH_LOG_EDIT,
     );
 
@@ -368,18 +378,17 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd) {
     SendMessageW(user_edit, 0x1501, 1, wide("OS ユーザー名").as_ptr() as isize);
     child(dlg, "BUTTON", "追加", 0, 434, 145, 54, 26, ID_SH_USER_ADD);
     child(dlg, "BUTTON", "削除", 0, 494, 145, 54, 26, ID_SH_USER_DEL);
-    child(dlg, "BUTTON", "接続用の鍵を生成", 0, 278, 180, 132, 28, ID_SH_KEYGEN);
-    child(dlg, "BUTTON", "公開鍵をコピー", 0, 416, 180, 132, 28, ID_SH_COPY_PUB);
-    child(dlg, "EDIT", "", 0x00000800 | 0x00000080 | 0x00800000, 12, 222, 536, 22, ID_SH_PUBKEY_EDIT);
+    child(dlg, "BUTTON", "接続用の鍵を生成", 0, 278, 180, 124, 28, ID_SH_KEYGEN);
+    child(dlg, "BUTTON", "登録用文面をコピー", 0, 408, 180, 140, 28, ID_SH_COPY_PUB);
     child(
         dlg,
         "STATIC",
-        "手順: 公開鍵を各 OS ユーザーの authorized_keys へ登録してください（管理者権限が必要な場合があります）。\r\n登録先例: C:\\Users\\<user>\\.ssh\\authorized_keys（管理者は C:\\ProgramData\\ssh\\administrators_authorized_keys）\r\n推奨オプション: no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty",
+        "手順: 鍵を生成したら「登録用文面をコピー」を押し、AI エージェントへ貼り付けて\r\nauthorized_keys への登録を進めてください。",
         0,
         12,
-        250,
+        222,
         536,
-        66,
+        36,
         ID_SH_SEC1_HINT,
     );
 
@@ -390,42 +399,41 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd) {
         "2. 接続先のホスト鍵（known_hosts）と接続テスト ※公開鍵登録後に実行",
         0,
         12,
-        324,
+        270,
         536,
         18,
         ID_SH_SEC2_LABEL,
     );
-    child(dlg, "BUTTON", "ホスト鍵を取得して固定", 0, 12, 346, 170, 28, ID_SH_KH_FETCH);
-    child(dlg, "BUTTON", "接続テスト (whoami)", 0, 188, 346, 148, 28, ID_SH_TEST);
-    child(dlg, "STATIC", "", 0, 342, 351, 206, 20, ID_SH_TEST_STATUS);
-    child(dlg, "STATIC", "", 0, 12, 378, 536, 38, ID_SH_KH_STATUS);
+    child(dlg, "BUTTON", "ホスト鍵を取得して固定", 0, 12, 292, 170, 28, ID_SH_KH_FETCH);
+    child(dlg, "BUTTON", "接続テスト (whoami)", 0, 188, 292, 148, 28, ID_SH_TEST);
+    child(dlg, "STATIC", "", 0, 342, 297, 206, 20, ID_SH_TEST_STATUS);
+    child(dlg, "STATIC", "", 0, 12, 326, 536, 38, ID_SH_KH_STATUS);
 
     // 3. 名前付きトークン → OS ユーザー紐付け
     child(
         dlg,
         "STATIC",
-        "3. 名前付きトークンと OS ユーザーの紐付け（空＝不可・最小権限 OS ユーザー推奨・即反映）",
+        "3. 名前付きトークンと OS ユーザーの紐付け",
         0,
         12,
-        424,
+        376,
         536,
         18,
         ID_SH_SEC3_LABEL,
     );
-    child(dlg, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 12, 446, 300, 76, ID_SH_TOKEN_LIST);
-    child(dlg, "STATIC", "割り当てる OS ユーザー:", 0, 322, 446, 226, 18, ID_SH_BIND_LABEL);
-    child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 322, 468, 150, 160, ID_SH_BIND_COMBO);
-    child(dlg, "BUTTON", "保存", 0, 478, 467, 70, 26, ID_SH_BIND_SAVE);
-    child(dlg, "STATIC", "", 0, 322, 498, 226, 32, ID_SH_TOKEN_EMPTY_HINT);
+    child(dlg, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 12, 398, 300, 82, ID_SH_TOKEN_LIST);
+    child(dlg, "STATIC", "割り当てる OS ユーザー:", 0, 322, 398, 226, 18, ID_SH_BIND_LABEL);
+    child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 322, 420, 150, 160, ID_SH_BIND_COMBO);
+    child(dlg, "BUTTON", "保存", 0, 478, 419, 70, 26, ID_SH_BIND_SAVE);
 
     // 4. リモートシェル (default_shell)
-    child(dlg, "STATIC", "4. リモートシェル:", 0, 12, 538, 116, 20, ID_SH_SEC4_LABEL);
-    let sh_combo = child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 130, 535, 120, 160, ID_SH_SHELL_COMBO);
+    child(dlg, "STATIC", "4. リモートシェル:", 0, 12, 494, 116, 20, ID_SH_SEC4_LABEL);
+    let sh_combo = child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 130, 491, 120, 160, ID_SH_SHELL_COMBO);
     for ch in SHELL_CHOICES {
         SendMessageW(sh_combo, CB_ADDSTRING, 0, wide(ch).as_ptr() as isize);
     }
-    child(dlg, "BUTTON", "powershell に切替", 0, 258, 534, 164, 26, ID_SH_SHELL_SWITCH_PS);
-    child(dlg, "STATIC", "", 0, 12, 566, 536, 24, ID_SH_SHELL_NOTE);
+    child(dlg, "BUTTON", "powershell に切替", 0, 258, 490, 164, 26, ID_SH_SHELL_SWITCH_PS);
+    child(dlg, "STATIC", "", 0, 12, 522, 536, 30, ID_SH_SHELL_NOTE);
 
     picker_apply_theme(dlg);
     let init_tab = if should_open_setup_tab() { TAB_SH_SETUP } else { TAB_SH_LOG };
@@ -498,20 +506,6 @@ unsafe fn selected_os_user(hwnd: Hwnd) -> Option<ShellUserEntry> {
     }
     let cfg = shared().shell_manager.get_config();
     cfg.users.get(sel as usize).cloned()
-}
-
-unsafe fn refresh_pubkey_box(hwnd: Hwnd) {
-    let text = match selected_os_user(hwnd) {
-        Some(entry) => {
-            let pub_path = resolve_exe_relative(&format!("{}.pub", entry.key_file));
-            match std::fs::read_to_string(&pub_path) {
-                Ok(s) if !s.trim().is_empty() => s.trim().to_string(),
-                _ => format!("(未生成: {})", entry.key_file),
-            }
-        }
-        None => "(OS ユーザーを選択してください)".to_string(),
-    };
-    SetWindowTextW(GetDlgItem(hwnd, ID_SH_PUBKEY_EDIT), wide(&text).as_ptr());
 }
 
 unsafe fn refresh_bind_combo_selection(hwnd: Hwnd) {
@@ -619,7 +613,7 @@ pub(super) unsafe fn refresh_shell_window(hwnd: Hwnd) {
     SendMessageW(ulist, LB_RESETCONTENT as u32, 0, 0);
     for u in &cfg.users {
         let has_key = resolve_exe_relative(&u.key_file).exists();
-        let label = format!("{}  [{}]", u.user, if has_key { "鍵あり" } else { "鍵なし" });
+        let label = format!("[{}] {}", if has_key { "鍵あり" } else { "鍵なし" }, u.user);
         SendMessageW(ulist, LB_ADDSTRING as u32, 0, wide(&label).as_ptr() as isize);
     }
     if !cfg.users.is_empty() {
@@ -630,7 +624,6 @@ pub(super) unsafe fn refresh_shell_window(hwnd: Hwnd) {
         };
         SendMessageW(ulist, LB_SETCURSEL as u32, idx, 0);
     }
-    refresh_pubkey_box(hwnd);
 
     // 2. 名前付きトークン一覧と OS ユーザー選択コンボ
     let tlist = GetDlgItem(hwnd, ID_SH_TOKEN_LIST);
@@ -650,18 +643,22 @@ pub(super) unsafe fn refresh_shell_window(hwnd: Hwnd) {
         SendMessageW(combo, CB_ADDSTRING, 0, wide(&u.user).as_ptr() as isize);
     }
     if !tokens.is_empty() {
+        EnableWindow(tlist, 1);
         let idx = if prev_tsel >= 0 && (prev_tsel as usize) < tokens.len() {
             prev_tsel as usize
         } else {
             0
         };
         SendMessageW(tlist, LB_SETCURSEL as u32, idx, 0);
-        SetWindowTextW(GetDlgItem(hwnd, ID_SH_TOKEN_EMPTY_HINT), wide("").as_ptr());
     } else {
-        SetWindowTextW(
-            GetDlgItem(hwnd, ID_SH_TOKEN_EMPTY_HINT),
-            wide("トークン未発行: 本体「公開」タブで発行してください（F15 オフ時）").as_ptr(),
-        );
+        for msg in [
+            "（名前付きトークンが未発行です）",
+            "本体「公開」タブで発行してください",
+            "※設定画面のエージェント操作を許すはオフ",
+        ] {
+            SendMessageW(tlist, LB_ADDSTRING as u32, 0, wide(msg).as_ptr() as isize);
+        }
+        EnableWindow(tlist, 0);
         EnableWindow(GetDlgItem(hwnd, ID_SH_BIND_COMBO), 0);
         EnableWindow(GetDlgItem(hwnd, ID_SH_BIND_SAVE), 0);
     }
@@ -936,19 +933,41 @@ unsafe fn handle_copy_pubkey(hwnd: Hwnd) {
         return;
     }
     let Some(entry) = selected_os_user(hwnd) else {
+        win32::info_box(hwnd, "先に OS ユーザーを追加・選択してください。", "TouchCursorMCP");
         return;
     };
     let pub_path = resolve_exe_relative(&format!("{}.pub", entry.key_file));
-    match std::fs::read_to_string(&pub_path) {
-        Ok(s) if !s.trim().is_empty() => {
-            if set_clipboard_text(s.trim()) {
+    let pubkey_line = std::fs::read_to_string(&pub_path)
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .map(str::to_string)
+        });
+    match pubkey_line {
+        Some(pubkey) => {
+            let prompt = format!(
+                "TouchCursorMCP の SSH シェル実行用に、以下の公開鍵を authorized_keys へ登録したいです。\r\n\
+                \r\n\
+                まず、この Windows PC に OpenSSH Server (sshd) が入っているか・稼働しているかをユーザーに確認してください。\r\n\
+                稼働している場合は、OS ユーザー「{}」の authorized_keys の登録先（sshd_config の AuthorizedKeysFile に応じた場所）を案内し、以下の 1 行を登録する手順を教えてください。\r\n\
+                \r\n\
+                no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty {}",
+                entry.user, pubkey
+            );
+            if set_clipboard_text(&prompt) {
+                *SHELL_TEST_STATUS.lock().unwrap() = "登録用文面をコピーしました".to_string();
+                sync_test_status_label(hwnd, true);
                 shared()
                     .shell_manager
-                    .push_shell_log(&format!("公開鍵をクリップボードへコピーしました ({})", entry.user));
+                    .push_shell_log(&format!("エージェント向け登録文面をコピーしました ({})", entry.user));
+            } else {
+                win32::error_box(hwnd, "クリップボードへのコピーに失敗しました。もう一度お試しください。", "TouchCursorMCP");
             }
         }
-        _ => {
-            win32::info_box(hwnd, "公開鍵がまだ生成されていません。", "TouchCursorMCP");
+        None => {
+            win32::info_box(hwnd, "先に「接続用の鍵を生成」を実行してください。", "TouchCursorMCP");
         }
     }
 }
@@ -1088,7 +1107,7 @@ unsafe fn handle_fetch_known_hosts(hwnd: Hwnd) {
     let port_str = cfg.ssh_port.to_string();
     let out = match run_hidden_cmd(
         &keyscan,
-        &["-T", "3", "-p", &port_str, "-t", "ed25519,ecdsa,rsa", &cfg.ssh_host],
+        &["-T", "3", "-p", &port_str, "-t", "ed25519", &cfg.ssh_host],
     ) {
         Ok(o) => o,
         Err(e) => {
@@ -1100,12 +1119,15 @@ unsafe fn handle_fetch_known_hosts(hwnd: Hwnd) {
     let scanned = String::from_utf8_lossy(&out.stdout).to_string();
     let valid_lines: Vec<&str> = scanned
         .lines()
-        .filter(|l| !l.trim().is_empty() && !l.trim().starts_with('#'))
+        .filter(|l| {
+            let t = l.trim();
+            !t.is_empty() && !t.starts_with('#') && t.split_whitespace().nth(1) == Some("ssh-ed25519")
+        })
         .collect();
     if valid_lines.is_empty() {
         let err = String::from_utf8_lossy(&out.stderr);
         let msg = format!(
-            "ホスト鍵の取得に失敗しました ({}:{}): {}",
+            "ホスト鍵 (ed25519) の取得に失敗しました ({}:{}): {}",
             cfg.ssh_host,
             cfg.ssh_port,
             err.trim()
@@ -1239,9 +1261,6 @@ pub(super) unsafe extern "system" fn shell_dialog_proc(
                     let main_hwnd = *MAIN_HWND.lock().unwrap();
                     set_shell_enabled(main_hwnd, on);
                 }
-                ID_SH_USER_LIST if code == LBN_SELCHANGE => {
-                    refresh_pubkey_box(hwnd);
-                }
                 ID_SH_USER_ADD => handle_add_user(hwnd),
                 ID_SH_USER_DEL => handle_del_user(hwnd),
                 ID_SH_KEYGEN => handle_keygen(hwnd),
@@ -1272,6 +1291,7 @@ pub(super) unsafe extern "system" fn shell_dialog_proc(
         WM_DESTROY => {
             KillTimer(hwnd, SHELL_TIMER_ID);
             *SHELL_HWND.lock().unwrap() = 0;
+            *SHELL_OPENED_FROM_PICKER.lock().unwrap() = false;
             *SHELL_TEST_STATUS.lock().unwrap() = String::new();
             *SHELL_TEST_STATUS_LAST.lock().unwrap() = String::new();
             0

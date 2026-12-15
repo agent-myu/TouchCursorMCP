@@ -230,6 +230,8 @@ pub(super) const OP_SECTIONS: &[(i32, &str, &[OpRow])] = &[
 
 /// トレイ固定表示の行 (操作盤では実行ボタンも押せる)
 pub(super) const OP_FIXED_ROWS: &[OpRow] = &[
+    OpRow { name: "シェル受付", mark_id: 0, row_id: ID_HK_ROW_SHELL_TOGGLE, exec_id: ID_HK_EXEC_SHELL_TOGGLE, tray_id: ID_HK_TRAY_SHELL_TOGGLE, tray_key: "", hotkey_id: 0, tray_cmd: ID_TRAY_SHELL_TOGGLE },
+    OpRow { name: "シェル設定...", mark_id: 0, row_id: ID_HK_ROW_SHELL_SETTINGS, exec_id: ID_HK_EXEC_SHELL_SETTINGS, tray_id: ID_HK_TRAY_SHELL_SETTINGS, tray_key: "", hotkey_id: 0, tray_cmd: ID_TRAY_SHELL_SETTINGS },
     OpRow { name: "共有の設定を開く", mark_id: 0, row_id: ID_HK_ROW_OPEN, exec_id: ID_HK_EXEC_OPEN, tray_id: ID_HK_TRAY_OPEN, tray_key: "", hotkey_id: HOTKEY_ID_OPEN, tray_cmd: ID_TRAY_OPEN },
     OpRow { name: "終了", mark_id: 0, row_id: ID_HK_ROW_EXIT, exec_id: ID_HK_EXEC_EXIT, tray_id: ID_HK_TRAY_EXIT, tray_key: "", hotkey_id: 0, tray_cmd: ID_TRAY_EXIT },
 ];
@@ -243,6 +245,7 @@ fn op_toggle_value(exec_id: i32) -> Option<bool> {
         ID_HK_EXEC_UIA_INVOKE => s.uia_invoke_enabled.load(std::sync::atomic::Ordering::SeqCst),
         ID_HK_EXEC_UIA_MIN => *s.uia_include_minimized.lock().unwrap(),
         ID_HK_EXEC_LOG => *s.show_console.lock().unwrap(),
+        ID_HK_EXEC_SHELL_TOGGLE => *s.shell_enabled.lock().unwrap(),
         _ => return None,
     })
 }
@@ -253,6 +256,7 @@ pub(super) fn op_exec_text(exec_id: i32) -> String {
         return if on { "オン".into() } else { "オフ".into() };
     }
     match exec_id {
+        ID_HK_EXEC_SHELL_SETTINGS => "開く".into(),
         ID_HK_EXEC_OPEN => "開く".into(),
         ID_HK_EXEC_EXIT => "終了".into(),
         _ => "実行".into(),
@@ -526,6 +530,13 @@ pub(super) unsafe fn sync_operation_ui(hwnd: Hwnd) {
             }
         }
     }
+    for row in OP_FIXED_ROWS {
+        if op_toggle_value(row.exec_id).is_some() {
+            SetWindowTextW(GetDlgItem(hwnd, row.exec_id), wide(&op_exec_text(row.exec_id)).as_ptr());
+        }
+    }
+    let f15 = *s.allow_settings_operation.lock().unwrap();
+    EnableWindow(GetDlgItem(hwnd, ID_HK_EXEC_SHELL_TOGGLE), if f15 { 0 } else { 1 });
     // 共有中限定の行は共有外ではグレーアウト (トレイと一致)
     EnableWindow(GetDlgItem(hwnd, ID_HK_EXEC_START), if sharing { 0 } else { 1 });
     EnableWindow(GetDlgItem(hwnd, ID_HK_EXEC_STOP), if sharing { 1 } else { 0 });
@@ -657,6 +668,7 @@ pub(super) const CREDENTIAL_BUTTON_IDS: &[i32] = &[
     ID_NAMED_DELETE,
     ID_NAMED_TOKEN_COPY,
     ID_PUB_SHELL_ENABLE,
+    ID_HK_EXEC_SHELL_TOGGLE,
 ];
 
 /// F15 の現在値を UI へ反映する: 設定タブのチェック、
@@ -828,7 +840,10 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
     }
 
     // 固定行も行定義から文言とホットキー表記を作る
-    let open_row = &OP_FIXED_ROWS[0];
+    let open_row = OP_FIXED_ROWS
+        .iter()
+        .find(|r| r.tray_cmd == ID_TRAY_OPEN)
+        .unwrap();
     let mut open_label = open_row.name.to_string();
     let open_spec = hotkey_spec(open_row.hotkey_id);
     if !open_spec.trim().is_empty() {
@@ -882,7 +897,7 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
             set_shell_enabled(hwnd, next);
         }
         ID_TRAY_SHELL_SETTINGS => {
-            open_shell_settings_window(hwnd);
+            open_shell_settings_window(hwnd, false);
         }
         ID_TRAY_EXIT => {
             shared().sharing.store(false, std::sync::atomic::Ordering::SeqCst);

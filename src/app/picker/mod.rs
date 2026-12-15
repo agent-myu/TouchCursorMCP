@@ -291,6 +291,13 @@ const ID_HK_EXEC_OPEN: i32 = 631;
 const ID_HK_EXEC_EXIT: i32 = 632;
 const ID_OPEN_LABEL: i32 = 633;
 const ID_OPEN_CHANGE: i32 = 634;
+/// 固定行 (シェル受付／シェル設定...) の操作盤コントロール
+const ID_HK_ROW_SHELL_TOGGLE: i32 = 660;
+const ID_HK_EXEC_SHELL_TOGGLE: i32 = 661;
+const ID_HK_TRAY_SHELL_TOGGLE: i32 = 662;
+const ID_HK_ROW_SHELL_SETTINGS: i32 = 663;
+const ID_HK_EXEC_SHELL_SETTINGS: i32 = 664;
+const ID_HK_TRAY_SHELL_SETTINGS: i32 = 665;
 /// 操作タブの全コントロール (apply_tab の表示切替用)
 const HK_ALL_IDS: &[i32] = &[
     ID_HK_LEGEND_TRAY,
@@ -308,6 +315,8 @@ const HK_ALL_IDS: &[i32] = &[
     ID_HK_ROW_UIA_INVOKE, ID_HK_EXEC_UIA_INVOKE, ID_HK_TRAY_UIA_INVOKE,
     ID_HK_ROW_UIA_MIN, ID_HK_EXEC_UIA_MIN, ID_HK_TRAY_UIA_MIN,
     ID_HK_ROW_LOG, ID_HK_EXEC_LOG, ID_HK_TRAY_LOG,
+    ID_HK_ROW_SHELL_TOGGLE, ID_HK_EXEC_SHELL_TOGGLE, ID_HK_TRAY_SHELL_TOGGLE,
+    ID_HK_ROW_SHELL_SETTINGS, ID_HK_EXEC_SHELL_SETTINGS, ID_HK_TRAY_SHELL_SETTINGS,
     ID_HK_ROW_OPEN, ID_HK_EXEC_OPEN, ID_HK_TRAY_OPEN, ID_OPEN_LABEL, ID_OPEN_CHANGE,
     ID_HK_ROW_EXIT, ID_HK_EXEC_EXIT, ID_HK_TRAY_EXIT,
 ];
@@ -1362,12 +1371,12 @@ pub fn run(shared: Arc<Shared>) {
             // 行定義は tray.rs の OP_SECTIONS / OP_FIXED_ROWS
             // が単一ソース (トレイメニューも同じ定義から作る)
             // 凡例 (y=44、高さ15) と最初の節見出しが被らないよう
-            // 間隔を空ける (最下行の下端は 432 で状態行 y=486
+            // 間隔を空ける (最下行の下端は 452 で状態行 y=486
             // まで十分空く)
-            let mut y = 66;
+            let mut y = 62;
             for (sec_id, sec_name, rows) in OP_SECTIONS {
-                child(hwnd, "STATIC", sec_name, 0, 16, y, 368, 20, *sec_id);
-                y += 20;
+                child(hwnd, "STATIC", sec_name, 0, 16, y, 368, 18, *sec_id);
+                y += 18;
                 for (i, row) in rows.iter().enumerate() {
                     // 節の下の行はツリー記号でぶら下げる (操作盤の
                     // 表示だけ。トレイメニューの文言には付けない)
@@ -1384,7 +1393,7 @@ pub fn run(shared: Arc<Shared>) {
                         child(hwnd, "STATIC", &touchcursor_mcp::hotkey::display_hotkey(&hotkey_spec(row.hotkey_id)), 0, 239, y + 2, 95, 17, def.3);
                         child(hwnd, "BUTTON", "変更", 0, 338, y, 46, 20, def.4);
                     }
-                    y += 26;
+                    y += 24;
                 }
             }
             // 固定行 (ツリー記号なしでチェック＋行名を節の行に
@@ -1400,7 +1409,7 @@ pub fn run(shared: Arc<Shared>) {
                     child(hwnd, "STATIC", &touchcursor_mcp::hotkey::display_hotkey(&hotkey_spec(row.hotkey_id)), 0, 239, y + 2, 95, 17, def.3);
                     child(hwnd, "BUTTON", "変更", 0, 338, y, 46, 20, def.4);
                 }
-                y += 26;
+                y += 24;
             }
         }
         // --- 「設定」タブ ---

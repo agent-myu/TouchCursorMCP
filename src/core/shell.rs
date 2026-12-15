@@ -96,9 +96,6 @@ ssh_port=22
 # Pinned host key file relative to exe directory (or absolute path)
 known_hosts_file=shell_keys/known_hosts
 
-# OS user -> SSH private key mappings (managed from Shell Settings UI):
-# user.<os_user>=shell_keys/id_ed25519_<os_user>
-
 # Remote shell wrapper: powershell | pwsh | cmd | bash | sh
 default_shell=powershell
 
@@ -112,6 +109,9 @@ job_ttl_secs=1800
 
 # Audit log file path (relative to exe directory or absolute)
 audit_log_file=shell_audit.log
+
+# OS user -> SSH private key mappings (managed from Shell Settings UI):
+# user.<os_user>=shell_keys/id_ed25519_<os_user>
 ";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -924,6 +924,26 @@ mod tests {
         assert_eq!(
             with_spaces.key_file_for_user("myu"),
             Some("C:\\Program Files\\TouchCursorMCP\\shell_keys\\id_ed25519_myu")
+        );
+    }
+
+    #[test]
+    fn default_shell_ini_places_appended_users_under_mapping_comment() {
+        let updated = apply_shell_users_to_ini(
+            DEFAULT_SHELL_INI,
+            &[ShellUserEntry {
+                user: "myu".into(),
+                key_file: "shell_keys/id_ed25519_myu".into(),
+            }],
+        );
+        let lines: Vec<&str> = updated.lines().collect();
+        let comment_idx = lines
+            .iter()
+            .position(|l| l.starts_with("# user.<os_user>="))
+            .expect("mapping comment should exist at end of DEFAULT_SHELL_INI");
+        assert_eq!(
+            lines.get(comment_idx + 1).copied(),
+            Some("user.myu=shell_keys/id_ed25519_myu")
         );
     }
 
