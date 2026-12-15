@@ -849,13 +849,25 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
     if !open_spec.trim().is_empty() {
         open_label = format!("{} ({})", open_label, touchcursor_mcp::hotkey::display_hotkey(&open_spec));
     }
+    let shell_toggle_row = OP_FIXED_ROWS
+        .iter()
+        .find(|r| r.tray_cmd == ID_TRAY_SHELL_TOGGLE)
+        .unwrap();
+    let shell_settings_row = OP_FIXED_ROWS
+        .iter()
+        .find(|r| r.tray_cmd == ID_TRAY_SHELL_SETTINGS)
+        .unwrap();
+    let exit_row = OP_FIXED_ROWS
+        .iter()
+        .find(|r| r.tray_cmd == ID_TRAY_EXIT)
+        .unwrap();
     let shell_on = *s.shell_enabled.lock().unwrap();
     let f15_on = *s.allow_settings_operation.lock().unwrap();
     let shell_flags = checked(shell_on) | grayed(!f15_on);
-    AppendMenuW(menu, shell_flags, ID_TRAY_SHELL_TOGGLE as usize, wide("シェル受付").as_ptr());
-    AppendMenuW(menu, 0, ID_TRAY_SHELL_SETTINGS as usize, wide("シェル設定...").as_ptr());
+    AppendMenuW(menu, shell_flags, ID_TRAY_SHELL_TOGGLE as usize, wide(shell_toggle_row.name).as_ptr());
+    AppendMenuW(menu, 0, ID_TRAY_SHELL_SETTINGS as usize, wide(shell_settings_row.name).as_ptr());
     AppendMenuW(menu, 0, ID_TRAY_OPEN as usize, wide(&open_label).as_ptr());
-    AppendMenuW(menu, 0, ID_TRAY_EXIT as usize, wide("終了").as_ptr());
+    AppendMenuW(menu, 0, ID_TRAY_EXIT as usize, wide(exit_row.name).as_ptr());
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
     SetForegroundWindow(hwnd);

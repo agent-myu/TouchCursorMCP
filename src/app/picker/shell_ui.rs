@@ -50,6 +50,7 @@ const ID_SH_USER_DEL: i32 = 713;
 const ID_SH_KEYGEN: i32 = 714;
 const ID_SH_COPY_PUB: i32 = 715;
 const ID_SH_TEST: i32 = 716;
+const ID_SH_COPY_STATUS: i32 = 717;
 const ID_SH_SEC1_HINT: i32 = 718;
 const ID_SH_SEC3_LABEL: i32 = 719;
 const ID_SH_TOKEN_LIST: i32 = 720;
@@ -77,6 +78,7 @@ const SH_SETUP_TAB_IDS: &[i32] = &[
     ID_SH_KEYGEN,
     ID_SH_COPY_PUB,
     ID_SH_SEC1_HINT,
+    ID_SH_COPY_STATUS,
     ID_SH_SEC2_LABEL,
     ID_SH_KH_FETCH,
     ID_SH_TEST,
@@ -269,7 +271,7 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) 
         left: 0,
         top: 0,
         right: px(560),
-        bottom: px(566),
+        bottom: px(582),
     };
     AdjustWindowRectEx(&mut want, 0x00CA0000, 0, 0);
     let win_w = want.right - want.left;
@@ -356,7 +358,7 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) 
         12,
         148,
         536,
-        404,
+        420,
         ID_SH_LOG_EDIT,
     );
 
@@ -388,9 +390,10 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) 
         12,
         222,
         536,
-        36,
+        34,
         ID_SH_SEC1_HINT,
     );
+    child(dlg, "STATIC", "", 0, 12, 258, 536, 18, ID_SH_COPY_STATUS);
 
     // 2. 接続先のホスト鍵 (known_hosts) と接続テスト
     child(
@@ -399,15 +402,15 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) 
         "2. 接続先のホスト鍵（known_hosts）と接続テスト ※公開鍵登録後に実行",
         0,
         12,
-        270,
+        286,
         536,
         18,
         ID_SH_SEC2_LABEL,
     );
-    child(dlg, "BUTTON", "ホスト鍵を取得して固定", 0, 12, 292, 170, 28, ID_SH_KH_FETCH);
-    child(dlg, "BUTTON", "接続テスト (whoami)", 0, 188, 292, 148, 28, ID_SH_TEST);
-    child(dlg, "STATIC", "", 0, 342, 297, 206, 20, ID_SH_TEST_STATUS);
-    child(dlg, "STATIC", "", 0, 12, 326, 536, 38, ID_SH_KH_STATUS);
+    child(dlg, "BUTTON", "ホスト鍵を取得して固定", 0, 12, 308, 170, 28, ID_SH_KH_FETCH);
+    child(dlg, "BUTTON", "接続テスト (whoami)", 0, 188, 308, 148, 28, ID_SH_TEST);
+    child(dlg, "STATIC", "", 0, 342, 313, 206, 20, ID_SH_TEST_STATUS);
+    child(dlg, "STATIC", "", 0, 12, 342, 536, 38, ID_SH_KH_STATUS);
 
     // 3. 名前付きトークン → OS ユーザー紐付け
     child(
@@ -416,24 +419,24 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) 
         "3. 名前付きトークンと OS ユーザーの紐付け",
         0,
         12,
-        376,
+        392,
         536,
         18,
         ID_SH_SEC3_LABEL,
     );
-    child(dlg, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 12, 398, 300, 82, ID_SH_TOKEN_LIST);
-    child(dlg, "STATIC", "割り当てる OS ユーザー:", 0, 322, 398, 226, 18, ID_SH_BIND_LABEL);
-    child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 322, 420, 150, 160, ID_SH_BIND_COMBO);
-    child(dlg, "BUTTON", "保存", 0, 478, 419, 70, 26, ID_SH_BIND_SAVE);
+    child(dlg, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 12, 414, 300, 82, ID_SH_TOKEN_LIST);
+    child(dlg, "STATIC", "割り当てる OS ユーザー:", 0, 322, 414, 226, 18, ID_SH_BIND_LABEL);
+    child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 322, 436, 150, 160, ID_SH_BIND_COMBO);
+    child(dlg, "BUTTON", "保存", 0, 478, 435, 70, 26, ID_SH_BIND_SAVE);
 
     // 4. リモートシェル (default_shell)
-    child(dlg, "STATIC", "4. リモートシェル:", 0, 12, 494, 116, 20, ID_SH_SEC4_LABEL);
-    let sh_combo = child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 130, 491, 120, 160, ID_SH_SHELL_COMBO);
+    child(dlg, "STATIC", "4. リモートシェル:", 0, 12, 510, 116, 20, ID_SH_SEC4_LABEL);
+    let sh_combo = child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 130, 507, 120, 160, ID_SH_SHELL_COMBO);
     for ch in SHELL_CHOICES {
         SendMessageW(sh_combo, CB_ADDSTRING, 0, wide(ch).as_ptr() as isize);
     }
-    child(dlg, "BUTTON", "powershell に切替", 0, 258, 490, 164, 26, ID_SH_SHELL_SWITCH_PS);
-    child(dlg, "STATIC", "", 0, 12, 522, 536, 30, ID_SH_SHELL_NOTE);
+    child(dlg, "BUTTON", "powershell に切替", 0, 258, 506, 164, 26, ID_SH_SHELL_SWITCH_PS);
+    child(dlg, "STATIC", "", 0, 12, 538, 536, 30, ID_SH_SHELL_NOTE);
 
     picker_apply_theme(dlg);
     let init_tab = if should_open_setup_tab() { TAB_SH_SETUP } else { TAB_SH_LOG };
@@ -586,7 +589,7 @@ pub(super) unsafe fn refresh_shell_window(hwnd: Hwnd) {
     set_check(hwnd, ID_SH_ENABLE, on);
     SetWindowTextW(
         GetDlgItem(hwnd, ID_SH_F15_NOTE),
-        wide(if f15 { "設定画面のエージェント操作を許す、だが断る。" } else { "" }).as_ptr(),
+        wide(if f15 { SETTINGS_OP_NOTICE } else { "" }).as_ptr(),
     );
 
     // F15 ガード: F15 オン中は変更系・テスト系コントロールをすべて無効化
@@ -957,8 +960,10 @@ unsafe fn handle_copy_pubkey(hwnd: Hwnd) {
                 entry.user, pubkey
             );
             if set_clipboard_text(&prompt) {
-                *SHELL_TEST_STATUS.lock().unwrap() = "登録用文面をコピーしました".to_string();
-                sync_test_status_label(hwnd, true);
+                SetWindowTextW(
+                    GetDlgItem(hwnd, ID_SH_COPY_STATUS),
+                    wide(&format!("登録用文面をコピーしました（{}）", entry.user)).as_ptr(),
+                );
                 shared()
                     .shell_manager
                     .push_shell_log(&format!("エージェント向け登録文面をコピーしました ({})", entry.user));
