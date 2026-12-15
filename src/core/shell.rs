@@ -367,25 +367,65 @@ pub fn parse_whoami_user_sid(output: &str) -> Option<String> {
     None
 }
 
-/// `icacls <target>` の出力が「指定 2 プリンシパルのみ・危険グループ不在」かを言語非依存に検証する
-pub fn verify_strict_icacls_output(output: &str) -> Result<(), String> {
+fn paths_eq_windows_ascii(a: &str, b: &str) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.bytes().zip(b.bytes()).all(|(x, y)| {
+        let nx = if x == b'/' { b'\\' } else { x.to_ascii_lowercase() };
+        let ny = if y == b'/' { b'\\' } else { y.to_ascii_lowercase() };
+        nx == ny
+    })
+}
+
+fn strip_icacls_target_prefix<'a>(line: &'a str, target_path: &str) -> &'a str {
+    let trimmed = line.trim();
+    let norm_target = target_path
+        .trim()
+        .trim_matches('"')
+        .trim_end_matches(|c| c == '\\' || c == '/');
+    if norm_target.is_empty() {
+        return trimmed;
+    }
+    if trimmed.len() > norm_target.len() && trimmed.is_char_boundary(norm_target.len()) {
+        let prefix = &trimmed[..norm_target.len()];
+        if paths_eq_windows_ascii(prefix, norm_target) {
+            let rest = &trimmed[norm_target.len()..];
+            if rest.starts_with(char::is_whitespace) {
+                return rest.trim_start();
+            }
+        }
+    }
+    trimmed
+}
+
+/// `icacls <target>` の出力が「指定 2 プリンシパルのみ・危険グループ不在」かを言語非依存に検証する。
+/// 1 行目先頭の対象パス (`C:\Users\...` 等、`\` と `/` の混在含む) は除去してからプリンシパル名だけを検査する。
+pub fn verify_strict_icacls_output(output: &str, target_path: &str) -> Result<(), String> {
     let mut ace_lines: Vec<&str> = Vec::new();
     for line in output.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
+        let stripped = strip_icacls_target_prefix(line, target_path);
+        if stripped.is_empty() {
             continue;
         }
-        if let Some(pos) = trimmed.rfind(":(") {
-            let principal_part = trimmed[..pos].to_ascii_lowercase();
-            if principal_part.contains("builtin\\users")
+        if let Some(pos) = stripped.rfind(":(") {
+            let principal_part = stripped[..pos].trim().to_ascii_lowercase();
+            if principal_part == "builtin\\users"
+                || principal_part.ends_with("\\users")
+                || principal_part == "users"
                 || principal_part.contains("authenticated users")
                 || principal_part.contains("everyone")
-                || principal_part.contains("builtin\\administrators")
-                || principal_part.contains("\\users")
+                || principal_part == "builtin\\administrators"
+                || principal_part.ends_with("\\administrators")
+                || principal_part == "administrators"
+                || principal_part.contains("s-1-1-0")
+                || principal_part.contains("s-1-5-11")
+                || principal_part.contains("s-1-5-32-545")
+                || principal_part.contains("s-1-5-32-544")
             {
-                return Err(format!("broad principal remains in ACL: {}", trimmed));
+                return Err(format!("broad principal remains in ACL: {}", stripped));
             }
-            ace_lines.push(trimmed);
+            ace_lines.push(stripped);
         }
     }
     if ace_lines.len() != 2 {
@@ -1085,14 +1125,36 @@ mod tests {
         );
         assert_eq!(parse_whoami_user_sid("garbage"), None);
 
-        let ok_acl = "C:\\path\\key DESKTOP\\myu:(F)\r\n            NT AUTHORITY\\SYSTEM:(F)\r\n\r\n1 個のファイルが正常に処理されました\r\n";
-        assert!(verify_strict_icacls_output(ok_acl).is_ok());
+        let target = "C:\\Users\\auto\\AppData\\Local\\TouchCursor\\shell_keys";
+        let ok_acl = format!(
+            "{} NT AUTHORITY\\SYSTEM:(F)\r\n            DESKTOP\\auto:(F)\r\n\r\n1 個のファイルが正常に処理されました\r\n",
+            target
+        );
+        assert!(verify_strict_icacls_output(&ok_acl, target).is_ok());
 
-        let extra_acl = "C:\\path\\key DESKTOP\\myu:(F)\r\n            NT AUTHORITY\\SYSTEM:(F)\r\n            DESKTOP\\other:(R)\r\n";
-        assert!(verify_strict_icacls_output(extra_acl).is_err());
+        let spaced_target = "C:\\Users\\John Doe\\AppData\\Local\\TouchCursor\\shell_keys\\id_ed25519_myu";
+        let spaced_ok = format!(
+            "{} NT AUTHORITY\\SYSTEM:(F)\r\n            DESKTOP\\John Doe:(F)\r\n",
+            spaced_target
+        );
+        assert!(verify_strict_icacls_output(&spaced_ok, spaced_target).is_ok());
 
-        let broad_acl = "C:\\path\\key BUILTIN\\Users:(RX)\r\n            NT AUTHORITY\\SYSTEM:(F)\r\n";
-        assert!(verify_strict_icacls_output(broad_acl).is_err());
+        let extra_acl = format!(
+            "{} DESKTOP\\auto:(F)\r\n            NT AUTHORITY\\SYSTEM:(F)\r\n            DESKTOP\\other:(R)\r\n",
+            target
+        );
+        assert!(verify_strict_icacls_output(&extra_acl, target).is_err());
+
+        // resolve_exe_relative("shell_keys/id_ed25519_myu.new") のように / と \ が混在しても一致すること
+        let mixed_target = "C:\\Users\\auto\\AppData\\Local\\TouchCursor\\shell_keys/id_ed25519_myu.new";
+        let mixed_ok = "C:\\Users\\auto\\AppData\\Local\\TouchCursor\\shell_keys\\id_ed25519_myu.new NT AUTHORITY\\SYSTEM:(F)\r\n            DESKTOP\\users_ops:(F)\r\n";
+        assert!(verify_strict_icacls_output(mixed_ok, mixed_target).is_ok());
+
+        let broad_acl = format!(
+            "{} BUILTIN\\Users:(RX)\r\n            NT AUTHORITY\\SYSTEM:(F)\r\n",
+            target
+        );
+        assert!(verify_strict_icacls_output(&broad_acl, target).is_err());
     }
 
     #[test]

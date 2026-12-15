@@ -26,14 +26,22 @@ static SHELL_LOG_LAST_SEQ: Mutex<u64> = Mutex::new(0);
 static SHELL_TOKEN_SNAPSHOT: Mutex<Vec<(String, String, String, Option<String>)>> =
     Mutex::new(Vec::new());
 static SHELL_KH_CACHE: Mutex<Option<(PathBuf, String, Option<String>)>> = Mutex::new(None);
+static SHELL_TEST_STATUS: Mutex<String> = Mutex::new(String::new());
+static SHELL_TEST_STATUS_LAST: Mutex<String> = Mutex::new(String::new());
+static SHELL_TEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const TAB_SH_LOG: usize = 0;
+const TAB_SH_SETUP: usize = 1;
 
 const ID_SH_STATE_BOX: i32 = 700;
 const ID_SH_STATE: i32 = 701;
 const ID_SH_ENABLE: i32 = 702;
 const ID_SH_F15_NOTE: i32 = 703;
+const ID_SH_TAB: i32 = 704;
+const ID_SH_SEC1_LABEL: i32 = 709;
 const ID_SH_USER_LIST: i32 = 710;
 const ID_SH_USER_EDIT: i32 = 711;
 const ID_SH_USER_ADD: i32 = 712;
@@ -42,15 +50,50 @@ const ID_SH_KEYGEN: i32 = 714;
 const ID_SH_COPY_PUB: i32 = 715;
 const ID_SH_TEST: i32 = 716;
 const ID_SH_PUBKEY_EDIT: i32 = 717;
+const ID_SH_SEC1_HINT: i32 = 718;
+const ID_SH_SEC3_LABEL: i32 = 719;
 const ID_SH_TOKEN_LIST: i32 = 720;
 const ID_SH_BIND_COMBO: i32 = 721;
 const ID_SH_BIND_SAVE: i32 = 722;
+const ID_SH_BIND_LABEL: i32 = 723;
+const ID_SH_TOKEN_EMPTY_HINT: i32 = 724;
+const ID_SH_SEC2_LABEL: i32 = 729;
 const ID_SH_KH_STATUS: i32 = 730;
 const ID_SH_KH_FETCH: i32 = 731;
+const ID_SH_TEST_STATUS: i32 = 732;
+const ID_SH_SEC4_LABEL: i32 = 739;
 const ID_SH_SHELL_COMBO: i32 = 740;
 const ID_SH_SHELL_SWITCH_PS: i32 = 741;
 const ID_SH_SHELL_NOTE: i32 = 742;
 const ID_SH_LOG_EDIT: i32 = 750;
+const ID_SH_LOG_LABEL: i32 = 751;
+
+const SH_LOG_TAB_IDS: &[i32] = &[ID_SH_LOG_LABEL, ID_SH_LOG_EDIT];
+const SH_SETUP_TAB_IDS: &[i32] = &[
+    ID_SH_SEC1_LABEL,
+    ID_SH_USER_LIST,
+    ID_SH_USER_EDIT,
+    ID_SH_USER_ADD,
+    ID_SH_USER_DEL,
+    ID_SH_KEYGEN,
+    ID_SH_COPY_PUB,
+    ID_SH_PUBKEY_EDIT,
+    ID_SH_SEC1_HINT,
+    ID_SH_SEC2_LABEL,
+    ID_SH_KH_FETCH,
+    ID_SH_TEST,
+    ID_SH_TEST_STATUS,
+    ID_SH_KH_STATUS,
+    ID_SH_SEC3_LABEL,
+    ID_SH_TOKEN_LIST,
+    ID_SH_BIND_LABEL,
+    ID_SH_BIND_COMBO,
+    ID_SH_BIND_SAVE,
+    ID_SH_TOKEN_EMPTY_HINT,
+    ID_SH_SEC4_LABEL,
+    ID_SH_SHELL_COMBO,
+    ID_SH_SHELL_NOTE,
+];
 
 const SHELL_TIMER_ID: usize = 101;
 const SHELL_CHOICES: &[&str] = &["powershell", "pwsh", "cmd", "bash", "sh"];
@@ -217,7 +260,7 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd) {
         left: 0,
         top: 0,
         right: px(560),
-        bottom: px(662),
+        bottom: px(610),
     };
     AdjustWindowRectEx(&mut want, 0x00CA0000, 0, 0);
     let win_w = want.right - want.left;
@@ -257,76 +300,195 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd) {
     }
     *SHELL_HWND.lock().unwrap() = dlg;
     *SHELL_LOG_LAST_SEQ.lock().unwrap() = 0;
+    *SHELL_TEST_STATUS_LAST.lock().unwrap() = String::new();
 
-    // 状態枠 + 有効チェック
-    child(dlg, "BUTTON", "", 0x00000007, 12, 10, 536, 68, ID_SH_STATE_BOX);
-    child(dlg, "STATIC", "", 0, 24, 24, 512, 20, ID_SH_STATE);
-    child(dlg, "BUTTON", "SSH（シェル実行）を有効にする", 0x00000003, 24, 48, 250, 22, ID_SH_ENABLE);
-    child(dlg, "STATIC", "", 0, 282, 50, 254, 20, ID_SH_F15_NOTE);
+    // 上部共通エリア: 状態枠 + 有効チェック
+    // child() は WS_CLIPSIBLINGS を付与するため、中身を先に作り最後に BS_GROUPBOX を置く
+    // (BS_GROUPBOX を先に作ると Z 順が最前面になり中身がクリップされて真っ白になる)
+    child(dlg, "STATIC", "", 0, 24, 20, 512, 20, ID_SH_STATE);
+    child(dlg, "BUTTON", "SSH（シェル実行）を有効にする", 0x00000003, 24, 44, 230, 22, ID_SH_ENABLE);
+    child(dlg, "STATIC", "", 0, 260, 46, 276, 20, ID_SH_F15_NOTE);
+    child(dlg, "BUTTON", "", 0x00000007, 12, 8, 536, 66, ID_SH_STATE_BOX);
 
-    // 1. OS ユーザー ⇔ 接続用の鍵
-    child(dlg, "STATIC", "1. OS ユーザーと接続用の鍵（権限は OS アカウントの ACL で決まります）", 0, 12, 86, 536, 18, 0);
-    child(dlg, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 12, 106, 260, 96, ID_SH_USER_LIST);
-    let user_edit = child(dlg, "EDIT", "", 0x00000080 | 0x00800000, 282, 106, 146, 24, ID_SH_USER_EDIT);
-    SendMessageW(user_edit, 0x1501, 1, wide("OS ユーザー名").as_ptr() as isize);
-    child(dlg, "BUTTON", "追加", 0, 434, 105, 54, 26, ID_SH_USER_ADD);
-    child(dlg, "BUTTON", "削除", 0, 494, 105, 54, 26, ID_SH_USER_DEL);
-    child(dlg, "BUTTON", "接続用の鍵を生成", 0, 282, 138, 128, 28, ID_SH_KEYGEN);
-    child(dlg, "BUTTON", "公開鍵をコピー", 0, 416, 138, 132, 28, ID_SH_COPY_PUB);
-    child(dlg, "BUTTON", "接続テスト (whoami)", 0, 282, 172, 266, 28, ID_SH_TEST);
-    child(dlg, "EDIT", "", 0x00000800 | 0x00000080 | 0x00800000, 12, 208, 536, 22, ID_SH_PUBKEY_EDIT);
+    // タブ帯（「ログ」 / 「設定」）
+    let tab = child(dlg, "SysTabControl32", "", 0, 12, 82, 536, 30, ID_SH_TAB);
+    for (i, label) in ["ログ", "設定"].iter().enumerate() {
+        let mut text = wide(label);
+        let item = TcItemW {
+            mask: 0x00000001, // TCIF_TEXT
+            state: 0,
+            state_mask: 0,
+            text: text.as_mut_ptr(),
+            text_max: 0,
+            image: 0,
+            lparam: 0,
+        };
+        SendMessageW(tab, TCM_INSERTITEMW as u32, i, &item as *const TcItemW as isize);
+    }
+
+    // --- タブ 0: ログ ---
     child(
         dlg,
         "STATIC",
-        "手順: 公開鍵を各 OS ユーザーの authorized_keys へ登録してください（管理者権限が必要な場合があります）。\r\n登録先例: C:\\Users\\<user>\\.ssh\\authorized_keys（管理者アカウントは C:\\ProgramData\\ssh\\administrators_authorized_keys 等、sshd_config 依存）\r\n推奨オプション: no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty",
+        "シェルログ（実行履歴・失敗時の stderr 先頭・接続テスト・鍵生成結果）",
         0,
         12,
-        234,
+        124,
         536,
-        52,
-        0,
+        20,
+        ID_SH_LOG_LABEL,
     );
-
-    // 2. 名前付きトークン → OS ユーザー紐付け
-    child(dlg, "STATIC", "2. 名前付きトークンと OS ユーザーの紐付け（空＝不可・最小権限 OS ユーザー推奨・即反映）", 0, 12, 294, 536, 18, 0);
-    child(dlg, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 12, 314, 300, 78, ID_SH_TOKEN_LIST);
-    child(dlg, "STATIC", "割り当てる OS ユーザー:", 0, 322, 316, 226, 18, 0);
-    child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 322, 338, 150, 160, ID_SH_BIND_COMBO);
-    child(dlg, "BUTTON", "保存", 0, 478, 337, 70, 26, ID_SH_BIND_SAVE);
-
-    // 3. 接続先のホスト鍵 (known_hosts)
-    child(dlg, "STATIC", "3. 接続先のホスト鍵（known_hosts）※上の「接続用の鍵」とは別物です", 0, 12, 402, 536, 18, 0);
-    child(dlg, "STATIC", "", 0, 12, 424, 368, 46, ID_SH_KH_STATUS);
-    child(dlg, "BUTTON", "ホスト鍵を取得して固定", 0, 388, 424, 160, 28, ID_SH_KH_FETCH);
-
-    // 4. リモートシェル (default_shell)
-    child(dlg, "STATIC", "4. リモートシェル:", 0, 12, 482, 110, 20, 0);
-    let sh_combo = child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 126, 479, 120, 160, ID_SH_SHELL_COMBO);
-    for ch in SHELL_CHOICES {
-        SendMessageW(sh_combo, CB_ADDSTRING, 0, wide(ch).as_ptr() as isize);
-    }
-    child(dlg, "BUTTON", "powershell に切替", 0, 254, 478, 164, 26, ID_SH_SHELL_SWITCH_PS);
-    child(dlg, "STATIC", "", 0, 12, 508, 536, 20, ID_SH_SHELL_NOTE);
-
-    // 5. シェル専用ログ欄
-    child(dlg, "STATIC", "5. シェルログ（失敗時の stderr 先頭・接続テスト・鍵生成結果）", 0, 12, 534, 536, 18, 0);
     child(
         dlg,
         "EDIT",
         "",
         0x0004 | 0x0040 | 0x0800 | 0x00200000 | 0x00800000,
         12,
-        554,
+        148,
         536,
-        96,
+        448,
         ID_SH_LOG_EDIT,
     );
 
+    // --- タブ 1: 設定（実作業順: 1.鍵 → 2.ホスト鍵＆接続テスト → 3.トークン紐付け → 4.シェル） ---
+    // 1. OS ユーザー ⇔ 接続用の鍵
+    child(
+        dlg,
+        "STATIC",
+        "1. OS ユーザーと接続用の鍵（権限は OS アカウントの ACL で決まります）",
+        0,
+        12,
+        124,
+        536,
+        18,
+        ID_SH_SEC1_LABEL,
+    );
+    child(dlg, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 12, 146, 256, 70, ID_SH_USER_LIST);
+    let user_edit = child(dlg, "EDIT", "", 0x00000080 | 0x00800000, 278, 146, 150, 24, ID_SH_USER_EDIT);
+    SendMessageW(user_edit, 0x1501, 1, wide("OS ユーザー名").as_ptr() as isize);
+    child(dlg, "BUTTON", "追加", 0, 434, 145, 54, 26, ID_SH_USER_ADD);
+    child(dlg, "BUTTON", "削除", 0, 494, 145, 54, 26, ID_SH_USER_DEL);
+    child(dlg, "BUTTON", "接続用の鍵を生成", 0, 278, 180, 132, 28, ID_SH_KEYGEN);
+    child(dlg, "BUTTON", "公開鍵をコピー", 0, 416, 180, 132, 28, ID_SH_COPY_PUB);
+    child(dlg, "EDIT", "", 0x00000800 | 0x00000080 | 0x00800000, 12, 222, 536, 22, ID_SH_PUBKEY_EDIT);
+    child(
+        dlg,
+        "STATIC",
+        "手順: 公開鍵を各 OS ユーザーの authorized_keys へ登録してください（管理者権限が必要な場合があります）。\r\n登録先例: C:\\Users\\<user>\\.ssh\\authorized_keys（管理者は C:\\ProgramData\\ssh\\administrators_authorized_keys）\r\n推奨オプション: no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty",
+        0,
+        12,
+        250,
+        536,
+        66,
+        ID_SH_SEC1_HINT,
+    );
+
+    // 2. 接続先のホスト鍵 (known_hosts) と接続テスト
+    child(
+        dlg,
+        "STATIC",
+        "2. 接続先のホスト鍵（known_hosts）と接続テスト ※公開鍵登録後に実行",
+        0,
+        12,
+        324,
+        536,
+        18,
+        ID_SH_SEC2_LABEL,
+    );
+    child(dlg, "BUTTON", "ホスト鍵を取得して固定", 0, 12, 346, 170, 28, ID_SH_KH_FETCH);
+    child(dlg, "BUTTON", "接続テスト (whoami)", 0, 188, 346, 148, 28, ID_SH_TEST);
+    child(dlg, "STATIC", "", 0, 342, 351, 206, 20, ID_SH_TEST_STATUS);
+    child(dlg, "STATIC", "", 0, 12, 378, 536, 38, ID_SH_KH_STATUS);
+
+    // 3. 名前付きトークン → OS ユーザー紐付け
+    child(
+        dlg,
+        "STATIC",
+        "3. 名前付きトークンと OS ユーザーの紐付け（空＝不可・最小権限 OS ユーザー推奨・即反映）",
+        0,
+        12,
+        424,
+        536,
+        18,
+        ID_SH_SEC3_LABEL,
+    );
+    child(dlg, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 12, 446, 300, 76, ID_SH_TOKEN_LIST);
+    child(dlg, "STATIC", "割り当てる OS ユーザー:", 0, 322, 446, 226, 18, ID_SH_BIND_LABEL);
+    child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 322, 468, 150, 160, ID_SH_BIND_COMBO);
+    child(dlg, "BUTTON", "保存", 0, 478, 467, 70, 26, ID_SH_BIND_SAVE);
+    child(dlg, "STATIC", "", 0, 322, 498, 226, 32, ID_SH_TOKEN_EMPTY_HINT);
+
+    // 4. リモートシェル (default_shell)
+    child(dlg, "STATIC", "4. リモートシェル:", 0, 12, 538, 116, 20, ID_SH_SEC4_LABEL);
+    let sh_combo = child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 130, 535, 120, 160, ID_SH_SHELL_COMBO);
+    for ch in SHELL_CHOICES {
+        SendMessageW(sh_combo, CB_ADDSTRING, 0, wide(ch).as_ptr() as isize);
+    }
+    child(dlg, "BUTTON", "powershell に切替", 0, 258, 534, 164, 26, ID_SH_SHELL_SWITCH_PS);
+    child(dlg, "STATIC", "", 0, 12, 566, 536, 24, ID_SH_SHELL_NOTE);
+
     picker_apply_theme(dlg);
+    let init_tab = if should_open_setup_tab() { TAB_SH_SETUP } else { TAB_SH_LOG };
+    SendMessageW(tab, 0x130C, init_tab, 0); // TCM_SETCURSEL
     refresh_shell_window(dlg);
+    apply_shell_tab(dlg);
     SetTimer(dlg, SHELL_TIMER_ID, 500, 0);
     ShowWindow(dlg, 5);
     UpdateWindow(dlg);
+}
+
+/// セットアップ未完了（ユーザー/鍵/ホスト鍵固定/紐付けのいずれか欠け）なら設定タブを初期選択にする
+fn should_open_setup_tab() -> bool {
+    let s = shared();
+    let cfg = s.shell_manager.get_config();
+    if cfg.users.is_empty() {
+        return true;
+    }
+    let has_any_key = cfg
+        .users
+        .iter()
+        .any(|u| resolve_exe_relative(&u.key_file).exists());
+    if !has_any_key {
+        return true;
+    }
+    let kh_path = resolve_exe_relative(&cfg.known_hosts_file);
+    if read_known_hosts_fingerprint_cached(&kh_path).is_none() {
+        return true;
+    }
+    let tokens = s.tokens.lock().unwrap();
+    !tokens.iter().any(|t| t.shell_user.is_some())
+}
+
+unsafe fn is_setup_tab_active(hwnd: Hwnd) -> bool {
+    let tab = GetDlgItem(hwnd, ID_SH_TAB);
+    if tab == 0 {
+        return true;
+    }
+    SendMessageW(tab, TCM_GETCURSEL as u32, 0, 0) as usize == TAB_SH_SETUP
+}
+
+unsafe fn apply_shell_tab(hwnd: Hwnd) {
+    let setup = is_setup_tab_active(hwnd);
+    for &id in SH_LOG_TAB_IDS {
+        ShowWindow(GetDlgItem(hwnd, id), if setup { 0 } else { 5 });
+    }
+    for &id in SH_SETUP_TAB_IDS {
+        ShowWindow(GetDlgItem(hwnd, id), if setup { 5 } else { 0 });
+    }
+    let cfg = shared().shell_manager.get_config();
+    refresh_shell_note(hwnd, &cfg.default_shell);
+    InvalidateRect(hwnd, std::ptr::null(), 1);
+}
+
+unsafe fn sync_test_status_label(hwnd: Hwnd, force: bool) {
+    let cur = SHELL_TEST_STATUS.lock().unwrap().clone();
+    let mut last = SHELL_TEST_STATUS_LAST.lock().unwrap();
+    if !force && *last == cur {
+        return;
+    }
+    *last = cur.clone();
+    drop(last);
+    SetWindowTextW(GetDlgItem(hwnd, ID_SH_TEST_STATUS), wide(&cur).as_ptr());
 }
 
 unsafe fn selected_os_user(hwnd: Hwnd) -> Option<ShellUserEntry> {
@@ -376,7 +538,8 @@ unsafe fn refresh_bind_combo_selection(hwnd: Hwnd) {
 
 unsafe fn refresh_shell_note(hwnd: Hwnd, default_shell: &str) {
     let missing_pwsh = default_shell == "pwsh" && !command_exists_in_path("pwsh.exe");
-    ShowWindow(GetDlgItem(hwnd, ID_SH_SHELL_SWITCH_PS), if missing_pwsh { 5 } else { 0 });
+    let show_switch = missing_pwsh && is_setup_tab_active(hwnd);
+    ShowWindow(GetDlgItem(hwnd, ID_SH_SHELL_SWITCH_PS), if show_switch { 5 } else { 0 });
     let note = if missing_pwsh {
         "警告: pwsh.exe が PATH に見つかりません。Windows 標準の powershell へ切り替えてください。"
     } else if default_shell == "bash" || default_shell == "sh" {
@@ -493,6 +656,14 @@ pub(super) unsafe fn refresh_shell_window(hwnd: Hwnd) {
             0
         };
         SendMessageW(tlist, LB_SETCURSEL as u32, idx, 0);
+        SetWindowTextW(GetDlgItem(hwnd, ID_SH_TOKEN_EMPTY_HINT), wide("").as_ptr());
+    } else {
+        SetWindowTextW(
+            GetDlgItem(hwnd, ID_SH_TOKEN_EMPTY_HINT),
+            wide("トークン未発行: 本体「公開」タブで発行してください（F15 オフ時）").as_ptr(),
+        );
+        EnableWindow(GetDlgItem(hwnd, ID_SH_BIND_COMBO), 0);
+        EnableWindow(GetDlgItem(hwnd, ID_SH_BIND_SAVE), 0);
     }
     *SHELL_TOKEN_SNAPSHOT.lock().unwrap() = tokens
         .iter()
@@ -512,7 +683,7 @@ pub(super) unsafe fn refresh_shell_window(hwnd: Hwnd) {
     let kh_text = match read_known_hosts_fingerprint_cached(&kh_path) {
         Some(fp) => format!("状態: 固定済み ({})\r\n{}", cfg.known_hosts_file, fp),
         None => format!(
-            "状態: 未固定 ({})\r\n右のボタンで {}:{} のホスト鍵を取得してください",
+            "状態: 未固定 ({})\r\n上の「ホスト鍵を取得して固定」で {}:{} のホスト鍵を取得してください",
             cfg.known_hosts_file, cfg.ssh_host, cfg.ssh_port
         ),
     };
@@ -527,8 +698,9 @@ pub(super) unsafe fn refresh_shell_window(hwnd: Hwnd) {
     SendMessageW(sh_combo, CB_SETCURSEL, sh_idx, 0);
     refresh_shell_note(hwnd, &cfg.default_shell);
 
-    // 5. 専用ログ
+    // 専用ログ・接続テスト状態
     refresh_shell_log_if_needed(hwnd, true);
+    sync_test_status_label(hwnd, true);
 }
 
 unsafe fn handle_add_user(hwnd: Hwnd) {
@@ -651,7 +823,7 @@ fn apply_strict_key_acl(target: &Path, mgr: &crate::shell_jobs::ShellManager) ->
         return Err(format!("ACL 検証コマンド失敗 ({})", target_str));
     }
     let v_out = String::from_utf8_lossy(&verify.stdout);
-    if let Err(reason) = verify_strict_icacls_output(&v_out) {
+    if let Err(reason) = verify_strict_icacls_output(&v_out, &target_str) {
         return Err(format!("ACL 検証失敗 ({}): {}", target_str, reason));
     }
     mgr.push_shell_log(&format!("ACL 設定・検証OK ({} + SYSTEM のみ): {}", sid, target_str));
@@ -755,6 +927,7 @@ unsafe fn handle_keygen(hwnd: Hwnd) {
     let msg = format!("接続用の鍵を生成しました: {} ({})", entry.user, entry.key_file);
     log_line(&msg);
     mgr.push_shell_log(&msg);
+    *SHELL_TEST_STATUS.lock().unwrap() = "鍵を生成しました".to_string();
     refresh_shell_window(hwnd);
 }
 
@@ -789,18 +962,32 @@ unsafe fn handle_connection_test(hwnd: Hwnd) {
         return;
     };
     let mgr = Arc::clone(&shared().shell_manager);
+    if mgr.is_test_running() {
+        return;
+    }
     let user = entry.user.clone();
+    let seq = SHELL_TEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    *SHELL_TEST_STATUS.lock().unwrap() = "接続テスト中...".to_string();
+    sync_test_status_label(hwnd, true);
     mgr.push_shell_log(&format!("接続テスト開始: {} (whoami)...", user));
     std::thread::spawn(move || match mgr.run_connection_test(&user) {
         Ok(who) => {
             let msg = format!("接続テスト成功 [{}]: {}", user, who);
             log_line(&msg);
             mgr.push_shell_log(&msg);
+            if SHELL_TEST_SEQ.load(std::sync::atomic::Ordering::SeqCst) == seq {
+                *SHELL_TEST_STATUS.lock().unwrap() = format!("接続OK: {}", who);
+            }
         }
         Err(e) => {
             let msg = format!("接続テスト失敗 [{}]: {}", user, e);
             log_line(&msg);
             mgr.push_shell_log(&msg);
+            if !e.contains("実行中")
+                && SHELL_TEST_SEQ.load(std::sync::atomic::Ordering::SeqCst) == seq
+            {
+                *SHELL_TEST_STATUS.lock().unwrap() = "接続失敗（ログ参照）".to_string();
+            }
         }
     });
 }
@@ -1013,6 +1200,7 @@ pub(super) unsafe extern "system" fn shell_dialog_proc(
         WM_TIMER => {
             if w == SHELL_TIMER_ID {
                 refresh_shell_log_if_needed(hwnd, false);
+                sync_test_status_label(hwnd, false);
                 let cur: Vec<(String, String, String, Option<String>)> = shared()
                     .tokens
                     .lock()
@@ -1029,6 +1217,15 @@ pub(super) unsafe extern "system" fn shell_dialog_proc(
                     .collect();
                 if *SHELL_TOKEN_SNAPSHOT.lock().unwrap() != cur {
                     refresh_shell_window(hwnd);
+                }
+            }
+            0
+        }
+        WM_NOTIFY => {
+            if l != 0 {
+                let hdr = &*(l as *const NmHdr);
+                if hdr.id == ID_SH_TAB as usize && hdr.code == TCN_SELCHANGE {
+                    apply_shell_tab(hwnd);
                 }
             }
             0
@@ -1075,6 +1272,8 @@ pub(super) unsafe extern "system" fn shell_dialog_proc(
         WM_DESTROY => {
             KillTimer(hwnd, SHELL_TIMER_ID);
             *SHELL_HWND.lock().unwrap() = 0;
+            *SHELL_TEST_STATUS.lock().unwrap() = String::new();
+            *SHELL_TEST_STATUS_LAST.lock().unwrap() = String::new();
             0
         }
         _ => DefWindowProcW(hwnd, msg, w, l),

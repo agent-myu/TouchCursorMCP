@@ -553,6 +553,10 @@ impl ShellManager {
     }
 
     /// シェル設定窓からの接続テスト (`whoami` 固定、shell_enabled がオフでも実行可)
+    pub fn is_test_running(&self) -> bool {
+        self.test_running.load(Ordering::SeqCst)
+    }
+
     pub fn run_connection_test(&self, user: &str) -> Result<String, String> {
         if self
             .test_running
