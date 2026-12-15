@@ -646,7 +646,9 @@ pub(super) unsafe fn set_close_to_tray(hwnd: Hwnd, on: bool) {
 /// ペアリング受付は、承認ダイアログ自体は常時拒否でも、
 /// 受付を開くこと自体が資格情報発行の入口になるため含める。
 /// トークンのコピーは、発行済み平文をクリップボードへ
-/// 出す経路になるため含める
+/// 出す経路になるため含める。シェル設定ボタンは含めない:
+/// 設定窓自体が F15 対象外で中は操作できず、開いて見る
+/// だけなら持ち主の不便の方が大きい (トレイからも開ける)
 pub(super) const CREDENTIAL_BUTTON_IDS: &[i32] = &[
     ID_PAIR,
     ID_KEY_DELETE,
@@ -655,7 +657,6 @@ pub(super) const CREDENTIAL_BUTTON_IDS: &[i32] = &[
     ID_NAMED_DELETE,
     ID_NAMED_TOKEN_COPY,
     ID_PUB_SHELL_ENABLE,
-    ID_PUB_SHELL_SETTINGS,
 ];
 
 /// F15 の現在値を UI へ反映する: 設定タブのチェック、
