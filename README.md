@@ -23,6 +23,8 @@ checks, same 23 tools):
 
 ![8377 (standard port) and 8378 (public port)](docs/ports-8377-8378-en.webp)
 
+![Authentication and token overview](docs/auth-tokens-en.webp)
+
 Optionally, the owner can also enable **shell execution**
 (public port only): a named token bound to an OS user name
 (`shell_user`) gains `exec` / `exec_result` / `exec_cancel`
