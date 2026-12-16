@@ -242,7 +242,7 @@ pub(super) fn handle_mcp_post(
                 .shell_user
                 .as_deref()
                 .map(|u| u.trim().to_string())
-                .filter(|u| touchcursor_mcp::shell::is_valid_ssh_token(u));
+                .filter(|u| touchcursor_mcp::shell::is_valid_shell_target(u));
             Caller::Bearer {
                 token_id: b.token_hash.clone(),
                 name: b.name.clone(),

@@ -289,8 +289,8 @@ pub fn tools_list(shared: &Shared, caller: &crate::server::Caller) -> serde_json
              "inputSchema": s(serde_json::json!({"ops": {"type": "array", "items": {"type": "object", "properties": {"tool": {"type": "string"}, "args": {"type": "object"}}, "required": ["tool"]}}}), serde_json::json!(["ops"]))}
         ]
     });
-    if *shared.shell_enabled.lock().unwrap() {
-        if let crate::server::Caller::Bearer { shell_user: Some(target), .. } = caller {
+    let _ = shared;
+    if let crate::server::Caller::Bearer { shell_user: Some(target), .. } = caller {
             if touchcursor_mcp::shell::is_valid_shell_target(target.trim()) {
                 let desc = if touchcursor_mcp::shell::is_local_target(target) {
                     "Run a non-interactive command locally on this host PC (direct execution). Waits briefly for fast commands and returns {job_id, shell_user, status, exit_code, stdout, stderr, truncated} or {job_id, shell_user, status: \"running\"} for longer jobs.".to_string()
@@ -318,6 +318,5 @@ pub fn tools_list(shared: &Shared, caller: &crate::server::Caller) -> serde_json
                 }
             }
         }
-    }
     val
 }

@@ -378,7 +378,6 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         ID_NAMED_LABEL,
         ID_NAMED_TOKEN_COPY,
         ID_NAMED_TOKEN_EDIT,
-        ID_PUB_SHELL_ENABLE,
         ID_PUB_SHELL_SETTINGS,
     ] {
         ShowWindow(GetDlgItem(hwnd, id), if pub_tab { 5 } else { 0 });
@@ -418,7 +417,7 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
     if operation_tab {
         sync_operation_ui(hwnd);
     }
-    for id in [ID_SET_VERSION, ID_SET_UPDATE, ID_SET_UPDATE_STATUS, ID_SET_AUTOSTART, ID_UPDATE_RC, ID_CLOSE_TO_TRAY, ID_ALLOW_SETTINGS_OP] {
+    for id in [ID_SET_VERSION, ID_SET_UPDATE, ID_SET_UPDATE_STATUS, ID_SET_AUTOSTART, ID_SET_AUTOSTART_USER, ID_SET_AUTOSTART_ADMIN, ID_SET_AUTOSTART_NOTE, ID_UPDATE_RC, ID_CLOSE_TO_TRAY, ID_ALLOW_SETTINGS_OP] {
         ShowWindow(GetDlgItem(hwnd, id), if settings_tab { 5 } else { 0 });
     }
     // F15 の注意書きはオンの間だけ出す (タブ切替で上の

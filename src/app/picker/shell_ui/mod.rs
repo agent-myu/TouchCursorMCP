@@ -1,10 +1,11 @@
 //! コマンド設定の独立ウィンドウ (F15 対象外: エージェント操作常時拒否)。
 //!
 //! 公開タブ・操作タブ・トレイメニューの「コマンド設定...」から開く。
-//! 「ログ」タブ（[ローカル]/[リモート] 時系列ログ）と「設定」タブ（3 セクション構成）の 2 タブ構成:
-//! 1. リモート接続先 (SSH: user@host:port) と鍵生成・登録用文面コピー・known_hosts 固定・接続テスト
-//! 2. ローカル実行 (直起動) のシェル選択・接続テスト
-//! 3. 名前付きトークンへの実行許可 (なし / ローカル / 各リモート接続先)
+//! 4 タブ構成:
+//! - ローカル: ローカルシェル選択・ローカルテスト・権限注意書き
+//! - リモート: SSH 接続先 (`user@host:port`)・鍵生成・登録文面コピー・ホスト鍵固定・接続テスト
+//! - トークン: 名前付きトークン一覧と実行先割り当て
+//! - ログ: `[ローカル]` / `[リモート]` タグ付き時系列ログ
 
 mod actions;
 mod sys;
@@ -20,7 +21,6 @@ use self::actions::{
 };
 use self::sys::{command_exists_in_path, read_known_hosts_fingerprint_for_host_cached};
 use super::*;
-use crate::config::persist_shell_enabled;
 use crate::shell_jobs::resolve_exe_relative;
 
 pub(super) static SHELL_HWND: Mutex<Hwnd> = Mutex::new(0);
@@ -35,78 +35,81 @@ static SHELL_LOCAL_STATUS: Mutex<String> = Mutex::new(String::new());
 static SHELL_LOCAL_STATUS_LAST: Mutex<String> = Mutex::new(String::new());
 static SHELL_LOCAL_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
 
-const TAB_SH_LOG: usize = 0;
-const TAB_SH_SETUP: usize = 1;
+const TAB_SH_LOCAL: usize = 0;
+const TAB_SH_REMOTE: usize = 1;
+const TAB_SH_TOKEN: usize = 2;
+const TAB_SH_LOG: usize = 3;
 
-const ID_SH_STATE_BOX: i32 = 700;
-const ID_SH_STATE: i32 = 701;
-const ID_SH_ENABLE: i32 = 702;
 const ID_SH_F15_NOTE: i32 = 703;
 const ID_SH_TAB: i32 = 704;
 
-// Section 1: リモート接続先 (SSH)
-const ID_SH_SEC1_LABEL: i32 = 709;
-const ID_SH_USER_LIST: i32 = 710;
-const ID_SH_USER_EDIT: i32 = 711;
-const ID_SH_REMOTE_SHELL_COMBO: i32 = 708;
-const ID_SH_USER_ADD: i32 = 712;
-const ID_SH_USER_DEL: i32 = 713;
-const ID_SH_KEYGEN: i32 = 714;
-const ID_SH_COPY_PUB: i32 = 715;
-const ID_SH_TEST: i32 = 716;
-const ID_SH_COPY_STATUS: i32 = 717;
-const ID_SH_SEC1_HINT: i32 = 718;
-const ID_SH_KH_STATUS: i32 = 730;
-const ID_SH_KH_FETCH: i32 = 731;
-const ID_SH_TEST_STATUS: i32 = 732;
-
-// Section 2: ローカル実行 (直起動)
-const ID_SH_SEC2_LABEL: i32 = 729;
+// Tab 0: ローカル
 const ID_SH_LOCAL_SHELL_LABEL: i32 = 738;
 const ID_SH_LOCAL_SHELL_COMBO: i32 = 740;
 const ID_SH_LOCAL_TEST: i32 = 741;
 const ID_SH_LOCAL_STATUS: i32 = 743;
 const ID_SH_LOCAL_NOTE: i32 = 742;
 
-// Section 3: 名前付きトークンへの実行許可
-const ID_SH_SEC3_LABEL: i32 = 719;
+// Tab 1: リモート
+const ID_SH_REMOTE_HINT: i32 = 718;
+const ID_SH_USER_LIST: i32 = 710;
+const ID_SH_USER_LABEL: i32 = 709;
+const ID_SH_USER_EDIT: i32 = 711;
+const ID_SH_REMOTE_SHELL_COMBO: i32 = 708;
+const ID_SH_USER_ADD: i32 = 712;
+const ID_SH_USER_DEL: i32 = 713;
+const ID_SH_KEYGEN: i32 = 714;
+const ID_SH_COPY_PUB: i32 = 715;
+const ID_SH_COPY_STATUS: i32 = 717;
+const ID_SH_KH_FETCH: i32 = 731;
+const ID_SH_TEST: i32 = 716;
+const ID_SH_TEST_STATUS: i32 = 732;
+const ID_SH_KH_STATUS: i32 = 730;
+
+// Tab 2: トークン
+const ID_SH_TOKEN_HEADING: i32 = 719;
 const ID_SH_TOKEN_LIST: i32 = 720;
+const ID_SH_BIND_LABEL: i32 = 723;
 const ID_SH_BIND_COMBO: i32 = 721;
 const ID_SH_BIND_SAVE: i32 = 722;
-const ID_SH_BIND_LABEL: i32 = 723;
+const ID_SH_TOKEN_NOTE: i32 = 724;
 
-// Tab 0: ログ
-const ID_SH_LOG_EDIT: i32 = 750;
+// Tab 3: ログ
 const ID_SH_LOG_LABEL: i32 = 751;
+const ID_SH_LOG_EDIT: i32 = 750;
 
-const SH_LOG_TAB_IDS: &[i32] = &[ID_SH_LOG_LABEL, ID_SH_LOG_EDIT];
-const SH_SETUP_TAB_IDS: &[i32] = &[
-    ID_SH_SEC1_LABEL,
+const SH_LOCAL_TAB_IDS: &[i32] = &[
+    ID_SH_LOCAL_SHELL_LABEL,
+    ID_SH_LOCAL_SHELL_COMBO,
+    ID_SH_LOCAL_TEST,
+    ID_SH_LOCAL_STATUS,
+    ID_SH_LOCAL_NOTE,
+];
+const SH_REMOTE_TAB_IDS: &[i32] = &[
+    ID_SH_REMOTE_HINT,
     ID_SH_USER_LIST,
+    ID_SH_USER_LABEL,
     ID_SH_USER_EDIT,
     ID_SH_REMOTE_SHELL_COMBO,
     ID_SH_USER_ADD,
     ID_SH_USER_DEL,
     ID_SH_KEYGEN,
     ID_SH_COPY_PUB,
-    ID_SH_SEC1_HINT,
     ID_SH_COPY_STATUS,
     ID_SH_KH_FETCH,
     ID_SH_TEST,
     ID_SH_TEST_STATUS,
     ID_SH_KH_STATUS,
-    ID_SH_SEC2_LABEL,
-    ID_SH_LOCAL_SHELL_LABEL,
-    ID_SH_LOCAL_SHELL_COMBO,
-    ID_SH_LOCAL_TEST,
-    ID_SH_LOCAL_STATUS,
-    ID_SH_LOCAL_NOTE,
-    ID_SH_SEC3_LABEL,
+];
+const SH_TOKEN_TAB_IDS: &[i32] = &[
+    ID_SH_TOKEN_HEADING,
     ID_SH_TOKEN_LIST,
     ID_SH_BIND_LABEL,
     ID_SH_BIND_COMBO,
     ID_SH_BIND_SAVE,
+    ID_SH_TOKEN_NOTE,
 ];
+const SH_LOG_TAB_IDS: &[i32] = &[ID_SH_LOG_LABEL, ID_SH_LOG_EDIT];
 
 const SHELL_TIMER_ID: usize = 101;
 pub(super) const REMOTE_SHELL_CHOICES: &[&str] = &["powershell", "pwsh", "cmd", "bash", "sh"];
@@ -142,53 +145,12 @@ pub(super) fn format_bound_target(target: Option<&str>) -> String {
     }
 }
 
-/// コマンド受付の有効/無効を公開タブ・操作盤・コマンド設定窓へ一括同期する
-pub(super) unsafe fn sync_shell_enabled_ui(main_hwnd: Hwnd) {
-    let on = *shared().shell_enabled.lock().unwrap();
-    let f15 = *shared().allow_settings_operation.lock().unwrap();
-    if main_hwnd != 0 {
-        set_check(main_hwnd, ID_PUB_SHELL_ENABLE, on);
-        EnableWindow(GetDlgItem(main_hwnd, ID_PUB_SHELL_ENABLE), if f15 { 0 } else { 1 });
-        sync_operation_ui(main_hwnd);
-    }
+/// 開いているコマンド設定窓があれば表示を最新化する (F15 切替時など)
+pub(super) unsafe fn refresh_shell_window_if_open() {
     let sh = *SHELL_HWND.lock().unwrap();
     if sh != 0 {
         refresh_shell_window(sh);
     }
-}
-
-/// コマンド受付の有効/無効を切り替える (F15 オン中は拒否)。オフ時は稼働中ワーカーを全停止する。
-pub(super) unsafe fn set_shell_enabled(main_hwnd: Hwnd, next: bool) {
-    if *shared().allow_settings_operation.lock().unwrap() {
-        sync_shell_enabled_ui(main_hwnd);
-        return;
-    }
-    *shared().shell_enabled.lock().unwrap() = next;
-    let mut cfg = shared().shell_manager.get_config();
-    cfg.enabled = next;
-    shared().shell_manager.set_config(cfg);
-    persist_shell_enabled(next);
-    if !next {
-        shared().shell_manager.kill_all();
-    }
-    let msg = format!("command execution: {}", if next { "enabled" } else { "disabled" });
-    log_line(&msg);
-    shared().shell_manager.push_shell_log(if next {
-        "コマンド受付を有効にしました"
-    } else {
-        "コマンド受付を無効にしました（実行中ジョブを停止）"
-    });
-    if main_hwnd != 0 {
-        set_status(
-            main_hwnd,
-            if next {
-                "コマンド実行を有効にしました"
-            } else {
-                "コマンド実行を無効にしました"
-            },
-        );
-    }
-    sync_shell_enabled_ui(main_hwnd);
 }
 
 /// 設定窓（公開タブ／操作盤）経由で開かれていた場合のみコマンド設定窓を閉じる (#9)
@@ -210,11 +172,12 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) 
         refresh_shell_window(existing);
         return;
     }
+    // クライアント領域 560x474 (全タブ中身は x=24..536 に収め、左右余白を確保)
     let mut want = win32::Rect {
         left: 0,
         top: 0,
         right: px(560),
-        bottom: px(610),
+        bottom: px(474),
     };
     AdjustWindowRectEx(&mut want, 0x00CA0000, 0, 0);
     let win_w = want.right - want.left;
@@ -258,15 +221,9 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) 
     *SHELL_TEST_STATUS_LAST.lock().unwrap() = String::new();
     *SHELL_LOCAL_STATUS_LAST.lock().unwrap() = String::new();
 
-    // 上部共通エリア: 状態枠 + 有効チェック (中身を先に作り最後に BS_GROUPBOX)
-    child(dlg, "STATIC", "", 0, 24, 20, 512, 20, ID_SH_STATE);
-    child(dlg, "BUTTON", "コマンド実行（ローカル／SSH）を有効にする", 0x00000003, 24, 44, 260, 22, ID_SH_ENABLE);
-    child(dlg, "STATIC", "", 0, 290, 46, 246, 20, ID_SH_F15_NOTE);
-    child(dlg, "BUTTON", "", 0x00000007, 12, 8, 536, 66, ID_SH_STATE_BOX);
-
-    // タブ帯（「ログ」 / 「設定」）
-    let tab = child(dlg, "SysTabControl32", "", 0, 12, 82, 536, 30, ID_SH_TAB);
-    for (i, label) in ["ログ", "設定"].iter().enumerate() {
+    // タブ帯 (メイン窓と同方式: ツマミ帯のみ。ページ枠線は WM_ERASEBKGND で描く)
+    let tab = child(dlg, "SysTabControl32", "", 0, 10, 10, 540, 30, ID_SH_TAB);
+    for (i, label) in ["ローカル", "リモート", "トークン", "ログ"].iter().enumerate() {
         let mut wlabel = wide(label);
         let item = TcItemW {
             mask: 0x0001,
@@ -280,15 +237,95 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) 
         SendMessageW(tab, TCM_INSERTITEMW as u32, i, &item as *const _ as isize);
     }
 
-    // --- タブ 0: ログ ([ローカル] / [リモート] 時系列表示) ---
+    // --- タブ 0: ローカル ---
+    child(dlg, "STATIC", "ローカルシェル:", 0, 24, 62, 110, 20, ID_SH_LOCAL_SHELL_LABEL);
+    let lsh_combo = child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 140, 59, 130, 140, ID_SH_LOCAL_SHELL_COMBO);
+    for ch in LOCAL_SHELL_CHOICES {
+        SendMessageW(lsh_combo, CB_ADDSTRING, 0, wide(ch).as_ptr() as isize);
+    }
+    child(dlg, "BUTTON", "ローカルテスト (whoami)", 0, 282, 58, 174, 26, ID_SH_LOCAL_TEST);
+    child(dlg, "STATIC", "", 0, 24, 98, 512, 22, ID_SH_LOCAL_STATUS);
+    child(dlg, "STATIC", "", 0, 24, 132, 512, 40, ID_SH_LOCAL_NOTE);
+
+    // --- タブ 1: リモート ---
+    child(
+        dlg,
+        "STATIC",
+        "接続先を追加 → 鍵を生成 → 文面コピー → ホスト鍵を固定 → 接続テスト の順で設定します。",
+        0,
+        24,
+        54,
+        512,
+        18,
+        ID_SH_REMOTE_HINT,
+    );
+    child(dlg, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 24, 78, 512, 108, ID_SH_USER_LIST);
+    child(dlg, "STATIC", "接続先:", 0, 24, 198, 52, 20, ID_SH_USER_LABEL);
+    let user_edit = child(dlg, "EDIT", "", 0x00000080 | 0x00800000, 80, 195, 230, 24, ID_SH_USER_EDIT);
+    SendMessageW(
+        user_edit,
+        0x1501,
+        1,
+        wide("user@host:port（省略時 127.0.0.1:22）").as_ptr() as isize,
+    );
+    let rsh_combo = child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 318, 195, 96, 160, ID_SH_REMOTE_SHELL_COMBO);
+    for ch in REMOTE_SHELL_CHOICES {
+        SendMessageW(rsh_combo, CB_ADDSTRING, 0, wide(ch).as_ptr() as isize);
+    }
+    SendMessageW(rsh_combo, CB_SETCURSEL, 0, 0);
+    child(dlg, "BUTTON", "追加", 0, 422, 194, 54, 26, ID_SH_USER_ADD);
+    child(dlg, "BUTTON", "削除", 0, 482, 194, 54, 26, ID_SH_USER_DEL);
+
+    // 作業順ボタン 1段目: 鍵生成 → 文面コピー
+    child(dlg, "BUTTON", "鍵を生成", 0, 24, 232, 110, 28, ID_SH_KEYGEN);
+    child(dlg, "BUTTON", "登録用文面をコピー", 0, 144, 232, 150, 28, ID_SH_COPY_PUB);
+    child(dlg, "STATIC", "", 0, 304, 237, 232, 20, ID_SH_COPY_STATUS);
+
+    // 作業順ボタン 2段目: ホスト鍵固定 → 接続テスト
+    child(dlg, "BUTTON", "ホスト鍵を取得して固定", 0, 24, 270, 170, 28, ID_SH_KH_FETCH);
+    child(dlg, "BUTTON", "接続テスト (whoami)", 0, 204, 270, 156, 28, ID_SH_TEST);
+    child(dlg, "STATIC", "", 0, 370, 275, 166, 20, ID_SH_TEST_STATUS);
+
+    // ホスト鍵の固定状態
+    child(dlg, "STATIC", "", 0, 24, 312, 512, 44, ID_SH_KH_STATUS);
+
+    // --- タブ 2: トークン ---
+    child(
+        dlg,
+        "STATIC",
+        "名前付きトークンと実行先の割り当て:",
+        0,
+        24,
+        54,
+        512,
+        18,
+        ID_SH_TOKEN_HEADING,
+    );
+    child(dlg, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 24, 78, 512, 210, ID_SH_TOKEN_LIST);
+    child(dlg, "STATIC", "割り当てる実行先:", 0, 24, 302, 120, 20, ID_SH_BIND_LABEL);
+    child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 150, 299, 296, 180, ID_SH_BIND_COMBO);
+    child(dlg, "BUTTON", "保存", 0, 456, 298, 80, 26, ID_SH_BIND_SAVE);
+    child(
+        dlg,
+        "STATIC",
+        "※実行先が割り当てられたトークンだけがコマンド実行 (exec) を利用できます。",
+        0,
+        24,
+        340,
+        512,
+        20,
+        ID_SH_TOKEN_NOTE,
+    );
+
+    // --- タブ 3: ログ ---
     child(
         dlg,
         "STATIC",
         "実行ログ（[ローカル] / [リモート] の実行結果・失敗 stderr 先頭・テスト結果）:",
         0,
-        12,
-        124,
-        536,
+        24,
+        54,
+        512,
         18,
         ID_SH_LOG_LABEL,
     );
@@ -297,95 +334,18 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) 
         "EDIT",
         "",
         0x0004 | 0x0040 | 0x0800 | 0x00200000 | 0x00800000,
-        12,
-        148,
-        536,
-        448,
+        24,
+        78,
+        512,
+        354,
         ID_SH_LOG_EDIT,
     );
 
-    // --- タブ 1: 設定（3 セクション構成） ---
-    // 1. リモート接続先 (SSH: user@host:port) と鍵・ホスト鍵
-    child(
-        dlg,
-        "STATIC",
-        "1. リモート接続先（SSH: user@host:port）と鍵・ホスト鍵",
-        0,
-        12,
-        124,
-        536,
-        18,
-        ID_SH_SEC1_LABEL,
-    );
-    child(dlg, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 12, 146, 256, 72, ID_SH_USER_LIST);
-    let user_edit = child(dlg, "EDIT", "", 0x00000080 | 0x00800000, 278, 146, 174, 24, ID_SH_USER_EDIT);
-    SendMessageW(user_edit, 0x1501, 1, wide("user@host:port (省略時127.0.0.1:22)").as_ptr() as isize);
-    let rsh_combo = child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 458, 146, 90, 160, ID_SH_REMOTE_SHELL_COMBO);
-    for ch in REMOTE_SHELL_CHOICES {
-        SendMessageW(rsh_combo, CB_ADDSTRING, 0, wide(ch).as_ptr() as isize);
-    }
-    SendMessageW(rsh_combo, CB_SETCURSEL, 0, 0);
-    child(dlg, "BUTTON", "追加", 0, 278, 178, 54, 26, ID_SH_USER_ADD);
-    child(dlg, "BUTTON", "削除", 0, 336, 178, 54, 26, ID_SH_USER_DEL);
-    child(dlg, "BUTTON", "鍵を生成", 0, 396, 178, 72, 26, ID_SH_KEYGEN);
-    child(dlg, "BUTTON", "文面コピー", 0, 472, 178, 76, 26, ID_SH_COPY_PUB);
-    child(
-        dlg,
-        "STATIC",
-        "手順: 接続先を追加→「鍵を生成」→「文面コピー」を AI エージェントへ貼り付けて\r\nauthorized_keys を登録後、下の「ホスト鍵を取得して固定」→「接続テスト」を実行します。",
-        0,
-        12,
-        224,
-        536,
-        34,
-        ID_SH_SEC1_HINT,
-    );
-    child(dlg, "STATIC", "", 0, 12, 260, 536, 18, ID_SH_COPY_STATUS);
-    child(dlg, "BUTTON", "ホスト鍵を取得して固定", 0, 12, 282, 170, 28, ID_SH_KH_FETCH);
-    child(dlg, "BUTTON", "接続テスト (whoami)", 0, 188, 282, 148, 28, ID_SH_TEST);
-    child(dlg, "STATIC", "", 0, 342, 287, 206, 20, ID_SH_TEST_STATUS);
-    child(dlg, "STATIC", "", 0, 12, 314, 536, 36, ID_SH_KH_STATUS);
-
-    // 2. ローカル実行 (直起動)
-    child(
-        dlg,
-        "STATIC",
-        "2. ローカル実行（直起動・SSH 不要）",
-        0,
-        12,
-        362,
-        536,
-        18,
-        ID_SH_SEC2_LABEL,
-    );
-    child(dlg, "STATIC", "ローカルシェル:", 0, 12, 388, 96, 20, ID_SH_LOCAL_SHELL_LABEL);
-    let lsh_combo = child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 112, 385, 116, 140, ID_SH_LOCAL_SHELL_COMBO);
-    for ch in LOCAL_SHELL_CHOICES {
-        SendMessageW(lsh_combo, CB_ADDSTRING, 0, wide(ch).as_ptr() as isize);
-    }
-    child(dlg, "BUTTON", "ローカルテスト (whoami)", 0, 234, 384, 158, 26, ID_SH_LOCAL_TEST);
-    child(dlg, "STATIC", "", 0, 398, 388, 150, 20, ID_SH_LOCAL_STATUS);
-    child(dlg, "STATIC", "", 0, 12, 416, 536, 22, ID_SH_LOCAL_NOTE);
-
-    // 3. 名前付きトークンへの実行許可
-    child(
-        dlg,
-        "STATIC",
-        "3. 名前付きトークンへの実行許可",
-        0,
-        12,
-        450,
-        536,
-        18,
-        ID_SH_SEC3_LABEL,
-    );
-    child(dlg, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 12, 472, 300, 118, ID_SH_TOKEN_LIST);
-    child(dlg, "STATIC", "割り当てる実行先:", 0, 322, 472, 226, 18, ID_SH_BIND_LABEL);
-    child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 322, 494, 226, 180, ID_SH_BIND_COMBO);
-    child(dlg, "BUTTON", "保存", 0, 478, 526, 70, 26, ID_SH_BIND_SAVE);
+    // タブ枠外の下部固定: F15 ガード通知 (通常は空)
+    child(dlg, "STATIC", "", 0, 12, 450, 536, 18, ID_SH_F15_NOTE);
 
     picker_apply_theme(dlg);
-    let init_tab = if should_open_setup_tab() { TAB_SH_SETUP } else { TAB_SH_LOG };
+    let init_tab = initial_shell_tab();
     SendMessageW(tab, 0x130C, init_tab, 0); // TCM_SETCURSEL
     apply_shell_tab(dlg);
     refresh_shell_window(dlg);
@@ -395,32 +355,50 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) 
     win32::bring_to_front(dlg);
 }
 
-/// 初期表示タブの判定: 紐付け済みトークンが無い間は「設定」、1 件以上紐付いていれば「ログ」
-fn should_open_setup_tab() -> bool {
+/// 初期表示タブ: 割り当て済みトークンがあれば「ログ」、未完了なら「トークン」
+fn initial_shell_tab() -> usize {
     let sh = shared();
     let tokens = sh.tokens.lock().unwrap();
-    !tokens.iter().any(|t| t.shell_user.is_some())
+    if tokens.iter().any(|t| t.shell_user.is_some()) {
+        TAB_SH_LOG
+    } else {
+        TAB_SH_TOKEN
+    }
 }
 
 unsafe fn current_shell_tab(hwnd: Hwnd) -> usize {
-    let sel = SendMessageW(GetDlgItem(hwnd, ID_SH_TAB), TCM_GETCURSEL as u32, 0, 0);
-    if sel == TAB_SH_SETUP as isize {
-        TAB_SH_SETUP
-    } else {
-        TAB_SH_LOG
+    match SendMessageW(GetDlgItem(hwnd, ID_SH_TAB), TCM_GETCURSEL as u32, 0, 0) {
+        0 => TAB_SH_LOCAL,
+        1 => TAB_SH_REMOTE,
+        2 => TAB_SH_TOKEN,
+        3 => TAB_SH_LOG,
+        _ => TAB_SH_LOCAL,
     }
 }
 
 unsafe fn apply_shell_tab(hwnd: Hwnd) {
     let tab = current_shell_tab(hwnd);
-    let show_log = if tab == TAB_SH_LOG { 5 } else { 0 };
-    let show_setup = if tab == TAB_SH_SETUP { 5 } else { 0 };
-    for &id in SH_LOG_TAB_IDS {
-        ShowWindow(GetDlgItem(hwnd, id), show_log);
+    let groups: [(usize, &[i32]); 4] = [
+        (TAB_SH_LOCAL, SH_LOCAL_TAB_IDS),
+        (TAB_SH_REMOTE, SH_REMOTE_TAB_IDS),
+        (TAB_SH_TOKEN, SH_TOKEN_TAB_IDS),
+        (TAB_SH_LOG, SH_LOG_TAB_IDS),
+    ];
+    for (idx, ids) in groups {
+        let cmd = if tab == idx { 5 } else { 0 };
+        for &id in ids {
+            let ctl = GetDlgItem(hwnd, id);
+            if ctl != 0 {
+                ShowWindow(ctl, cmd);
+            }
+        }
     }
-    for &id in SH_SETUP_TAB_IDS {
-        ShowWindow(GetDlgItem(hwnd, id), show_setup);
+    if tab == TAB_SH_LOG {
+        refresh_shell_log_if_needed(hwnd, true);
     }
+    // 非表示タブのコントロール残像 (特に EDIT のスクロールバー・枠線) を確実に消す (#26)
+    InvalidateRect(hwnd, std::ptr::null(), 1);
+    UpdateWindow(hwnd);
 }
 
 pub(super) unsafe fn selected_remote_target(hwnd: Hwnd) -> Option<ShellUserEntry> {
@@ -483,12 +461,17 @@ unsafe fn refresh_local_note(hwnd: Hwnd, local_shell: &str) {
     let note = if local_shell == "pwsh" && !command_exists_in_path("pwsh.exe") {
         "警告: pwsh.exe が PATH に見つかりません。Windows 標準の powershell へ切り替えてください。"
     } else {
-        "※鍵・SSH 不要。TouchCursorMCP 本体と同じユーザー権限で直接実行されます。"
+        "鍵・SSH不要。TouchCursorMCP 本体と同じユーザー権限で直接実行されます。"
     };
     SetWindowTextW(GetDlgItem(hwnd, ID_SH_LOCAL_NOTE), wide(note).as_ptr());
 }
 
+/// ログタブ表示中のみ EDIT コントロールを更新する。
+/// 非表示の EDIT へ EM_SCROLLCARET 等を送ると他タブ上に描画が漏れ出すため (#26)。
 unsafe fn refresh_shell_log_if_needed(hwnd: Hwnd, force: bool) {
+    if current_shell_tab(hwnd) != TAB_SH_LOG {
+        return;
+    }
     let mgr = &shared().shell_manager;
     let seq = mgr.shell_log_seq();
     let mut last = SHELL_LOG_LAST_SEQ.lock().unwrap();
@@ -529,20 +512,10 @@ pub(super) unsafe fn sync_local_status_label(hwnd: Hwnd, force: bool) {
 
 pub(super) unsafe fn refresh_shell_window(hwnd: Hwnd) {
     let s = shared();
-    let on = *s.shell_enabled.lock().unwrap();
     let f15 = *s.allow_settings_operation.lock().unwrap();
     let cfg = s.shell_manager.get_config();
     let tokens = s.tokens.lock().unwrap().clone();
 
-    // 上部状態枠
-    let state_text = format!(
-        "現在: コマンド受付 {}（ローカル: {} / リモート登録: {} 件）",
-        if on { "オン" } else { "オフ" },
-        cfg.local_shell,
-        cfg.users.len()
-    );
-    SetWindowTextW(GetDlgItem(hwnd, ID_SH_STATE), wide(&state_text).as_ptr());
-    set_check(hwnd, ID_SH_ENABLE, on);
     SetWindowTextW(
         GetDlgItem(hwnd, ID_SH_F15_NOTE),
         wide(if f15 { SETTINGS_OP_NOTICE } else { "" }).as_ptr(),
@@ -550,7 +523,6 @@ pub(super) unsafe fn refresh_shell_window(hwnd: Hwnd) {
 
     // F15 ガード: F15 オン中は変更系・テスト系コントロールをすべて無効化
     for id in [
-        ID_SH_ENABLE,
         ID_SH_USER_EDIT,
         ID_SH_REMOTE_SHELL_COMBO,
         ID_SH_USER_ADD,
@@ -567,7 +539,7 @@ pub(super) unsafe fn refresh_shell_window(hwnd: Hwnd) {
         EnableWindow(GetDlgItem(hwnd, id), if f15 { 0 } else { 1 });
     }
 
-    // 1. リモート接続先一覧
+    // リモート接続先一覧
     let ulist = GetDlgItem(hwnd, ID_SH_USER_LIST);
     let prev_usel = SendMessageW(ulist, LB_GETCURSEL as u32, 0, 0);
     SendMessageW(ulist, LB_RESETCONTENT as u32, 0, 0);
@@ -592,7 +564,7 @@ pub(super) unsafe fn refresh_shell_window(hwnd: Hwnd) {
     }
     refresh_kh_status(hwnd);
 
-    // 2. ローカル実行シェル
+    // ローカル実行シェル
     let lsh_combo = GetDlgItem(hwnd, ID_SH_LOCAL_SHELL_COMBO);
     let lsh_idx = LOCAL_SHELL_CHOICES
         .iter()
@@ -601,7 +573,7 @@ pub(super) unsafe fn refresh_shell_window(hwnd: Hwnd) {
     SendMessageW(lsh_combo, CB_SETCURSEL, lsh_idx, 0);
     refresh_local_note(hwnd, &cfg.local_shell);
 
-    // 3. 名前付きトークン一覧と実行先選択コンボ
+    // 名前付きトークン一覧と実行先選択コンボ
     let tlist = GetDlgItem(hwnd, ID_SH_TOKEN_LIST);
     let prev_tsel = SendMessageW(tlist, LB_GETCURSEL as u32, 0, 0);
     SendMessageW(tlist, LB_RESETCONTENT as u32, 0, 0);
@@ -664,6 +636,28 @@ pub(super) unsafe extern "system" fn shell_dialog_proc(
     l: isize,
 ) -> isize {
     match msg {
+        WM_ERASEBKGND => {
+            let brush = *THEME_BRUSH.lock().unwrap();
+            if brush != 0 {
+                let mut rc = win32::Rect::default();
+                GetClientRect(hwnd, &mut rc);
+                FillRect(w as isize, &rc, brush);
+                // タブページの 1px 枠線 (メイン設定窓と同方式)
+                let dark = system_dark_mode();
+                let line = CreateSolidBrush(if dark { 0x0040_4040 } else { 0x00C8_C8C8 });
+                let page = win32::Rect {
+                    left: px(10),
+                    top: px(39),
+                    right: px(550),
+                    bottom: px(444),
+                };
+                FrameRect(w as isize, &page, line);
+                DeleteObject(line);
+                1
+            } else {
+                DefWindowProcW(hwnd, msg, w, l)
+            }
+        }
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
             let (bg, text) = *THEME_COLORS.lock().unwrap();
             SetTextColor(w as isize, text);
@@ -708,11 +702,6 @@ pub(super) unsafe extern "system" fn shell_dialog_proc(
             let id = (w & 0xFFFF) as i32;
             let code = ((w >> 16) & 0xFFFF) as u16;
             match id {
-                ID_SH_ENABLE => {
-                    let on = SendMessageW(GetDlgItem(hwnd, ID_SH_ENABLE), BM_GETCHECK as u32, 0, 0) == 1;
-                    let main_hwnd = *MAIN_HWND.lock().unwrap();
-                    set_shell_enabled(main_hwnd, on);
-                }
                 ID_SH_USER_LIST if code == LBN_SELCHANGE => {
                     refresh_kh_status(hwnd);
                     SetWindowTextW(GetDlgItem(hwnd, ID_SH_COPY_STATUS), wide("").as_ptr());

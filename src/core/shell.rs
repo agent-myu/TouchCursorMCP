@@ -202,14 +202,10 @@ pub fn default_key_file_for_target(user: &str, host: &str, port: u16) -> String 
 }
 
 /// シェル系ツール (`exec` / `exec_result` / `exec_cancel`) の呼び出し元認可。
-/// 画面共有ゲートとは独立し、`shell_enabled` と名前付きトークンの `shell_user` (実行先) で判定する。
+/// 画面共有ゲートとは独立し、名前付きトークンに有効な `shell_user` (実行先) が割り当てられているかで判定する。
 pub fn authorize_shell_caller(
-    shell_enabled: bool,
     caller: ShellCallerKind<'_>,
 ) -> Result<(String, String, String), String> {
-    if !shell_enabled {
-        return Err("shell execution is disabled by the owner".into());
-    }
     match caller {
         ShellCallerKind::Bearer {
             token_id,
@@ -282,8 +278,7 @@ impl ShellUserEntry {
 /// 既定の mcp-shell.ini 内容 (exe と同じフォルダに無ければ自動生成)
 pub const DEFAULT_SHELL_INI: &str = "\
 # mcp-shell settings - managed alongside TouchCursorMCP.
-# Command execution is disabled by default (shell_enabled=0).
-shell_enabled=0
+# Command execution is authorized per named token (assigned target).
 
 # Default sshd host and port for shorthand entries
 ssh_host=127.0.0.1
@@ -1482,7 +1477,6 @@ mod tests {
     fn shell_caller_authorization_enforces_bearer_and_shell_user() {
         // 1. 鍵 + 有効な shell_user → 許可
         let ok = authorize_shell_caller(
-            true,
             ShellCallerKind::Bearer {
                 token_id: "t1",
                 name: "agy",
@@ -1493,7 +1487,6 @@ mod tests {
 
         // 2. Bearer + shell_user なし → 拒否
         let no_user = authorize_shell_caller(
-            true,
             ShellCallerKind::Bearer {
                 token_id: "t2",
                 name: "viewer",
@@ -1504,7 +1497,6 @@ mod tests {
 
         // 3. Bearer + 不正トークンの shell_user → 拒否
         let bad_user = authorize_shell_caller(
-            true,
             ShellCallerKind::Bearer {
                 token_id: "t3",
                 name: "bad",
@@ -1514,19 +1506,37 @@ mod tests {
         assert!(bad_user.is_err());
 
         // 4. 標準口 Key 認証 → 拒否
-        let key_caller = authorize_shell_caller(true, ShellCallerKind::Key);
+        let key_caller = authorize_shell_caller(ShellCallerKind::Key);
         assert!(key_caller.is_err());
 
-        // 5. shell_enabled = false → トークンに紐付けがあっても拒否
-        let disabled = authorize_shell_caller(
-            false,
+        // 5. リモート形式 (user@host:port / IPv6) と local の割り当てが通る (#25 回帰テスト)
+        let (_, _, t_remote) = authorize_shell_caller(
             ShellCallerKind::Bearer {
-                token_id: "t1",
-                name: "agy",
-                shell_user: Some("myu"),
+                token_id: "tok1",
+                name: "myu-rc4",
+                shell_user: Some("myu@127.0.0.1:22"),
             },
-        );
-        assert!(disabled.is_err());
+        )
+        .unwrap();
+        assert_eq!(t_remote, "myu@127.0.0.1:22");
+        let (_, _, t_v6) = authorize_shell_caller(
+            ShellCallerKind::Bearer {
+                token_id: "tok1",
+                name: "myu-rc4",
+                shell_user: Some("myu@[::1]:2222"),
+            },
+        )
+        .unwrap();
+        assert_eq!(t_v6, "myu@[::1]:2222");
+        let (_, _, t_local) = authorize_shell_caller(
+            ShellCallerKind::Bearer {
+                token_id: "tok1",
+                name: "myu-rc4",
+                shell_user: Some("local"),
+            },
+        )
+        .unwrap();
+        assert_eq!(t_local, "local");
     }
 
     #[test]
@@ -1726,7 +1736,6 @@ mod tests {
     #[test]
     fn local_target_authorization_and_helper_request() {
         let ok = authorize_shell_caller(
-            true,
             ShellCallerKind::Bearer {
                 token_id: "t1",
                 name: "local-agent",
@@ -1736,7 +1745,6 @@ mod tests {
         assert_eq!(ok.unwrap().2, "local");
 
         let ok_remote = authorize_shell_caller(
-            true,
             ShellCallerKind::Bearer {
                 token_id: "t2",
                 name: "wsl-agent",

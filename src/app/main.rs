@@ -41,6 +41,14 @@ fn main() {
         shell_helper::run();
         return;
     }
+    // 昇格ヘルパーモード: タスクスケジューラへの自動起動登録/解除だけを行い、
+    // 結果を終了コードで返す。UAC 昇格した自分自身がここを通る (二重起動チェックより前)。
+    {
+        let argv: Vec<String> = std::env::args().collect();
+        if argv.len() >= 4 && argv[1] == "--autostart-admin" {
+            std::process::exit(picker::run_autostart_schtasks(argv[2] == "on", &argv[3]));
+        }
+    }
     // 窓を作る前に DPI 対応を宣言する (Per-Monitor V2)。スケーリング
     // 環境で座標が仮想化され、キャプチャ矩形が実画面とずれるのを防ぐ
     win32::enable_dpi_awareness();
@@ -69,8 +77,12 @@ fn main() {
     // 初回でもそのまま起動し、鍵は窓でのペアリング承認で登録する
     let loaded = load_config();
     let shell_cfg = config::load_shell_config();
-    let shell_enabled_init = shell_cfg.enabled;
     let shell_manager = Arc::new(shell_jobs::ShellManager::new(shell_cfg));
+    // 自動起動は OS の実態 (HKCU Run / タスクスケジューラ) を優先し、ini と食い違う場合は合わせる
+    let actual_autostart = picker::detect_autostart_actual();
+    if actual_autostart != loaded.autostart {
+        config::persist_autostart(actual_autostart);
+    }
     // 更新で退避した *.old が残っていたら掃除する (前回プロセスは
     // 終わっているので、この時点なら消せる)
     updater::cleanup_stale_old();
@@ -165,7 +177,7 @@ fn main() {
         settings_hwnd: Mutex::new(0),
         color_dialog_hwnd: Mutex::new(0),
         region_overlay_hwnd: Mutex::new(0),
-        shell_enabled: Mutex::new(shell_enabled_init),
+        autostart: Mutex::new(actual_autostart),
         shell_manager,
         uia_view: Mutex::new(UiaViewState {
             seq: 0,

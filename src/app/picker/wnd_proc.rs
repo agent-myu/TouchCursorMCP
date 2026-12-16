@@ -107,15 +107,9 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             match w as i32 {
                 HOTKEY_ID_KILL => {
                     let was_sharing = shared().sharing.load(std::sync::atomic::Ordering::Relaxed);
-                    let was_shell = *shared().shell_enabled.lock().unwrap();
-                    if was_sharing || was_shell {
-                        log_line("kill hotkey pressed");
-                    }
                     if was_sharing {
+                        log_line("kill hotkey pressed");
                         stop_sharing(hwnd);
-                    }
-                    if was_shell {
-                        stop_shell();
                     }
                 }
                 HOTKEY_ID_PIN => {
@@ -589,23 +583,44 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         std::thread::spawn(move || run_update_check(hwnd));
                     }
                 }
-                ID_SET_AUTOSTART => {
-                    // 自動起動 (HKCU Run) の切り替え。レジストリ
-                    // の状態そのものが設定なので ini には書かない。
-                    // 失敗したらチェックを実態へ戻す
+                ID_SET_AUTOSTART | ID_SET_AUTOSTART_USER | ID_SET_AUTOSTART_ADMIN => {
+                    use touchcursor_mcp::autostart::Autostart;
                     let on = SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_GETCHECK as u32, 0, 0) == 1;
-                    match set_autostart(on) {
-                        Ok(()) => {
-                            log_line(&format!(
-                                "autostart at logon: {}",
-                                if on { "enabled" } else { "disabled" }
-                            ));
-                        }
-                        Err(e) => {
-                            log_line(&format!("autostart change failed: {}", e));
-                            let actual = autostart_enabled();
-                            SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_SETCHECK as u32, if actual { 1 } else { 0 }, 0);
-                            set_status(hwnd, "自動起動の変更に失敗しました");
+                    let is_admin = SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART_ADMIN), BM_GETCHECK as u32, 0, 0) == 1;
+                    let target = if !on {
+                        Autostart::Off
+                    } else if is_admin {
+                        Autostart::Admin
+                    } else {
+                        Autostart::User
+                    };
+                    let cur = *shared().autostart.lock().unwrap();
+                    if target == cur {
+                        sync_autostart_ui(hwnd, cur);
+                    } else {
+                        match apply_autostart(cur, target) {
+                            Ok(()) => {
+                                *shared().autostart.lock().unwrap() = target;
+                                persist_autostart(target);
+                                sync_autostart_ui(hwnd, target);
+                                log_line(&format!("autostart at logon: {}", target.as_str()));
+                                set_status(
+                                    hwnd,
+                                    match target {
+                                        Autostart::Off => "自動起動をオフにしました",
+                                        Autostart::User => "自動起動をユーザー権限で登録しました",
+                                        Autostart::Admin => "自動起動を管理者権限で登録しました",
+                                    },
+                                );
+                            }
+                            Err(e) => {
+                                log_line(&format!("autostart change failed: {}", e));
+                                let actual = detect_autostart_actual();
+                                *shared().autostart.lock().unwrap() = actual;
+                                persist_autostart(actual);
+                                sync_autostart_ui(hwnd, actual);
+                                set_status(hwnd, "自動起動の変更に失敗しました");
+                            }
                         }
                     }
                 }
@@ -700,10 +715,6 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 ID_HK_EXEC_LOG => {
                     let on = !*shared().show_console.lock().unwrap();
                     set_console_shown(hwnd, on);
-                }
-                ID_HK_EXEC_SHELL_TOGGLE => {
-                    let next = !*shared().shell_enabled.lock().unwrap();
-                    set_shell_enabled(hwnd, next);
                 }
                 ID_HK_EXEC_SHELL_SETTINGS => {
                     open_shell_settings_window(hwnd, true);
@@ -809,10 +820,6 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 ID_PUB_ENABLE => {
                     let on = SendMessageW(GetDlgItem(hwnd, ID_PUB_ENABLE), BM_GETCHECK as u32, 0, 0) == 1;
                     set_public_enabled_setting(hwnd, on);
-                }
-                ID_PUB_SHELL_ENABLE => {
-                    let on = SendMessageW(GetDlgItem(hwnd, ID_PUB_SHELL_ENABLE), BM_GETCHECK as u32, 0, 0) == 1;
-                    set_shell_enabled(hwnd, on);
                 }
                 ID_PUB_SHELL_SETTINGS => {
                     open_shell_settings_window(hwnd, true);

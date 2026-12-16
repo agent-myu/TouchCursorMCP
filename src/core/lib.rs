@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod autostart;
 pub mod batch;
 pub mod frame;
 pub mod ini;

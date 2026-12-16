@@ -104,7 +104,7 @@ pub fn parse(text: &str) -> Result<Ledger, String> {
                     .get("shell_user")
                     .and_then(Value::as_str)
                     .map(|x| x.trim().to_string())
-                    .filter(|x| crate::shell::is_valid_ssh_token(x)),
+                    .filter(|x| crate::shell::is_valid_shell_target(x)),
             });
         }
     }
@@ -233,5 +233,38 @@ mod tests {
             format_added_at(1765584000),
             "2025-12-13T09:00:00+09:00"
         );
+    }
+
+    #[test]
+    fn shell_user_roundtrips_remote_local_and_legacy_targets() {
+        let mut ledger = Ledger::default();
+        for (name, target) in [
+            ("remote-v4", Some("myu@127.0.0.1:22")),
+            ("remote-v6", Some("myu@[::1]:2222")),
+            ("local-tok", Some("local")),
+            ("legacy-tok", Some("myu")),
+            ("none-tok", None),
+        ] {
+            ledger.tokens.push(TokenEntry {
+                name: name.into(),
+                token_hash: format!("hash-{}", name),
+                added_at: "2026-12-16T00:00:00Z".into(),
+                source: "manual".into(),
+                shell_user: target.map(str::to_string),
+            });
+        }
+        let raw = serialize(&ledger);
+        let parsed = parse(&raw).unwrap();
+        assert_eq!(parsed.tokens.len(), 5);
+        assert_eq!(parsed.tokens[0].shell_user.as_deref(), Some("myu@127.0.0.1:22"));
+        assert_eq!(parsed.tokens[1].shell_user.as_deref(), Some("myu@[::1]:2222"));
+        assert_eq!(parsed.tokens[2].shell_user.as_deref(), Some("local"));
+        assert_eq!(parsed.tokens[3].shell_user.as_deref(), Some("myu"));
+        assert_eq!(parsed.tokens[4].shell_user.as_deref(), None);
+
+        // 不正なターゲット文字列は読み込み時に落とされる
+        let tampered = raw.replace("myu@127.0.0.1:22", "-oProxyCommand=evil");
+        let parsed2 = parse(&tampered).unwrap();
+        assert_eq!(parsed2.tokens[0].shell_user, None);
     }
 }

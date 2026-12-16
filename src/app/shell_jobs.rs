@@ -279,15 +279,11 @@ impl ShellManager {
 
     pub fn start_exec(
         self: &Arc<Self>,
-        shell_enabled: &Mutex<bool>,
         owner_key_id: &str,
         caller_name: &str,
         shell_user: &str,
         command: &str,
     ) -> Result<ExecOutcome, String> {
-        if !*shell_enabled.lock().unwrap() {
-            return Err("shell execution is disabled by the owner".into());
-        }
 
         let cfg = self.get_config();
         let (mode, target_label, req) = if is_local_target(shell_user) {
@@ -362,11 +358,6 @@ impl ShellManager {
 
         let (worker_handle, child_stdin): (Arc<WorkerHandle>, Option<std::process::ChildStdin>) = {
             let mut active = self.active_children.lock().unwrap();
-            if !*shell_enabled.lock().unwrap() {
-                drop(active);
-                self.buffer.lock().unwrap().remove_job(&job_id);
-                return Err("shell execution is disabled by the owner".into());
-            }
             if active.len() >= cfg.max_workers {
                 drop(active);
                 self.buffer.lock().unwrap().remove_job(&job_id);
@@ -399,16 +390,6 @@ impl ShellManager {
             active.insert(job_id.clone(), Arc::clone(&handle));
             (handle, stdin_pipe)
         };
-
-        if !*shell_enabled.lock().unwrap() {
-            worker_handle.terminate_tree();
-            if let Some(mut c) = worker_handle.child.lock().unwrap().take() {
-                let _ = c.wait();
-            }
-            self.active_children.lock().unwrap().remove(&job_id);
-            self.buffer.lock().unwrap().remove_job(&job_id);
-            return Err("shell execution is disabled by the owner".into());
-        }
 
         let cmd_head = sanitize_for_log(command, 80);
         let who_clean = sanitize_for_log(caller_name, 64);

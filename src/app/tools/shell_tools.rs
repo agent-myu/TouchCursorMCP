@@ -1,5 +1,5 @@
 //! MCP ツール: exec / exec_result / exec_cancel。
-//! 画面共有 (sharing) ゲートとは独立し、shell_enabled と
+//! 画面共有 (sharing) ゲートとは独立し、
 //! 公開口の名前付き Bearer トークン (Caller::Bearer) に紐付いた shell_user で制御する。
 
 use serde_json::json;
@@ -11,11 +11,9 @@ use crate::shell_jobs::ExecOutcome;
 use crate::state::Shared;
 
 fn require_shell_caller(
-    shared: &Shared,
     caller: &Caller,
     tool_name: &str,
 ) -> Result<(String, String, String), serde_json::Value> {
-    let enabled = *shared.shell_enabled.lock().unwrap();
     let kind = match caller {
         Caller::Bearer {
             token_id,
@@ -28,7 +26,7 @@ fn require_shell_caller(
         },
         Caller::Key { .. } => ShellCallerKind::Key,
     };
-    authorize_shell_caller(enabled, kind).map_err(|msg| err_logged(tool_name, msg))
+    authorize_shell_caller(kind).map_err(|msg| err_logged(tool_name, msg))
 }
 
 pub(super) fn tool_exec(
@@ -37,7 +35,7 @@ pub(super) fn tool_exec(
     name: &str,
     args: &serde_json::Value,
 ) -> serde_json::Value {
-    let (key_id, key_name, shell_user) = match require_shell_caller(shared, caller, name) {
+    let (key_id, key_name, shell_user) = match require_shell_caller(caller, name) {
         Ok(v) => v,
         Err(e) => return e,
     };
@@ -60,7 +58,6 @@ pub(super) fn tool_exec(
         );
     }
     match shared.shell_manager.start_exec(
-        &shared.shell_enabled,
         &key_id,
         &key_name,
         &shell_user,
@@ -114,7 +111,7 @@ pub(super) fn tool_exec_result(
     name: &str,
     args: &serde_json::Value,
 ) -> serde_json::Value {
-    let (key_id, _, _) = match require_shell_caller(shared, caller, name) {
+    let (key_id, _, _) = match require_shell_caller(caller, name) {
         Ok(v) => v,
         Err(e) => return e,
     };
@@ -137,7 +134,7 @@ pub(super) fn tool_exec_cancel(
     name: &str,
     args: &serde_json::Value,
 ) -> serde_json::Value {
-    let (key_id, _, _) = match require_shell_caller(shared, caller, name) {
+    let (key_id, _, _) = match require_shell_caller(caller, name) {
         Ok(v) => v,
         Err(e) => return e,
     };

@@ -271,7 +271,7 @@ pub(super) unsafe fn handle_copy_pubkey(hwnd: Hwnd) {
                 まず、接続先に OpenSSH Server (sshd) が入っているか・稼働しているかをユーザーに確認してください。\r\n\
                 稼働している場合は、ログインユーザー「{}」の authorized_keys の登録先（sshd_config の AuthorizedKeysFile に応じた場所）を案内し、以下の 1 行を登録する手順を教えてください。\r\n\
                 \r\n\
-                no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty {}",
+                restrict {}",
                 tid, entry.user, entry.host, entry.port, entry.user, pubkey
             );
             if set_clipboard_text(&prompt) {
@@ -333,7 +333,7 @@ pub(super) unsafe fn handle_remote_test(hwnd: Hwnd) {
                 let log_msg = format!("[リモート] 接続テスト失敗 ({}): {}", tid, e);
                 log_line(&log_msg);
                 mgr.push_shell_log(&log_msg);
-                *SHELL_TEST_STATUS.lock().unwrap() = "失敗（ログ欄参照）".to_string();
+                *SHELL_TEST_STATUS.lock().unwrap() = "失敗（ログタブ参照）".to_string();
             }
         }
     });
@@ -370,7 +370,7 @@ pub(super) unsafe fn handle_local_test(hwnd: Hwnd) {
                 let log_msg = format!("[ローカル] 接続テスト失敗: {}", e);
                 log_line(&log_msg);
                 mgr.push_shell_log(&log_msg);
-                *SHELL_LOCAL_STATUS.lock().unwrap() = "失敗（ログ欄参照）".to_string();
+                *SHELL_LOCAL_STATUS.lock().unwrap() = "失敗（ログタブ参照）".to_string();
             }
         }
     });

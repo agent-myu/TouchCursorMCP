@@ -28,6 +28,8 @@ pub struct Config {
     pub last_scope: Option<scope::SavedScope>,
     /// 起動時に前回の範囲で共有を自動開始するか (既定オフ)
     pub auto_start_scope: bool,
+    /// Windows ログオン時の自動起動 (off / user / admin)
+    pub autostart: touchcursor_mcp::autostart::Autostart,
     /// UI Automation の読み取り (ui_list / ui_detail) を有効にするか
     /// (既定オフ。ピッカーのチェックボックスで持ち主が切り替える)
     pub uia_enabled: bool,
@@ -143,6 +145,8 @@ last_scope_window_title=
 last_scope_rect=
 last_scope_monitor_index=
 auto_start_scope=0
+# Windows logon autostart: off / user (HKCU Run) / admin (Task Scheduler).
+autostart=off
 # uia_enabled=1 lets operators read UI Automation element trees
 # (ui_list / ui_detail). The trees include elements that are not
 # visible on screen (covered or scrolled out). Default 0; toggled
@@ -274,6 +278,7 @@ pub fn load_config() -> Config {
         frame_width: frame::DEFAULT_FRAME_WIDTH,
         last_scope: None,
         auto_start_scope: false,
+        autostart: touchcursor_mcp::autostart::Autostart::Off,
         uia_enabled: false,
         uia_invoke_enabled: false,
         uia_include_minimized: false,
@@ -363,6 +368,7 @@ pub fn load_config() -> Config {
             "last_scope_rect" => last_rect = Some(v.trim().to_string()),
             "last_scope_monitor_index" => last_monitor = Some(v.trim().to_string()),
             "auto_start_scope" => cfg.auto_start_scope = scope::parse_auto_start(v),
+            "autostart" => cfg.autostart = touchcursor_mcp::autostart::parse_autostart(v),
             "uia_enabled" => cfg.uia_enabled = uia::parse_uia_flag(v),
             "uia_invoke_enabled" => cfg.uia_invoke_enabled = uia::parse_uia_flag(v),
             "uia_include_minimized" => cfg.uia_include_minimized = uia::parse_uia_flag(v),
@@ -597,13 +603,8 @@ pub fn load_shell_config() -> touchcursor_mcp::shell::ShellConfig {
     touchcursor_mcp::shell::parse_shell_ini(&text)
 }
 
-pub fn persist_shell_enabled(enabled: bool) {
-    let _guard = SHELL_INI_LOCK.lock().unwrap();
-    let path = exe_dir().join("mcp-shell.ini");
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|_| touchcursor_mcp::shell::DEFAULT_SHELL_INI.to_string());
-    let val = if enabled { "1" } else { "0" }.to_string();
-    write_ini(&path, &ini::apply_updates(&text, &[("shell_enabled", val)]));
+pub fn persist_autostart(mode: touchcursor_mcp::autostart::Autostart) {
+    persist_ini_updates(&[("autostart", mode.as_str().to_string())]);
 }
 
 pub fn persist_shell_local_shell(shell: &str) {

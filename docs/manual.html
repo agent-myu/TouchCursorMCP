@@ -303,7 +303,7 @@
 
     <section id="shell">
       <h2>コマンド実行（ローカル直起動／リモート SSH）</h2>
-      <p>コマンド実行は、公開口の名前付きトークンに実行先（ローカル直起動、またはリモート SSH 接続先 <code>user@host:port</code>）を割り当てた場合だけ使える非対話コマンド実行です。画面共有とは独立で、既定では無効です。標準口（8377）の署名鍵からは実行できません。</p>
+      <p>コマンド実行は、公開口の名前付きトークンに実行先（ローカル直起動、またはリモート SSH 接続先 <code>user@host:port</code>）を割り当てた場合だけ使える非対話コマンド実行です。実行の可否はトークン割り当ての有無で決まり、未割り当てのトークンでは使えません。画面共有とは独立しており、標準口（8377）の署名鍵からは実行できません。</p>
       <ul>
         <li><strong>リモート（SSH）</strong>：接続先（同一 PC の別アカウント・WSL2・別 PC）ごとに鍵とシェル種別（<code>powershell</code> / <code>pwsh</code> / <code>cmd</code> / <code>bash</code> / <code>sh</code>）を持てます。権限上限は接続先アカウントの ACL で決まります。</li>
         <li><strong>ローカル（直起動）</strong>：SSH や鍵なしで直接 <code>powershell</code> / <code>pwsh</code> / <code>cmd</code> を起動します。権限は TouchCursorMCP 本体プロセスと同一（管理者起動時は管理者権限）になるため、紐付け時に明示確認が出ます。</li>
@@ -312,13 +312,12 @@
       </ul>
       <h3>セットアップ手順</h3>
       <ol class="steps">
-        <li><strong>公開</strong> タブ・<strong>操作</strong> タブ、またはトレイメニューから「コマンド設定...」を開きます（設定窓は「ログ」「設定」の 2 タブ構成で、未紐付け時は「設定」タブが開きます）。</li>
-        <li><strong>リモート（SSH）を使う場合</strong>：「1. リモート接続先」で <code>user@host:port</code>（ホスト省略時は <code>127.0.0.1:22</code>）とシェル種別を選んで追加し、「鍵を生成」→「文面コピー」を AI エージェントへ貼り付けて <code>authorized_keys</code> を登録します。続けて「ホスト鍵を取得して固定」（<code>ed25519</code> 限定）→「接続テスト (whoami)」で確認します。</li>
-        <li><strong>ローカル（直起動）を使う場合</strong>：「2. ローカル実行」でローカルシェルを選び、「ローカルテスト (whoami)」で実行ユーザーと動作を確認します。</li>
-        <li><strong>公開</strong> タブで名前付きトークンを発行してエージェント側へ渡し、「3. 名前付きトークンへの実行許可」で対象トークンに割り当てる実行先（なし／ローカル／各リモート接続先）を保存します（即反映）。</li>
-        <li>最後に「コマンド実行を有効にする」（またはトレイ／操作盤の「コマンド受付」）をオンにすると受付が始まります。</li>
+        <li><strong>公開</strong> タブ・<strong>操作</strong> タブ、またはトレイメニューから「コマンド設定...」を開きます（設定窓は「ローカル」「リモート」「トークン」「ログ」の 4 タブ構成で、未割り当て時は「トークン」タブ、設定後は「ログ」タブが開きます）。</li>
+        <li><strong>ローカル（直起動）を使う場合</strong>：「ローカル」タブでシェル（<code>powershell</code> / <code>pwsh</code> / <code>cmd</code>）を選び、「ローカルテスト (whoami)」で実行ユーザーと動作を確認します。</li>
+        <li><strong>リモート（SSH）を使う場合</strong>：「リモート」タブで <code>user@host:port</code>（ホスト省略時は <code>127.0.0.1:22</code>）とシェル種別を選んで追加し、「鍵を生成」→「登録用文面をコピー」（<code>restrict</code> 形式）→「ホスト鍵を取得して固定」（<code>ed25519</code> 限定）→「接続テスト (whoami)」の順に設定します。</li>
+        <li><strong>公開</strong> タブで名前付きトークンを発行してエージェント側へ渡し、「トークン」タブで対象トークンに割り当てる実行先（なし／ローカル／各リモート接続先）を保存すると即座に有効になります。</li>
       </ol>
-      <div class="warning"><strong>コマンド設定窓は持ち主だけが操作します。</strong>「設定画面のエージェント操作を許す」がオンでも、コマンド設定まわりはエージェント操作の対象外です。使わないときは、コマンド実行チェックをオフにしてください。</div>
+      <div class="warning"><strong>コマンド設定窓は持ち主だけが操作します。</strong>「設定画面のエージェント操作を許す」がオンでも、コマンド設定窓の中は操作できません。使わないトークンは割り当てを「なし」に戻してください。</div>
     </section>
 
     <section id="permissions">
@@ -381,7 +380,7 @@
       <ul>
         <li>現在のバージョンとモードを確認できます。</li>
         <li>「更新を確認」で新しい版へ更新できます。RC版も対象にするかどうかを選べます。</li>
-        <li>Windows 起動時の自動起動、×で閉じたらトレイに常駐するかどうかを設定できます。</li>
+        <li>Windows 起動時の自動起動（オフ／ユーザー権限／管理者権限［タスクスケジューラ＋UAC］。管理者権限で起動するとコマンド実行のローカル権限も管理者になります）や、×で閉じたらトレイに常駐するかどうかを設定できます。</li>
         <li>「設定画面のエージェント操作を許す」をオンにすると、エージェントが設定窓自体を操作できるようになります。共有範囲の変更なども任せられますが、ペアリング／OAuth の承認ダイアログは常時拒否のままで、オン中は鍵・トークンまわりのボタンが無効化されます。既定はオフです。</li>
       </ul>
       <figure class="narrow">
@@ -411,7 +410,7 @@
             <tr><td>要素</td><td><code>ui_list</code>、<code>ui_detail</code>、<code>ui_text</code>、<code>ui_invoke</code></td><td>UI Automation による要素の読み取りと直接操作。許可が必要</td></tr>
             <tr><td>指し示す</td><td><code>callout</code>、<code>get_pins</code></td><td>吹き出し表示と、持ち主が置いたピンの取得</td></tr>
             <tr><td>受け渡す</td><td><code>clipboard_read</code>、<code>clipboard_write</code></td><td>クリップボードの読み書き。許可が必要</td></tr>
-            <tr><td>実行する</td><td><code>exec</code>、<code>exec_result</code>、<code>exec_cancel</code></td><td>SSH 経由の非対話コマンド実行。公開口の紐付け済みトークンのみ</td></tr>
+            <tr><td>実行する</td><td><code>exec</code>、<code>exec_result</code>、<code>exec_cancel</code></td><td>非対話コマンド実行（ローカル直起動／リモート SSH）。公開口の割り当て済みトークンのみ</td></tr>
             <tr><td>まとめる</td><td><code>batch</code></td><td>入力系ツールだけを順に実行。失敗したらそこで停止</td></tr>
           </tbody>
         </table>

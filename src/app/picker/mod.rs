@@ -11,7 +11,7 @@ use touchcursor_mcp::uia;
 
 use touchcursor_mcp::update;
 
-use crate::config::{persist_auth, persist_bool_flag, persist_bind_port, persist_callout_colors, persist_frame_settings, persist_hotkey, persist_public_settings, persist_scope_settings};
+use crate::config::{persist_auth, persist_autostart, persist_bool_flag, persist_bind_port, persist_callout_colors, persist_frame_settings, persist_hotkey, persist_public_settings, persist_scope_settings};
 use crate::auth::pairing::begin_pairing_cooldown;
 use crate::state::{
     drain_log_queue, log_line, register_log_edit, register_log_wake, trim_log_edit,
@@ -60,6 +60,7 @@ use pairing_ui::*;
 use scope_ui::*;
 use shell_ui::*;
 use tray::*;
+pub use tray::{detect_autostart_actual, run_autostart_schtasks};
 use update_check::*;
 use wnd_proc::*;
 
@@ -173,6 +174,9 @@ const ID_SET_UPDATE: i32 = 251;
 const ID_SET_UPDATE_STATUS: i32 = 252;
 /// 「設定」タブの「Windows の起動時に自動で立ち上げる」チェック
 const ID_SET_AUTOSTART: i32 = 253;
+const ID_SET_AUTOSTART_USER: i32 = 335;
+const ID_SET_AUTOSTART_ADMIN: i32 = 336;
+const ID_SET_AUTOSTART_NOTE: i32 = 337;
 /// クリップボード読み取り / 書き込みの許可 (F4、設定タブ)
 const ID_CLIP_READ: i32 = 254;
 const ID_CLIP_WRITE: i32 = 255;
@@ -292,9 +296,6 @@ const ID_HK_EXEC_EXIT: i32 = 632;
 const ID_OPEN_LABEL: i32 = 633;
 const ID_OPEN_CHANGE: i32 = 634;
 /// 固定行 (シェル受付／シェル設定...) の操作盤コントロール
-const ID_HK_ROW_SHELL_TOGGLE: i32 = 660;
-const ID_HK_EXEC_SHELL_TOGGLE: i32 = 661;
-const ID_HK_TRAY_SHELL_TOGGLE: i32 = 662;
 const ID_HK_ROW_SHELL_SETTINGS: i32 = 663;
 const ID_HK_EXEC_SHELL_SETTINGS: i32 = 664;
 const ID_HK_TRAY_SHELL_SETTINGS: i32 = 665;
@@ -315,7 +316,6 @@ const HK_ALL_IDS: &[i32] = &[
     ID_HK_ROW_UIA_INVOKE, ID_HK_EXEC_UIA_INVOKE, ID_HK_TRAY_UIA_INVOKE,
     ID_HK_ROW_UIA_MIN, ID_HK_EXEC_UIA_MIN, ID_HK_TRAY_UIA_MIN,
     ID_HK_ROW_LOG, ID_HK_EXEC_LOG, ID_HK_TRAY_LOG,
-    ID_HK_ROW_SHELL_TOGGLE, ID_HK_EXEC_SHELL_TOGGLE, ID_HK_TRAY_SHELL_TOGGLE,
     ID_HK_ROW_SHELL_SETTINGS, ID_HK_EXEC_SHELL_SETTINGS, ID_HK_TRAY_SHELL_SETTINGS,
     ID_HK_ROW_OPEN, ID_HK_EXEC_OPEN, ID_HK_TRAY_OPEN, ID_OPEN_LABEL, ID_OPEN_CHANGE,
     ID_HK_ROW_EXIT, ID_HK_EXEC_EXIT, ID_HK_TRAY_EXIT,
@@ -340,7 +340,6 @@ const ID_KEY_MANUAL_ADD: i32 = 273;
 /// 公開タブ: 現在状態表示と再起動ボタン
 const ID_PUB_STATE: i32 = 274;
 const ID_PUB_RESTART: i32 = 275;
-const ID_PUB_SHELL_ENABLE: i32 = 390;
 const ID_PUB_SHELL_SETTINGS: i32 = 391;
 /// トレイメニューの項目 ID (WM_COMMAND ではなく TrackPopupMenu の
 /// 戻り値で受けるので、コントロール ID とは別枠でよい)
@@ -1242,8 +1241,7 @@ pub fn run(shared: Arc<Shared>) {
         let icon_font2 = CreateFontW(-px(16), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, wide("Segoe Fluent Icons").as_ptr());
         SendMessageW(named_copy, WM_SETFONT, icon_font2 as usize, 1); EnableWindow(named_copy, 0);
         // SSH (mcp-shell) の有効チェックと別窓入口だけを公開タブ下段に置く
-        child(hwnd, "BUTTON", "コマンド実行を有効にする", 0x00000003, 16, 442, 240, 22, ID_PUB_SHELL_ENABLE); // BS_AUTOCHECKBOX
-        child(hwnd, "BUTTON", "コマンド設定...", 0, 264, 439, 120, 28, ID_PUB_SHELL_SETTINGS);
+        child(hwnd, "BUTTON", "コマンド設定...", 0, 16, 439, 150, 28, ID_PUB_SHELL_SETTINGS);
         // --- 「UIA」タブ ---
         // UIA の見出し。要素ツリーは画面に見えていない要素も
         // 対象になることを、見出しの注記で伝える。下の 2 つの
@@ -1438,17 +1436,18 @@ pub fn run(shared: Arc<Shared>) {
         // (TC の設定画面の行の並びに合わせる)
         child(hwnd, "STATIC", "", 0, 16, 98, 196, 42, ID_SET_UPDATE_STATUS);
         child(hwnd, "BUTTON", "更新を確認", 0, 220, 100, 164, 28, ID_SET_UPDATE);
-        child(hwnd, "BUTTON", "Windows の起動時に自動で立ち上げる", 0x00000003, 16, 152, 330, 22, ID_SET_AUTOSTART); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "Windows の起動時に自動で立ち上げる", 0x00000003, 16, 152, 368, 22, ID_SET_AUTOSTART); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "ユーザー権限で起動する", 0x00000009 | 0x00020000, 36, 178, 348, 22, ID_SET_AUTOSTART_USER); // BS_AUTORADIOBUTTON | WS_GROUP
+        child(hwnd, "BUTTON", "管理者権限で起動する", 0x00000009, 36, 202, 348, 22, ID_SET_AUTOSTART_ADMIN); // BS_AUTORADIOBUTTON
+        child(hwnd, "STATIC", "※管理者はタスクスケジューラ登録（登録・解除時に UAC）。\r\n　管理者起動時はローカルコマンド実行も管理者権限になります。", 0, 36, 226, 348, 40, ID_SET_AUTOSTART_NOTE);
         // ×でトレイ常駐 (単独モードのみ効く。お供モードでは
         // トレイが無いので現行どおり終了)
-        child(hwnd, "BUTTON", "×で閉じたらトレイに常駐する", 0x00000003, 16, 178, 330, 22, ID_CLOSE_TO_TRAY); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "×で閉じたらトレイに常駐する", 0x00000003, 16, 274, 330, 22, ID_CLOSE_TO_TRAY); // BS_AUTOCHECKBOX
         // 設定画面のエージェント操作を許す (F15、既定オフ)。
         // オン中は自窓ガードを設定窓等に対して解除するが、
         // 承認ダイアログは常時拒否、資格情報ボタンは無効化
-        child(hwnd, "BUTTON", "設定画面のエージェント操作を許す", 0x00000003, 16, 204, 368, 22, ID_ALLOW_SETTINGS_OP); // BS_AUTOCHECKBOX
-        if autostart_enabled() {
-            SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_SETCHECK as u32, 1, 0);
-        }
+        child(hwnd, "BUTTON", "設定画面のエージェント操作を許す", 0x00000003, 16, 300, 368, 22, ID_ALLOW_SETTINGS_OP); // BS_AUTOCHECKBOX
+        sync_autostart_ui(hwnd, *shared.autostart.lock().unwrap());
         // --- 状態行はタブの外 (窓の下部に固定) ---
         // 共有の状態も鍵操作のフィードバックもここ1か所に出す。
         // どちらのタブを見ていても常に読めるよう、apply_tab の
@@ -1552,7 +1551,6 @@ pub fn run(shared: Arc<Shared>) {
         }
         refresh_pair_button(hwnd);
         refresh_key_list(hwnd);
-        sync_shell_enabled_ui(hwnd);
         preselect_last_scope(hwnd); // 前回範囲を初期選択にする (apply_tab より先に済ませる: B1)
         apply_tab(hwnd); // 初期タブは「操作」(タブ番号0が既定選択)
         picker_apply_theme(hwnd); // OS テーマを地・タイトルバー・全コントロールへ
@@ -1582,4 +1580,14 @@ pub fn run(shared: Arc<Shared>) {
             DispatchMessageW(&msg);
         }
     }
+}
+
+pub(super) unsafe fn sync_autostart_ui(hwnd: Hwnd, mode: touchcursor_mcp::autostart::Autostart) {
+    use touchcursor_mcp::autostart::Autostart;
+    let on = mode != Autostart::Off;
+    set_check(hwnd, ID_SET_AUTOSTART, on);
+    set_check(hwnd, ID_SET_AUTOSTART_USER, mode != Autostart::Admin);
+    set_check(hwnd, ID_SET_AUTOSTART_ADMIN, mode == Autostart::Admin);
+    EnableWindow(GetDlgItem(hwnd, ID_SET_AUTOSTART_USER), if on { 1 } else { 0 });
+    EnableWindow(GetDlgItem(hwnd, ID_SET_AUTOSTART_ADMIN), if on { 1 } else { 0 });
 }
