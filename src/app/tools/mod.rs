@@ -289,14 +289,18 @@ pub fn tools_list(shared: &Shared, caller: &crate::server::Caller) -> serde_json
              "inputSchema": s(serde_json::json!({"ops": {"type": "array", "items": {"type": "object", "properties": {"tool": {"type": "string"}, "args": {"type": "object"}}, "required": ["tool"]}}}), serde_json::json!(["ops"]))}
         ]
     });
-    let _ = shared;
     if let crate::server::Caller::Bearer { shell_user: Some(target), .. } = caller {
             if touchcursor_mcp::shell::is_valid_shell_target(target.trim()) {
-                let desc = if touchcursor_mcp::shell::is_local_target(target) {
-                    "Run a non-interactive command locally on this host PC (direct execution). Waits briefly for fast commands and returns {job_id, shell_user, status, exit_code, stdout, stderr, truncated} or {job_id, shell_user, status: \"running\"} for longer jobs.".to_string()
+                let cfg = shared.shell_manager.get_config();
+                let is_local = touchcursor_mcp::shell::is_local_target(target);
+                let shell_name = if is_local {
+                    cfg.local_shell.as_str()
                 } else {
-                    format!("Run a non-interactive command on the remote target ({}) over SSH. Waits briefly for fast commands and returns {{job_id, shell_user, status, exit_code, stdout, stderr, truncated}} or {{job_id, shell_user, status: \"running\"}} for longer jobs.", target)
+                    cfg.find_target(target)
+                        .map(|u| u.effective_shell(&cfg.default_shell))
+                        .unwrap_or(cfg.default_shell.as_str())
                 };
+                let desc = touchcursor_mcp::shell::build_exec_tool_description(is_local, shell_name);
                 if let Some(arr) = val.get_mut("tools").and_then(|v| v.as_array_mut()) {
                 arr.push(serde_json::json!({
                     "name": "exec",

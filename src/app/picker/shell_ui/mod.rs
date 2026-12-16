@@ -17,7 +17,7 @@ use touchcursor_mcp::shell::{is_local_target, ShellUserEntry};
 use self::actions::{
     apply_local_shell_choice, handle_add_user, handle_bind_save, handle_copy_pubkey,
     handle_del_user, handle_fetch_known_hosts, handle_keygen, handle_local_test,
-    handle_remote_test,
+    handle_open_keys_dir, handle_open_shell_ini, handle_remote_test,
 };
 use self::sys::{command_exists_in_path, read_known_hosts_fingerprint_for_host_cached};
 use super::*;
@@ -70,6 +70,8 @@ const ID_SH_KH_STATUS: i32 = 730;
 const ID_SH_STEP4_NUM: i32 = 766;
 const ID_SH_TEST: i32 = 716;
 const ID_SH_TEST_STATUS: i32 = 732;
+const ID_SH_OPEN_KEYS: i32 = 767;
+const ID_SH_OPEN_INI: i32 = 768;
 
 // Tab 2: トークン
 const ID_SH_TOKEN_HEADING: i32 = 719;
@@ -111,6 +113,8 @@ const SH_REMOTE_TAB_IDS: &[i32] = &[
     ID_SH_STEP4_NUM,
     ID_SH_TEST,
     ID_SH_TEST_STATUS,
+    ID_SH_OPEN_KEYS,
+    ID_SH_OPEN_INI,
 ];
 const SH_TOKEN_TAB_IDS: &[i32] = &[
     ID_SH_TOKEN_HEADING,
@@ -133,7 +137,12 @@ const CB_ADDSTRING: u32 = 0x0143;
 const CB_RESETCONTENT: u32 = 0x014B;
 const CB_GETCURSEL: u32 = 0x0147;
 const CB_SETCURSEL: u32 = 0x014E;
+const CB_GETLBTEXT: u32 = 0x0148;
+const CB_GETLBTEXTLEN: u32 = 0x0149;
+const CB_SETITEMHEIGHT: u32 = 0x0153;
 const CBN_SELCHANGE: u16 = 1;
+// CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL (#35)
+const SHELL_COMBO_STYLE: u32 = 0x0003 | 0x0010 | 0x0200 | 0x00200000;
 
 const LVM_SETEXTENDEDLISTVIEWSTYLE: u32 = 0x1036;
 const LVM_SETITEMSTATE: u32 = 0x102B;
@@ -216,6 +225,69 @@ unsafe fn lv_select_row(lv: Hwnd, idx: usize) {
     SendMessageW(lv, LVM_SETITEMSTATE, idx, &item as *const LVITEMW as isize);
 }
 
+
+/// ダークテーマでの選択中項目「白地に白文字」と白帯を防ぐため、
+/// コマンド設定窓の 3 つのコンボボックスをオーナードローで描く (#35)。
+unsafe fn draw_shell_combobox_item(dis: &DrawItemStruct) {
+    if dis.item_id == u32::MAX {
+        return;
+    }
+    let dark = system_dark_mode();
+    let (theme_bg, theme_text) = *THEME_COLORS.lock().unwrap();
+    let selected = (dis.item_state & 0x0001) != 0; // ODS_SELECTED
+    let disabled = (dis.item_state & 0x0004) != 0; // ODS_DISABLED
+    let bg = if dark {
+        if selected { 0x0058_5858 } else { theme_bg }
+    } else if selected {
+        0x00D7_7800 // #0078D7 (BGR)
+    } else {
+        theme_bg
+    };
+    let fg = if disabled {
+        if dark { 0x0088_8888 } else { 0x0080_8080 }
+    } else if !dark && selected {
+        0x00FF_FFFF
+    } else {
+        theme_text
+    };
+    let brush = CreateSolidBrush(bg);
+    FillRect(dis.hdc, &dis.rc_item, brush);
+    DeleteObject(brush);
+
+    let len = SendMessageW(dis.hwnd_item, CB_GETLBTEXTLEN, dis.item_id as usize, 0);
+    if len > 0 && len < 1024 {
+        let mut buf = vec![0u16; len as usize + 1];
+        let got = SendMessageW(
+            dis.hwnd_item,
+            CB_GETLBTEXT,
+            dis.item_id as usize,
+            buf.as_mut_ptr() as isize,
+        );
+        if got > 0 {
+            use windows::Win32::Foundation::RECT;
+            use windows::Win32::Graphics::Gdi::{
+                DrawTextW, SetBkMode, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, HDC,
+                TRANSPARENT,
+            };
+            let hdc = HDC(dis.hdc as *mut std::ffi::c_void);
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(dis.hdc, fg);
+            let mut rc = RECT {
+                left: dis.rc_item.left + px(6),
+                top: dis.rc_item.top,
+                right: dis.rc_item.right - px(4),
+                bottom: dis.rc_item.bottom,
+            };
+            DrawTextW(
+                hdc,
+                &mut buf[..got as usize],
+                &mut rc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+        }
+    }
+}
+
 pub(super) fn get_edit_text(hwnd: Hwnd, id: i32) -> String {
     unsafe {
         let ctl = GetDlgItem(hwnd, id);
@@ -271,7 +343,7 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) 
         left: 0,
         top: 0,
         right: px(560),
-        bottom: px(474),
+        bottom: px(516),
     };
     AdjustWindowRectEx(&mut want, 0x00CA0000, 0, 0);
     let win_w = want.right - want.left;
@@ -333,13 +405,14 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) 
 
     // --- タブ 0: ローカル ---
     child(dlg, "STATIC", "ローカルシェル:", 0, 24, 62, 110, 20, ID_SH_LOCAL_SHELL_LABEL);
-    let lsh_combo = child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 140, 59, 130, 140, ID_SH_LOCAL_SHELL_COMBO);
+    let lsh_combo = child(dlg, "COMBOBOX", "", SHELL_COMBO_STYLE, 140, 59, 130, 140, ID_SH_LOCAL_SHELL_COMBO);
+    SendMessageW(lsh_combo, CB_SETITEMHEIGHT, 0, px(20) as isize);
     for ch in LOCAL_SHELL_CHOICES {
         SendMessageW(lsh_combo, CB_ADDSTRING, 0, wide(ch).as_ptr() as isize);
     }
     child(dlg, "BUTTON", "ローカルテスト (whoami)", 0, 282, 58, 174, 26, ID_SH_LOCAL_TEST);
-    child(dlg, "STATIC", "", 0, 24, 98, 512, 22, ID_SH_LOCAL_STATUS);
-    child(dlg, "STATIC", "", 0, 24, 132, 512, 40, ID_SH_LOCAL_NOTE);
+    child(dlg, "STATIC", "", 0, 24, 98, 512, 38, ID_SH_LOCAL_STATUS);
+    child(dlg, "STATIC", "", 0, 24, 146, 512, 40, ID_SH_LOCAL_NOTE);
 
     // --- タブ 1: リモート (#32 番号＋説明付き4行 / #33 表化) ---
     let ulist = child(
@@ -371,7 +444,8 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) 
         1,
         wide("user@host:port（省略時 127.0.0.1:22）").as_ptr() as isize,
     );
-    let rsh_combo = child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 318, 177, 96, 160, ID_SH_REMOTE_SHELL_COMBO);
+    let rsh_combo = child(dlg, "COMBOBOX", "", SHELL_COMBO_STYLE, 318, 177, 96, 160, ID_SH_REMOTE_SHELL_COMBO);
+    SendMessageW(rsh_combo, CB_SETITEMHEIGHT, 0, px(20) as isize);
     for ch in REMOTE_SHELL_CHOICES {
         SendMessageW(rsh_combo, CB_ADDSTRING, 0, wide(ch).as_ptr() as isize);
     }
@@ -379,46 +453,50 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) 
     child(dlg, "BUTTON", "追加", 0, 422, 176, 54, 26, ID_SH_USER_ADD);
     child(dlg, "BUTTON", "削除", 0, 482, 176, 54, 26, ID_SH_USER_DEL);
 
-    // ① 鍵を生成
-    child(dlg, "STATIC", "①", 0, 24, 218, 18, 20, ID_SH_STEP1_NUM);
-    child(dlg, "BUTTON", "鍵を生成", 0, 44, 213, 146, 28, ID_SH_KEYGEN);
+    // ① 鍵を生成 (#38 ゆったり行間)
+    child(dlg, "STATIC", "①", 0, 24, 224, 18, 20, ID_SH_STEP1_NUM);
+    child(dlg, "BUTTON", "鍵を生成", 0, 44, 219, 146, 28, ID_SH_KEYGEN);
     child(
         dlg,
         "STATIC",
         "shell_keys に生成されます。\r\nini 編集で鍵のパスを指定できます。",
         0,
         198,
-        211,
+        217,
         338,
-        34,
+        36,
         ID_SH_STEP1_DESC,
     );
 
     // ② エージェント向け文面
-    child(dlg, "STATIC", "②", 0, 24, 258, 18, 20, ID_SH_STEP2_NUM);
-    child(dlg, "BUTTON", "エージェント向け文面", 0, 44, 253, 146, 28, ID_SH_COPY_PUB);
-    child(dlg, "STATIC", COPY_DESC_DEFAULT, 0, 198, 251, 338, 34, ID_SH_COPY_STATUS);
+    child(dlg, "STATIC", "②", 0, 24, 274, 18, 20, ID_SH_STEP2_NUM);
+    child(dlg, "BUTTON", "エージェント向け文面", 0, 44, 269, 146, 28, ID_SH_COPY_PUB);
+    child(dlg, "STATIC", COPY_DESC_DEFAULT, 0, 198, 267, 338, 36, ID_SH_COPY_STATUS);
 
     // ③ ホスト鍵を取得 (+ 直下にホスト鍵固定状態)
-    child(dlg, "STATIC", "③", 0, 24, 298, 18, 20, ID_SH_STEP3_NUM);
-    child(dlg, "BUTTON", "ホスト鍵を取得", 0, 44, 293, 146, 28, ID_SH_KH_FETCH);
+    child(dlg, "STATIC", "③", 0, 24, 324, 18, 20, ID_SH_STEP3_NUM);
+    child(dlg, "BUTTON", "ホスト鍵を取得", 0, 44, 319, 146, 28, ID_SH_KH_FETCH);
     child(
         dlg,
         "STATIC",
         "ホストの公開鍵を known_hosts に登録します。",
         0,
         198,
-        298,
+        324,
         338,
         20,
         ID_SH_STEP3_DESC,
     );
-    child(dlg, "STATIC", "", 0, 44, 326, 492, 36, ID_SH_KH_STATUS);
+    child(dlg, "STATIC", "", 0, 44, 353, 492, 38, ID_SH_KH_STATUS);
 
     // ④ 接続テスト
-    child(dlg, "STATIC", "④", 0, 24, 376, 18, 20, ID_SH_STEP4_NUM);
-    child(dlg, "BUTTON", "接続テスト", 0, 44, 371, 146, 28, ID_SH_TEST);
-    child(dlg, "STATIC", TEST_DESC_DEFAULT, 0, 198, 376, 338, 34, ID_SH_TEST_STATUS);
+    child(dlg, "STATIC", "④", 0, 24, 412, 18, 20, ID_SH_STEP4_NUM);
+    child(dlg, "BUTTON", "接続テスト", 0, 44, 407, 146, 28, ID_SH_TEST);
+    child(dlg, "STATIC", TEST_DESC_DEFAULT, 0, 198, 405, 338, 40, ID_SH_TEST_STATUS);
+
+    // 補助リンクボタン: shell_keys フォルダ / mcp-shell.ini を開く
+    child(dlg, "BUTTON", "shell_keys を開く", 0, 44, 452, 136, 24, ID_SH_OPEN_KEYS);
+    child(dlg, "BUTTON", "mcp-shell.ini を開く", 0, 188, 452, 146, 24, ID_SH_OPEN_INI);
 
     // --- タブ 2: トークン (#33 表化) ---
     child(
@@ -440,7 +518,7 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) 
         24,
         78,
         512,
-        210,
+        242,
         ID_SH_TOKEN_LIST,
     );
     lv_init_columns(
@@ -458,16 +536,17 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) 
         64,
         ID_SH_TOKEN_EMPTY_NOTE,
     );
-    child(dlg, "STATIC", "割り当てる実行先:", 0, 24, 302, 120, 20, ID_SH_BIND_LABEL);
-    child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 150, 299, 296, 180, ID_SH_BIND_COMBO);
-    child(dlg, "BUTTON", "保存", 0, 456, 298, 80, 26, ID_SH_BIND_SAVE);
+    child(dlg, "STATIC", "割り当てる実行先:", 0, 24, 334, 120, 20, ID_SH_BIND_LABEL);
+    let bind_combo = child(dlg, "COMBOBOX", "", SHELL_COMBO_STYLE, 150, 331, 296, 180, ID_SH_BIND_COMBO);
+    SendMessageW(bind_combo, CB_SETITEMHEIGHT, 0, px(20) as isize);
+    child(dlg, "BUTTON", "保存", 0, 456, 330, 80, 26, ID_SH_BIND_SAVE);
     child(
         dlg,
         "STATIC",
         "※実行先が割り当てられたトークンだけがコマンド実行 (exec) を利用できます。",
         0,
         24,
-        340,
+        372,
         512,
         20,
         ID_SH_TOKEN_NOTE,
@@ -493,12 +572,12 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) 
         24,
         78,
         512,
-        354,
+        396,
         ID_SH_LOG_EDIT,
     );
 
     // タブ枠外の下部固定: F15 ガード通知 (通常は空)
-    child(dlg, "STATIC", "", 0, 12, 450, 536, 18, ID_SH_F15_NOTE);
+    child(dlg, "STATIC", "", 0, 12, 492, 536, 18, ID_SH_F15_NOTE);
 
     picker_apply_theme(dlg);
     let init_tab = initial_shell_tab();
@@ -709,6 +788,8 @@ pub(super) unsafe fn refresh_shell_window(hwnd: Hwnd) {
         ID_SH_LOCAL_TEST,
         ID_SH_BIND_COMBO,
         ID_SH_BIND_SAVE,
+        ID_SH_OPEN_KEYS,
+        ID_SH_OPEN_INI,
     ] {
         EnableWindow(GetDlgItem(hwnd, id), if f15 { 0 } else { 1 });
     }
@@ -808,7 +889,7 @@ pub(super) unsafe extern "system" fn shell_dialog_proc(
                     left: px(10),
                     top: px(39),
                     right: px(550),
-                    bottom: px(444),
+                    bottom: px(486),
                 };
                 FrameRect(w as isize, &page, line);
                 DeleteObject(line);
@@ -822,6 +903,20 @@ pub(super) unsafe extern "system" fn shell_dialog_proc(
             SetTextColor(w as isize, text);
             SetBkColor(w as isize, bg);
             *THEME_BRUSH.lock().unwrap()
+        }
+        WM_DRAWITEM => {
+            if l != 0 {
+                let dis = &*(l as *const DrawItemStruct);
+                let id = dis.ctl_id as i32;
+                if matches!(
+                    id,
+                    ID_SH_LOCAL_SHELL_COMBO | ID_SH_REMOTE_SHELL_COMBO | ID_SH_BIND_COMBO
+                ) {
+                    draw_shell_combobox_item(dis);
+                    return 1;
+                }
+            }
+            0
         }
         WM_SETTINGCHANGE => {
             if l != 0 {
@@ -904,6 +999,8 @@ pub(super) unsafe extern "system" fn shell_dialog_proc(
                     }
                 }
                 ID_SH_BIND_SAVE => handle_bind_save(hwnd),
+                ID_SH_OPEN_KEYS => handle_open_keys_dir(hwnd),
+                ID_SH_OPEN_INI => handle_open_shell_ini(hwnd),
                 _ => {}
             }
             0

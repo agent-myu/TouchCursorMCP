@@ -1353,6 +1353,54 @@ pub fn format_token_display_name(name: &str, shell_user: Option<&str>) -> String
     }
 }
 
+
+/// ローカル／リモート接続テスト失敗時の短い表示文を作る (#36, #37)。
+/// 制御文字・改行を潰して max_chars 文字に切り詰め、「失敗: <理由>（ログ参照）」形式にする。
+pub fn format_test_failure_inline(err: &str, max_chars: usize) -> String {
+    let cleaned: String = err
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let compact: String = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.is_empty() {
+        return "失敗（ログ参照）".to_string();
+    }
+    let count = compact.chars().count();
+    let head = if max_chars == 0 || count <= max_chars {
+        compact
+    } else {
+        let mut t: String = compact.chars().take(max_chars).collect();
+        t.push('…');
+        t
+    };
+    format!("失敗: {}（ログ参照）", head)
+}
+
+/// tools/list で公開する `exec` ツールの説明文を生成する (#40)。
+/// 接続先ホスト名・ユーザー名は露出せず、経路 (ローカル / リモート SSH) とシェル種別のみ伝える。
+pub fn build_exec_tool_description(is_local: bool, shell: &str) -> String {
+    let shell_label = match shell.trim().to_ascii_lowercase().as_str() {
+        "powershell" => "PowerShell",
+        "pwsh" => "PowerShell (pwsh)",
+        "cmd" => "cmd.exe",
+        "bash" => "bash",
+        "sh" => "sh",
+        other if !other.is_empty() => shell.trim(),
+        _ => "shell",
+    };
+    if is_local {
+        format!(
+            "Run a non-interactive command locally on this host PC via {}. Waits briefly for fast commands and returns {{job_id, shell_user, status, exit_code, stdout, stderr, truncated}} or {{job_id, shell_user, status: \"running\"}} for longer jobs.",
+            shell_label
+        )
+    } else {
+        format!(
+            "Run a non-interactive command on the remote target over SSH via {}. Waits briefly for fast commands and returns {{job_id, shell_user, status, exit_code, stdout, stderr, truncated}} or {{job_id, shell_user, status: \"running\"}} for longer jobs.",
+            shell_label
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1924,5 +1972,33 @@ mod tests {
         assert_eq!(format_token_display_name("", Some("local")), "(無名) [ローカル]");
         // 不正な割り当て先文字列は認可側と同じく未割り当て扱いにする
         assert_eq!(format_token_display_name("myu", Some("-bad")), "myu");
+    }
+
+    #[test]
+    fn test_failure_inline_formats_and_truncates() {
+        assert_eq!(format_test_failure_inline("", 40), "失敗（ログ参照）");
+        assert_eq!(format_test_failure_inline("  
+ ", 40), "失敗（ログ参照）");
+        assert_eq!(
+            format_test_failure_inline("exit=255 : Permission denied
+(publickey)", 60),
+            "失敗: exit=255 : Permission denied (publickey)（ログ参照）"
+        );
+        let cut = format_test_failure_inline("あいうえおかきくけこ", 5);
+        assert_eq!(cut, "失敗: あいうえお…（ログ参照）");
+    }
+
+    #[test]
+    fn exec_tool_description_includes_shell_and_hides_remote_host() {
+        let loc = build_exec_tool_description(true, "powershell");
+        assert!(loc.contains("locally on this host PC via PowerShell"));
+        assert!(!loc.contains("over SSH"));
+
+        let rem = build_exec_tool_description(false, "bash");
+        assert!(rem.contains("on the remote target over SSH via bash"));
+        assert!(!rem.contains('@'));
+
+        let cmd = build_exec_tool_description(true, "cmd");
+        assert!(cmd.contains("via cmd.exe"));
     }
 }

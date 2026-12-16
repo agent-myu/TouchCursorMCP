@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use touchcursor_mcp::shell::{
-    default_key_file_for_target, format_remote_target, is_local_target,
+    default_key_file_for_target, format_remote_target, format_test_failure_inline, is_local_target,
     known_hosts_line_matches_host, merge_known_hosts_for_host, parse_remote_target_input,
     ShellUserEntry, LOCAL_TARGET,
 };
@@ -338,7 +338,7 @@ pub(super) unsafe fn handle_remote_test(hwnd: Hwnd) {
                 let log_msg = format!("[リモート] 接続テスト失敗 ({}): {}", tid, e);
                 log_line(&log_msg);
                 mgr.push_shell_log(&log_msg);
-                *SHELL_TEST_STATUS.lock().unwrap() = "失敗（ログタブ参照）".to_string();
+                *SHELL_TEST_STATUS.lock().unwrap() = format_test_failure_inline(&e, 56);
             }
         }
     });
@@ -375,7 +375,7 @@ pub(super) unsafe fn handle_local_test(hwnd: Hwnd) {
                 let log_msg = format!("[ローカル] 接続テスト失敗: {}", e);
                 log_line(&log_msg);
                 mgr.push_shell_log(&log_msg);
-                *SHELL_LOCAL_STATUS.lock().unwrap() = "失敗（ログタブ参照）".to_string();
+                *SHELL_LOCAL_STATUS.lock().unwrap() = format_test_failure_inline(&e, 64);
             }
         }
     });
@@ -620,4 +620,54 @@ pub(super) unsafe fn apply_local_shell_choice(hwnd: Hwnd, choice: &str) {
     log_line(&msg);
     mgr.push_shell_log(&msg);
     refresh_shell_window(hwnd);
+}
+
+pub(super) unsafe fn handle_open_keys_dir(hwnd: Hwnd) {
+    if *shared().allow_settings_operation.lock().unwrap() {
+        return;
+    }
+    let dir = resolve_exe_relative("shell_keys");
+    if !dir.exists() {
+        win32::info_box(
+            hwnd,
+            "shell_keys フォルダはまだありません。先に「鍵を生成」を実行すると作成されます。",
+            "TouchCursorMCP",
+        );
+        return;
+    }
+    let verb = wide("open");
+    let target = wide(&dir.to_string_lossy());
+    windows::Win32::UI::Shell::ShellExecuteW(
+        Some(hwnd_of(hwnd)),
+        PCWSTR(verb.as_ptr()),
+        PCWSTR(target.as_ptr()),
+        PCWSTR::null(),
+        PCWSTR::null(),
+        windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+    );
+}
+
+pub(super) unsafe fn handle_open_shell_ini(hwnd: Hwnd) {
+    if *shared().allow_settings_operation.lock().unwrap() {
+        return;
+    }
+    let ini = resolve_exe_relative("mcp-shell.ini");
+    if !ini.exists() {
+        win32::info_box(
+            hwnd,
+            "mcp-shell.ini が見つかりませんでした。",
+            "TouchCursorMCP",
+        );
+        return;
+    }
+    let verb = wide("open");
+    let target = wide(&ini.to_string_lossy());
+    windows::Win32::UI::Shell::ShellExecuteW(
+        Some(hwnd_of(hwnd)),
+        PCWSTR(verb.as_ptr()),
+        PCWSTR(target.as_ptr()),
+        PCWSTR::null(),
+        PCWSTR::null(),
+        windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+    );
 }
