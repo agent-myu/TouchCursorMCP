@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use touchcursor_mcp::netprofile::sanitize_for_log;
 use touchcursor_mcp::shell::{
-    format_stderr_head, HelperRequest, HelperResponse, JobBuffer, JobRecord, ShellConfig,
-    ShellUserEntry, MAX_STDERR_HEAD_CHARS,
+    format_stderr_head, is_local_target, known_hosts_has_host, ExecMode, HelperRequest,
+    HelperResponse, JobBuffer, JobRecord, ShellConfig, MAX_STDERR_HEAD_CHARS,
 };
 
 use crate::config::exe_dir;
@@ -161,17 +161,18 @@ fn resolve_audit_path(cfg: &ShellConfig) -> PathBuf {
     resolve_exe_relative(&cfg.audit_log_file)
 }
 
-fn known_hosts_is_pinned(cfg: &ShellConfig) -> bool {
+fn known_hosts_is_pinned_for_host(cfg: &ShellConfig, host: &str, port: u16) -> bool {
     let p = resolve_exe_relative(&cfg.known_hosts_file);
     std::fs::read_to_string(&p)
-        .map(|s| s.lines().any(|l| !l.trim().is_empty() && !l.trim().starts_with('#')))
+        .map(|s| known_hosts_has_host(&s, host, port))
         .unwrap_or(false)
 }
 
 fn append_audit_log(
     cfg: &ShellConfig,
+    mode: ExecMode,
     caller_name: &str,
-    shell_user: &str,
+    target: &str,
     job_id: &str,
     command: &str,
     exit_code: Option<i32>,
@@ -186,8 +187,10 @@ fn append_audit_log(
     let mut obj = serde_json::Map::new();
     obj.insert("ts".into(), serde_json::json!(ts));
     obj.insert("job_id".into(), serde_json::json!(job_id));
+    obj.insert("mode".into(), serde_json::json!(mode.as_str()));
     obj.insert("caller".into(), serde_json::json!(who));
-    obj.insert("shell_user".into(), serde_json::json!(shell_user));
+    obj.insert("target".into(), serde_json::json!(target));
+    obj.insert("shell_user".into(), serde_json::json!(target));
     obj.insert("status".into(), serde_json::json!(status));
     obj.insert("exit_code".into(), serde_json::json!(exit_code));
     obj.insert("elapsed_ms".into(), serde_json::json!(elapsed_ms));
@@ -245,13 +248,10 @@ impl ShellManager {
         self.cfg.lock().unwrap().clone()
     }
 
-    pub fn set_users(&self, users: Vec<ShellUserEntry>) {
-        self.cfg.lock().unwrap().users = users;
+    pub fn set_config(&self, cfg: ShellConfig) {
+        *self.cfg.lock().unwrap() = cfg;
     }
 
-    pub fn set_default_shell(&self, shell: String) {
-        self.cfg.lock().unwrap().default_shell = shell;
-    }
 
     pub fn push_shell_log(&self, msg: &str) {
         let entry = format!("[{}] {}", now_hms_jst(), msg);
@@ -290,35 +290,56 @@ impl ShellManager {
         }
 
         let cfg = self.get_config();
-        let Some(key_file) = cfg.key_file_for_user(shell_user).map(|s| s.to_string()) else {
-            let msg = format!(
-                "OS ユーザー '{}' がシェル設定に登録されていません (shell_user not configured)",
-                shell_user
-            );
-            log_line(&format!("exec[{}] refused: {}", shell_user, msg));
-            self.push_shell_log(&format!("exec[{}] 拒否: {}", shell_user, msg));
-            return Err(msg);
+        let (mode, target_label, req) = if is_local_target(shell_user) {
+            let req = HelperRequest {
+                mode: "local".into(),
+                host: String::new(),
+                port: 0,
+                user: String::new(),
+                key_file: String::new(),
+                known_hosts_file: String::new(),
+                shell: cfg.local_shell.clone(),
+                command: command.to_string(),
+                timeout_ms: cfg.job_timeout_ms,
+                max_output_bytes: cfg.max_output_bytes,
+            };
+            (ExecMode::Local, "local".to_string(), req)
+        } else {
+            let Some(entry) = cfg.find_target(shell_user).cloned() else {
+                let msg = format!(
+                    "接続先 '{}' がコマンド設定に登録されていません (target not configured)",
+                    shell_user
+                );
+                log_line(&format!("exec[remote:{}] refused: {}", shell_user, msg));
+                self.push_shell_log(&format!("[リモート] exec[{}] 拒否: {}", shell_user, msg));
+                return Err(msg);
+            };
+            if !known_hosts_is_pinned_for_host(&cfg, &entry.host, entry.port) {
+                let msg = format!(
+                    "ホスト鍵が未固定です ({}:{})。コマンド設定窓で「ホスト鍵を取得して固定」を実行してください (known_hosts not pinned)",
+                    entry.host, entry.port
+                );
+                log_line(&format!("exec[remote:{}] refused: known_hosts not pinned", entry.target_id()));
+                self.push_shell_log(&format!("[リモート] exec[{}] 拒否: {}", entry.target_id(), msg));
+                return Err(msg);
+            }
+            let tid = entry.target_id();
+            let req = HelperRequest {
+                mode: "remote".into(),
+                host: entry.host.clone(),
+                port: entry.port,
+                user: entry.user.clone(),
+                key_file: entry.key_file.clone(),
+                known_hosts_file: cfg.known_hosts_file.clone(),
+                shell: entry.effective_shell(&cfg.default_shell).to_string(),
+                command: command.to_string(),
+                timeout_ms: cfg.job_timeout_ms,
+                max_output_bytes: cfg.max_output_bytes,
+            };
+            (ExecMode::Remote, tid, req)
         };
-
-        if !known_hosts_is_pinned(&cfg) {
-            let msg = "ホスト鍵が未固定です。シェル設定窓で「ホスト鍵を取得して固定」を実行してください (known_hosts not pinned)".to_string();
-            log_line(&format!("exec[{}] refused: known_hosts not pinned", shell_user));
-            self.push_shell_log(&format!("exec[{}] 拒否: {}", shell_user, msg));
-            return Err(msg);
-        }
 
         let job_id = generate_job_id();
-        let req = HelperRequest {
-            host: cfg.ssh_host.clone(),
-            port: cfg.ssh_port,
-            user: shell_user.to_string(),
-            key_file,
-            known_hosts_file: cfg.known_hosts_file.clone(),
-            shell: cfg.default_shell.clone(),
-            command: command.to_string(),
-            timeout_ms: cfg.job_timeout_ms,
-            max_output_bytes: cfg.max_output_bytes,
-        };
 
         let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {}", e))?;
         let mut cmd = Command::new(exe);
@@ -335,7 +356,7 @@ impl ShellManager {
         self.buffer.lock().unwrap().insert_running(
             job_id.clone(),
             owner_key_id.to_string(),
-            shell_user.to_string(),
+            target_label.clone(),
             now_unix_secs(),
         );
 
@@ -392,8 +413,8 @@ impl ShellManager {
         let cmd_head = sanitize_for_log(command, 80);
         let who_clean = sanitize_for_log(caller_name, 64);
         self.push_shell_log(&format!(
-            "exec[{}] ({}) 開始 ({}): {}",
-            shell_user, job_id, who_clean, cmd_head
+            "[{}] exec[{}] ({}) 開始 ({}): {}",
+            mode.log_tag(), target_label, job_id, who_clean, cmd_head
         ));
 
         if let Some(mut stdin_pipe) = child_stdin {
@@ -409,7 +430,8 @@ impl ShellManager {
         let mgr_bg = Arc::clone(self);
         let job_id_bg = job_id.clone();
         let caller_bg = caller_name.to_string();
-        let user_bg = shell_user.to_string();
+        let user_bg = target_label.clone();
+        let mode_bg = mode;
         let cmd_bg = command.to_string();
         let cfg_bg = cfg.clone();
         let started = Instant::now();
@@ -439,6 +461,7 @@ impl ShellManager {
             if mgr_bg.buffer.lock().unwrap().is_cancelled(&job_id_bg) {
                 append_audit_log(
                     &cfg_bg,
+                    mode_bg,
                     &caller_bg,
                     &user_bg,
                     &job_id_bg,
@@ -448,7 +471,7 @@ impl ShellManager {
                     elapsed_ms,
                     None,
                 );
-                let line = format!("exec[{}] ({}) -> cancelled ({}ms)", user_bg, job_id_bg, elapsed_ms);
+                let line = format!("[{}] exec[{}] ({}) -> cancelled ({}ms)", mode_bg.log_tag(), user_bg, job_id_bg, elapsed_ms);
                 log_line(&line);
                 mgr_bg.push_shell_log(&line);
             } else {
@@ -478,6 +501,7 @@ impl ShellManager {
                             .finish_with_response(&job_id_bg, res.clone(), now);
                         append_audit_log(
                             &cfg_bg,
+                            mode_bg,
                             &caller_bg,
                             &user_bg,
                             &job_id_bg,
@@ -489,12 +513,12 @@ impl ShellManager {
                         );
                         let line = match &stderr_head {
                             Some(sh) => format!(
-                                "exec[{}] ({}) -> {} (exit={}, {}ms): {}",
-                                user_bg, job_id_bg, st, res.exit_code, elapsed_ms, sh
+                                "[{}] exec[{}] ({}) -> {} (exit={}, {}ms): {}",
+                                mode_bg.log_tag(), user_bg, job_id_bg, st, res.exit_code, elapsed_ms, sh
                             ),
                             None => format!(
-                                "exec[{}] ({}) -> {} (exit={}, {}ms)",
-                                user_bg, job_id_bg, st, res.exit_code, elapsed_ms
+                                "[{}] exec[{}] ({}) -> {} (exit={}, {}ms)",
+                                mode_bg.log_tag(), user_bg, job_id_bg, st, res.exit_code, elapsed_ms
                             ),
                         };
                         log_line(&line);
@@ -509,6 +533,7 @@ impl ShellManager {
                             .mark_error(&job_id_bg, e.clone(), now);
                         append_audit_log(
                             &cfg_bg,
+                            mode_bg,
                             &caller_bg,
                             &user_bg,
                             &job_id_bg,
@@ -518,7 +543,7 @@ impl ShellManager {
                             elapsed_ms,
                             stderr_head.as_deref(),
                         );
-                        let line = format!("exec[{}] ({}) -> helper error: {}", user_bg, job_id_bg, e);
+                        let line = format!("[{}] exec[{}] ({}) -> helper error: {}", mode_bg.log_tag(), user_bg, job_id_bg, e);
                         log_line(&line);
                         mgr_bg.push_shell_log(&line);
                     }
@@ -574,30 +599,48 @@ impl ShellManager {
         let _test_guard = ResetFlag(&self.test_running);
 
         let cfg = self.get_config();
-        let Some(key_file) = cfg.key_file_for_user(user).map(|s| s.to_string()) else {
-            return Err(format!("OS ユーザー '{}' が登録されていません", user));
-        };
-        let key_path = resolve_exe_relative(&key_file);
-        if !key_path.exists() {
-            return Err(format!(
-                "接続用の秘密鍵がありません ({})。先に「接続用の鍵を生成」を実行してください",
-                key_file
-            ));
-        }
-        if !known_hosts_is_pinned(&cfg) {
-            return Err("ホスト鍵が未固定です。先に「ホスト鍵を取得して固定」を実行してください".into());
-        }
-
-        let req = HelperRequest {
-            host: cfg.ssh_host.clone(),
-            port: cfg.ssh_port,
-            user: user.to_string(),
-            key_file,
-            known_hosts_file: cfg.known_hosts_file.clone(),
-            shell: cfg.default_shell.clone(),
-            command: "whoami".to_string(),
-            timeout_ms: 10_000,
-            max_output_bytes: 8_192,
+        let req = if is_local_target(user) {
+            HelperRequest {
+                mode: "local".into(),
+                host: String::new(),
+                port: 0,
+                user: String::new(),
+                key_file: String::new(),
+                known_hosts_file: String::new(),
+                shell: cfg.local_shell.clone(),
+                command: "whoami".to_string(),
+                timeout_ms: 10_000,
+                max_output_bytes: 8_192,
+            }
+        } else {
+            let Some(entry) = cfg.find_target(user).cloned() else {
+                return Err(format!("接続先 '{}' が登録されていません", user));
+            };
+            let key_path = resolve_exe_relative(&entry.key_file);
+            if !key_path.exists() {
+                return Err(format!(
+                    "接続用の秘密鍵がありません ({})。先に「接続用の鍵を生成」を実行してください",
+                    entry.key_file
+                ));
+            }
+            if !known_hosts_is_pinned_for_host(&cfg, &entry.host, entry.port) {
+                return Err(format!(
+                    "ホスト鍵が未固定です ({}:{})。先に「ホスト鍵を取得して固定」を実行してください",
+                    entry.host, entry.port
+                ));
+            }
+            HelperRequest {
+                mode: "remote".into(),
+                host: entry.host,
+                port: entry.port,
+                user: entry.user,
+                key_file: entry.key_file,
+                known_hosts_file: cfg.known_hosts_file.clone(),
+                shell: entry.shell.clone().unwrap_or_else(|| cfg.default_shell.clone()),
+                command: "whoami".to_string(),
+                timeout_ms: 10_000,
+                max_output_bytes: 8_192,
+            }
         };
 
         let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {}", e))?;

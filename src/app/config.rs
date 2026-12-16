@@ -606,12 +606,12 @@ pub fn persist_shell_enabled(enabled: bool) {
     write_ini(&path, &ini::apply_updates(&text, &[("shell_enabled", val)]));
 }
 
-pub fn persist_shell_default_shell(shell: &str) {
+pub fn persist_shell_local_shell(shell: &str) {
     let _guard = SHELL_INI_LOCK.lock().unwrap();
     let path = exe_dir().join("mcp-shell.ini");
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|_| touchcursor_mcp::shell::DEFAULT_SHELL_INI.to_string());
-    write_ini(&path, &ini::apply_updates(&text, &[("default_shell", shell.to_string())]));
+    write_ini(&path, &ini::apply_updates(&text, &[("local_shell", shell.to_string())]));
 }
 
 pub fn persist_shell_users(users: &[touchcursor_mcp::shell::ShellUserEntry]) {

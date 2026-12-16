@@ -12,7 +12,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use touchcursor_mcp::shell::{
-    build_shell_stdin_payload, build_ssh_args, truncate_output, HelperRequest, HelperResponse,
+    build_local_shell_args, build_shell_stdin_payload, build_ssh_args, truncate_output,
+    HelperRequest, HelperResponse,
 };
 
 #[cfg(windows)]
@@ -31,6 +32,33 @@ fn resolve_path(p: &str) -> PathBuf {
         path.to_path_buf()
     } else {
         exe_dir().join(path)
+    }
+}
+
+fn local_shell_executable(exe_name: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(root) = std::env::var("SystemRoot") {
+            let candidates: Vec<PathBuf> = match exe_name {
+                "cmd.exe" => vec![PathBuf::from(&root).join("System32").join("cmd.exe")],
+                "powershell.exe" => vec![PathBuf::from(&root)
+                    .join("System32")
+                    .join("WindowsPowerShell")
+                    .join("v1.0")
+                    .join("powershell.exe")],
+                _ => Vec::new(),
+            };
+            for c in candidates {
+                if c.exists() {
+                    return c;
+                }
+            }
+        }
+        PathBuf::from(exe_name)
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(exe_name)
     }
 }
 
@@ -111,14 +139,22 @@ pub fn run() {
         }
     };
 
-    req.key_file = resolve_path(&req.key_file).to_string_lossy().into_owned();
-    req.known_hosts_file = resolve_path(&req.known_hosts_file)
-        .to_string_lossy()
-        .into_owned();
-
-    let args = build_ssh_args(&req);
-    let mut cmd = Command::new(ssh_executable());
-    cmd.args(&args)
+    let mut cmd = if req.is_local() {
+        let (exe_name, local_args) = build_local_shell_args(&req.shell);
+        let mut c = Command::new(local_shell_executable(exe_name));
+        c.args(&local_args);
+        c
+    } else {
+        req.key_file = resolve_path(&req.key_file).to_string_lossy().into_owned();
+        req.known_hosts_file = resolve_path(&req.known_hosts_file)
+            .to_string_lossy()
+            .into_owned();
+        let args = build_ssh_args(&req);
+        let mut c = Command::new(ssh_executable());
+        c.args(&args);
+        c
+    };
+    cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -137,7 +173,7 @@ pub fn run() {
                 stderr: String::new(),
                 truncated: false,
                 timed_out: false,
-                error: Some(format!("failed to spawn ssh: {}", e)),
+                error: Some(format!("failed to spawn command runner: {}", e)),
             });
             return;
         }

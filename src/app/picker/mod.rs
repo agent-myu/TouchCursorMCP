@@ -1242,8 +1242,8 @@ pub fn run(shared: Arc<Shared>) {
         let icon_font2 = CreateFontW(-px(16), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, wide("Segoe Fluent Icons").as_ptr());
         SendMessageW(named_copy, WM_SETFONT, icon_font2 as usize, 1); EnableWindow(named_copy, 0);
         // SSH (mcp-shell) の有効チェックと別窓入口だけを公開タブ下段に置く
-        child(hwnd, "BUTTON", "SSH（シェル実行）を有効にする", 0x00000003, 16, 442, 240, 22, ID_PUB_SHELL_ENABLE); // BS_AUTOCHECKBOX
-        child(hwnd, "BUTTON", "シェル設定...", 0, 264, 439, 120, 28, ID_PUB_SHELL_SETTINGS);
+        child(hwnd, "BUTTON", "コマンド実行を有効にする", 0x00000003, 16, 442, 240, 22, ID_PUB_SHELL_ENABLE); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "コマンド設定...", 0, 264, 439, 120, 28, ID_PUB_SHELL_SETTINGS);
         // --- 「UIA」タブ ---
         // UIA の見出し。要素ツリーは画面に見えていない要素も
         // 対象になることを、見出しの注記で伝える。下の 2 つの

@@ -1,5 +1,6 @@
-//! mcp-shell に関する純粋ロジック (OS ユーザー⇔秘密鍵対応、mcp-shell.ini 解析、
-//! ワーカー IPC、ssh.exe 引数構築、認可判定、結果リングバッファ、ログ整形)。
+//! mcp-shell に関する純粋ロジック (ローカル直起動／リモート SSH 接続先管理、
+//! mcp-shell.ini 解析、known_hosts マルチホスト管理、ワーカー IPC、
+//! ssh.exe / ローカルシェル引数構築、認可判定、結果リングバッファ、ログ整形)。
 //!
 //! OS 依存のプロセス起動・ファイル IO は app 側 (`shell_helper` /
 //! `shell_jobs` / `config` / `picker::shell_ui`) が担い、ここはユニットテスト可能な
@@ -12,6 +13,9 @@ use serde_json::{json, Value};
 /// audit.log / ログ欄へ載せる stderr 先頭の最大文字数
 pub const MAX_STDERR_HEAD_CHARS: usize = 512;
 
+/// ローカル直起動を示す予約ターゲット識別子 (リモートは必ず `@` を含む `user@host:port` のため衝突しない)
+pub const LOCAL_TARGET: &str = "local";
+
 /// 認可判定に渡す呼び出し元の種別 (app::server::Caller からマッピングする)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellCallerKind<'a> {
@@ -23,31 +27,182 @@ pub enum ShellCallerKind<'a> {
     },
 }
 
-/// ssh_host / OS ユーザー名用の安全なトークン判定。
-/// オプション誤認 (`-` 始まり)、空白、制御文字、`"`、`@`、パス区切り (`/` `\`)、`=` を拒否する。
+/// 実行経路種別
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecMode {
+    Local,
+    Remote,
+}
+
+impl ExecMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ExecMode::Local => "local",
+            ExecMode::Remote => "remote",
+        }
+    }
+
+    pub fn log_tag(&self) -> &'static str {
+        match self {
+            ExecMode::Local => "ローカル",
+            ExecMode::Remote => "リモート",
+        }
+    }
+}
+
+/// ログインユーザー名用の安全なトークン判定。
+/// オプション誤認 (`-` 始まり)、空白、制御文字、`"`、`@`、パス区切り (`/` `\`)、`=`、`|`、`:` を拒否する。
 pub fn is_valid_ssh_token(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with('-')
         && !s.chars().any(|c| {
             c.is_control()
                 || c.is_whitespace()
-                || matches!(c, '"' | '@' | '/' | '\\' | '=')
+                || matches!(c, '"' | '@' | '/' | '\\' | '=' | '|' | ':')
+        })
+}
+
+/// SSH ホスト名 / IP アドレス用の安全な判定 (IPv6 アドレスの `:` は許可)。
+pub fn is_valid_ssh_host(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && !s.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(c, '"' | '@' | '/' | '\\' | '=' | '|' | '[' | ']' | ',')
         })
 }
 
 /// known_hosts_file / 秘密鍵パス / audit_log_file 用のパス値判定。
-/// スペースを含む Windows パスは許可しつつ、制御文字と `"` を拒否する。
+/// スペースを含む Windows パスは許可しつつ、制御文字・`"`・`|` を拒否する。
 pub fn is_valid_ssh_path(s: &str) -> bool {
-    !s.is_empty() && !s.chars().any(|c| c.is_control() || c == '"')
+    !s.is_empty() && !s.chars().any(|c| c.is_control() || matches!(c, '"' | '|'))
 }
 
-/// OS ユーザー名から既定の接続用秘密鍵パス (exe フォルダ基準の相対パス) を作る
+/// リモートシェル種別の妥当性判定
+pub fn is_valid_remote_shell_kind(s: &str) -> bool {
+    matches!(s, "powershell" | "pwsh" | "cmd" | "bash" | "sh")
+}
+
+/// ローカル直起動シェル種別の妥当性判定 (Windows ローカルシェルのみ)
+pub fn is_valid_local_shell_kind(s: &str) -> bool {
+    matches!(s, "powershell" | "pwsh" | "cmd")
+}
+
+/// `user@host:port` 形式へ正規化する (IPv6 ホストは `[host]` で囲む)
+pub fn format_remote_target(user: &str, host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("{}@[{}]:{}", user, host, port)
+    } else {
+        format!("{}@{}:{}", user, host, port)
+    }
+}
+
+/// 入力文字列 (`myu` / `myu@host` / `myu@host:port` / `myu@[::1]:2222`) を `(user, host, port)` へ分解する。
+/// - `@` が無い場合: `(input, default_host, default_port)`
+/// - `@` がある場合: ポート省略時は `22`
+pub fn parse_remote_target_input(
+    input: &str,
+    default_host: &str,
+    default_port: u16,
+) -> Option<(String, String, u16)> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (user_raw, host_port_opt) = match trimmed.split_once('@') {
+        Some((u, hp)) => (u.trim(), Some(hp.trim())),
+        None => (trimmed, None),
+    };
+    if !is_valid_ssh_token(user_raw) {
+        return None;
+    }
+    let (host, port) = match host_port_opt {
+        None => (default_host.to_string(), default_port),
+        Some(hp) => {
+            if hp.is_empty() {
+                return None;
+            }
+            if let Some(rest) = hp.strip_prefix('[') {
+                let (h, after) = rest.split_once(']')?;
+                let p = if after.is_empty() {
+                    22
+                } else if let Some(pstr) = after.strip_prefix(':') {
+                    let p = pstr.parse::<u16>().ok()?;
+                    if p == 0 {
+                        return None;
+                    }
+                    p
+                } else {
+                    return None;
+                };
+                (h.to_string(), p)
+            } else if let Some((h, pstr)) = hp.rsplit_once(':') {
+                if h.contains(':') {
+                    (hp.to_string(), 22)
+                } else {
+                    let p = pstr.parse::<u16>().ok()?;
+                    if p == 0 {
+                        return None;
+                    }
+                    (h.to_string(), p)
+                }
+            } else {
+                (hp.to_string(), 22)
+            }
+        }
+    };
+    if !is_valid_ssh_host(&host) {
+        return None;
+    }
+    Some((user_raw.to_string(), host, port))
+}
+
+/// トークンに設定された `shell_user`（実行先ターゲット）が妥当か判定する。
+/// `"local"` / `user@host:port` / 後方互換の単純ユーザー名を許可する。
+pub fn is_valid_shell_target(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed == LOCAL_TARGET {
+        return true;
+    }
+    if trimmed.contains('@') {
+        parse_remote_target_input(trimmed, "127.0.0.1", 22).is_some()
+    } else {
+        is_valid_ssh_token(trimmed)
+    }
+}
+
+/// ターゲット識別子がローカル直起動かどうか
+pub fn is_local_target(target: &str) -> bool {
+    target.trim() == LOCAL_TARGET
+}
+
+/// OS ユーザー名から既定の接続用秘密鍵パス (127.0.0.1:22 互換) を作る
 pub fn default_key_file_for_user(user: &str) -> String {
     format!("shell_keys/id_ed25519_{}", user)
 }
 
+/// リモート接続先 `(user, host, port)` から既定の秘密鍵パスを作る。
+/// `127.0.0.1:22` は従来の `shell_keys/id_ed25519_<user>` と完全互換を維持する。
+pub fn default_key_file_for_target(user: &str, host: &str, port: u16) -> String {
+    if host == "127.0.0.1" && port == 22 {
+        return default_key_file_for_user(user);
+    }
+    let safe_host: String = host
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("shell_keys/id_ed25519_{}_{}_{}", user, safe_host, port)
+}
+
 /// シェル系ツール (`exec` / `exec_result` / `exec_cancel`) の呼び出し元認可。
-/// 画面共有ゲートとは独立し、`shell_enabled` と名前付きトークンの `shell_user` で判定する。
+/// 画面共有ゲートとは独立し、`shell_enabled` と名前付きトークンの `shell_user` (実行先) で判定する。
 pub fn authorize_shell_caller(
     shell_enabled: bool,
     caller: ShellCallerKind<'_>,
@@ -59,10 +214,10 @@ pub fn authorize_shell_caller(
         ShellCallerKind::Bearer {
             token_id,
             name,
-            shell_user: Some(user),
+            shell_user: Some(target),
         } => {
-            let trimmed = user.trim();
-            if !is_valid_ssh_token(trimmed) {
+            let trimmed = target.trim();
+            if !is_valid_shell_target(trimmed) {
                 return Err(format!("invalid shell_user configured for token: {}", name));
             }
             Ok((token_id.to_string(), name.to_string(), trimmed.to_string()))
@@ -76,27 +231,71 @@ pub fn authorize_shell_caller(
     }
 }
 
-/// OS ユーザーと接続用 SSH 秘密鍵パスの 1 対 1 対応
+/// リモート SSH 接続先 (`user@host:port`) と秘密鍵・シェル種別の対応
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShellUserEntry {
     pub user: String,
+    pub host: String,
+    pub port: u16,
     pub key_file: String,
+    pub shell: Option<String>,
+}
+
+impl ShellUserEntry {
+    /// 既定ホスト (`127.0.0.1:22`) のエントリを作る簡易コンストラクタ
+    pub fn local_ssh(user: impl Into<String>, key_file: impl Into<String>) -> Self {
+        Self {
+            user: user.into(),
+            host: "127.0.0.1".into(),
+            port: 22,
+            key_file: key_file.into(),
+            shell: None,
+        }
+    }
+
+    /// 正規化された接続先識別子 (`user@host:port`)
+    pub fn target_id(&self) -> String {
+        format_remote_target(&self.user, &self.host, self.port)
+    }
+
+    /// 実際に使用するリモートシェル種別
+    pub fn effective_shell<'a>(&'a self, default_shell: &'a str) -> &'a str {
+        self.shell.as_deref().unwrap_or(default_shell)
+    }
+
+    /// トークンに保存されたターゲット文字列（新形式 `user@host:port` または旧形式 `user`）と一致するか
+    pub fn matches_target(&self, target: &str, default_host: &str, default_port: u16) -> bool {
+        let t = target.trim();
+        if t == self.target_id() {
+            return true;
+        }
+        if !t.contains('@') {
+            return self.user == t && self.host == default_host && self.port == default_port;
+        }
+        if let Some((u, h, p)) = parse_remote_target_input(t, default_host, default_port) {
+            return self.user == u && self.host == h && self.port == p;
+        }
+        false
+    }
 }
 
 /// 既定の mcp-shell.ini 内容 (exe と同じフォルダに無ければ自動生成)
 pub const DEFAULT_SHELL_INI: &str = "\
 # mcp-shell settings - managed alongside TouchCursorMCP.
-# Shell execution is disabled by default (shell_enabled=0).
+# Command execution is disabled by default (shell_enabled=0).
 shell_enabled=0
 
-# Target sshd host and port (e.g. 127.0.0.1 when running on the same Windows host)
+# Default sshd host and port for shorthand entries
 ssh_host=127.0.0.1
 ssh_port=22
 
 # Pinned host key file relative to exe directory (or absolute path)
 known_hosts_file=shell_keys/known_hosts
 
-# Remote shell wrapper: powershell | pwsh | cmd | bash | sh
+# Local direct execution shell: powershell | pwsh | cmd
+local_shell=powershell
+
+# Default remote shell wrapper: powershell | pwsh | cmd | bash | sh
 default_shell=powershell
 
 # Worker pool and job retention limits
@@ -110,8 +309,8 @@ job_ttl_secs=1800
 # Audit log file path (relative to exe directory or absolute)
 audit_log_file=shell_audit.log
 
-# OS user -> SSH private key mappings (managed from Shell Settings UI):
-# user.<os_user>=shell_keys/id_ed25519_<os_user>
+# Remote SSH target -> private key (|shell) mappings (managed from Command Settings UI):
+# user.<user>@<host>:<port>=shell_keys/id_ed25519_<user>|powershell
 ";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -121,6 +320,7 @@ pub struct ShellConfig {
     pub ssh_port: u16,
     pub known_hosts_file: String,
     pub users: Vec<ShellUserEntry>,
+    pub local_shell: String,
     pub default_shell: String,
     pub max_workers: usize,
     pub sync_wait_ms: u64,
@@ -139,6 +339,7 @@ impl Default for ShellConfig {
             ssh_port: 22,
             known_hosts_file: "shell_keys/known_hosts".into(),
             users: Vec::new(),
+            local_shell: "powershell".into(),
             default_shell: "powershell".into(),
             max_workers: 5,
             sync_wait_ms: 15_000,
@@ -152,18 +353,24 @@ impl Default for ShellConfig {
 }
 
 impl ShellConfig {
-    /// 登録済み OS ユーザーに対応する秘密鍵パスを返す
-    pub fn key_file_for_user(&self, user: &str) -> Option<&str> {
+    /// ターゲット文字列 (`user@host:port` または旧形式 `user`) に一致するリモート接続先を返す
+    pub fn find_target(&self, target: &str) -> Option<&ShellUserEntry> {
         self.users
             .iter()
-            .find(|u| u.user == user)
-            .map(|u| u.key_file.as_str())
+            .find(|u| u.matches_target(target, &self.ssh_host, self.ssh_port))
+    }
+
+    /// 後方互換ヘルパー: 登録済み接続先に対応する秘密鍵パスを返す
+    pub fn key_file_for_user(&self, target: &str) -> Option<&str> {
+        self.find_target(target).map(|u| u.key_file.as_str())
     }
 }
 
-/// mcp-shell.ini のパース。異常値は無視して安全な既定値を保ち、数値は範囲にクランプする
+/// mcp-shell.ini のパース。異常値は無視して安全な既定値を保ち、数値は範囲にクランプする。
+/// `ssh_host` / `ssh_port` を先に確定してから `user.*` 行を解決するため、行順に依存しない。
 pub fn parse_shell_ini(text: &str) -> ShellConfig {
     let mut cfg = ShellConfig::default();
+    let mut raw_users: Vec<(&str, &str)> = Vec::new();
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -174,31 +381,13 @@ pub fn parse_shell_ini(text: &str) -> ShellConfig {
         };
         let k = k.trim();
         let v = v.trim();
-        if let Some(user_name) = k.strip_prefix("user.") {
-            let user_name = user_name.trim();
-            if !is_valid_ssh_token(user_name) {
-                continue;
-            }
-            let key_file = if v.is_empty() {
-                default_key_file_for_user(user_name)
-            } else if is_valid_ssh_path(v) {
-                v.to_string()
-            } else {
-                continue;
-            };
-            if let Some(existing) = cfg.users.iter_mut().find(|u| u.user == user_name) {
-                existing.key_file = key_file;
-            } else {
-                cfg.users.push(ShellUserEntry {
-                    user: user_name.to_string(),
-                    key_file,
-                });
-            }
+        if let Some(target_key) = k.strip_prefix("user.") {
+            raw_users.push((target_key.trim(), v));
             continue;
         }
         match k {
             "shell_enabled" => cfg.enabled = v == "1",
-            "ssh_host" if is_valid_ssh_token(v) => cfg.ssh_host = v.to_string(),
+            "ssh_host" if is_valid_ssh_host(v) => cfg.ssh_host = v.to_string(),
             "ssh_port" => {
                 if let Ok(p) = v.parse::<u16>() {
                     if p >= 1 {
@@ -207,9 +396,15 @@ pub fn parse_shell_ini(text: &str) -> ShellConfig {
                 }
             }
             "known_hosts_file" if is_valid_ssh_path(v) => cfg.known_hosts_file = v.to_string(),
+            "local_shell" => {
+                let low = v.to_ascii_lowercase();
+                if is_valid_local_shell_kind(&low) {
+                    cfg.local_shell = low;
+                }
+            }
             "default_shell" => {
                 let low = v.to_ascii_lowercase();
-                if matches!(low.as_str(), "pwsh" | "powershell" | "cmd" | "bash" | "sh") {
+                if is_valid_remote_shell_kind(&low) {
                     cfg.default_shell = low;
                 }
             }
@@ -247,6 +442,50 @@ pub fn parse_shell_ini(text: &str) -> ShellConfig {
             _ => {}
         }
     }
+
+    for (target_key, v) in raw_users {
+        let Some((user, host, port)) =
+            parse_remote_target_input(target_key, &cfg.ssh_host, cfg.ssh_port)
+        else {
+            continue;
+        };
+        let (key_part, shell_opt) = match v.split_once('|') {
+            Some((kp, sp)) => {
+                let low = sp.trim().to_ascii_lowercase();
+                let sh = if is_valid_remote_shell_kind(&low) {
+                    Some(low)
+                } else {
+                    None
+                };
+                (kp.trim(), sh)
+            }
+            None => (v, None),
+        };
+        let key_file = if key_part.is_empty() {
+            if !target_key.contains('@') {
+                default_key_file_for_user(&user)
+            } else {
+                default_key_file_for_target(&user, &host, port)
+            }
+        } else if is_valid_ssh_path(key_part) {
+            key_part.to_string()
+        } else {
+            continue;
+        };
+        let tid = format_remote_target(&user, &host, port);
+        if let Some(existing) = cfg.users.iter_mut().find(|u| u.target_id() == tid) {
+            existing.key_file = key_file;
+            existing.shell = shell_opt;
+        } else {
+            cfg.users.push(ShellUserEntry {
+                user,
+                host,
+                port,
+                key_file,
+                shell: shell_opt,
+            });
+        }
+    }
     cfg
 }
 
@@ -271,8 +510,21 @@ pub fn apply_shell_users_to_ini(text: &str, users: &[ShellUserEntry]) -> String 
     }
     let user_lines: Vec<String> = users
         .iter()
-        .filter(|u| is_valid_ssh_token(&u.user) && is_valid_ssh_path(&u.key_file))
-        .map(|u| format!("user.{}={}", u.user, u.key_file))
+        .filter(|u| {
+            is_valid_ssh_token(&u.user)
+                && is_valid_ssh_host(&u.host)
+                && u.port >= 1
+                && is_valid_ssh_path(&u.key_file)
+        })
+        .map(|u| {
+            let key_part = format!("user.{}", u.target_id());
+            match u.shell.as_deref() {
+                Some(sh) if is_valid_remote_shell_kind(sh) => {
+                    format!("{}={}|{}", key_part, u.key_file, sh)
+                }
+                _ => format!("{}={}", key_part, u.key_file),
+            }
+        })
         .collect();
     if let Some(pos) = insert_at {
         for (i, line) in user_lines.into_iter().enumerate() {
@@ -282,6 +534,97 @@ pub fn apply_shell_users_to_ini(text: &str, users: &[ShellUserEntry]) -> String 
         out.extend(user_lines);
     }
     out.join("\n") + "\n"
+}
+
+/// OpenSSH known_hosts 形式のホスト表記を返す (port 22 は `host`、非 22 は `[host]:port`)
+pub fn known_hosts_host_token(host: &str, port: u16) -> String {
+    if port == 22 {
+        host.to_string()
+    } else {
+        format!("[{}]:{}", host, port)
+    }
+}
+
+/// known_hosts の 1 行が指定 `host:port` のエントリを含むか判定する
+pub fn known_hosts_line_matches_host(line: &str, host: &str, port: u16) -> bool {
+    let t = line.trim();
+    if t.is_empty() || t.starts_with('#') {
+        return false;
+    }
+    let Some(first) = t.split_whitespace().next() else {
+        return false;
+    };
+    let expected = known_hosts_host_token(host, port);
+    first.split(',').any(|tok| tok.eq_ignore_ascii_case(&expected))
+}
+
+/// known_hosts 全文に指定 `host:port` のホスト鍵行が含まれているか判定する
+pub fn known_hosts_has_host(content: &str, host: &str, port: u16) -> bool {
+    content
+        .lines()
+        .any(|l| known_hosts_line_matches_host(l, host, port))
+}
+
+/// known_hosts 全文から指定 `host:port` に一致する行だけを抽出する
+pub fn extract_known_hosts_for_host(content: &str, host: &str, port: u16) -> String {
+    let matched: Vec<&str> = content
+        .lines()
+        .filter(|l| known_hosts_line_matches_host(l, host, port))
+        .collect();
+    if matched.is_empty() {
+        String::new()
+    } else {
+        matched.join("\n") + "\n"
+    }
+}
+
+/// 既存 known_hosts から指定 `host:port` の行だけを除去し、新しい行を追記して返す (他ホストは保持)
+pub fn merge_known_hosts_for_host(
+    existing: &str,
+    host: &str,
+    port: u16,
+    new_lines: &[&str],
+) -> String {
+    let expected = known_hosts_host_token(host, port);
+    let mut out: Vec<String> = Vec::new();
+    for raw in existing.lines() {
+        let t = raw.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.starts_with('#') {
+            out.push(raw.to_string());
+            continue;
+        }
+        let mut parts = t.splitn(2, char::is_whitespace);
+        let Some(first) = parts.next() else {
+            continue;
+        };
+        let rest = parts.next().unwrap_or("").trim_start();
+        let remaining_hosts: Vec<&str> = first
+            .split(',')
+            .filter(|tok| !tok.is_empty() && !tok.eq_ignore_ascii_case(&expected))
+            .collect();
+        if remaining_hosts.is_empty() {
+            continue;
+        }
+        if remaining_hosts.len() == first.split(',').count() {
+            out.push(raw.to_string());
+        } else if !rest.is_empty() {
+            out.push(format!("{} {}", remaining_hosts.join(","), rest));
+        }
+    }
+    for nl in new_lines {
+        let trimmed = nl.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+            out.push(trimmed.to_string());
+        }
+    }
+    if out.is_empty() {
+        String::new()
+    } else {
+        out.join("\n") + "\n"
+    }
 }
 
 /// 失敗時の stderr 先頭を 1 行の安全な文字列へ整形して返す (audit.log / ログ欄共用)
@@ -440,6 +783,7 @@ pub fn verify_strict_icacls_output(output: &str, target_path: &str) -> Result<()
 /// 親 (リスナー) → ワーカー (`--shell-helper`) への stdin JSON 入力
 #[derive(Clone, Debug, PartialEq)]
 pub struct HelperRequest {
+    pub mode: String,
     pub host: String,
     pub port: u16,
     pub user: String,
@@ -452,8 +796,13 @@ pub struct HelperRequest {
 }
 
 impl HelperRequest {
+    pub fn is_local(&self) -> bool {
+        self.mode == "local"
+    }
+
     pub fn to_json_string(&self) -> String {
         json!({
+            "mode": self.mode,
             "host": self.host,
             "port": self.port,
             "user": self.user,
@@ -476,28 +825,75 @@ impl HelperRequest {
                 .map(|x| x.to_string())
                 .ok_or_else(|| format!("missing {}", k))
         };
+        let mode = v
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or("remote")
+            .to_string();
+        if mode != "remote" && mode != "local" {
+            return Err(format!("invalid mode: {}", mode));
+        }
+        let shell = v
+            .get("shell")
+            .and_then(Value::as_str)
+            .unwrap_or("powershell")
+            .to_ascii_lowercase();
+        let command = get_str("command")?;
+        let timeout_ms = v
+            .get("timeout_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(600_000)
+            .clamp(1_000, 1_800_000);
+        let max_output_bytes = v
+            .get("max_output_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(65_536)
+            .clamp(1024, 262_144) as usize;
+
+        if mode == "local" {
+            if !is_valid_local_shell_kind(&shell) {
+                return Err(format!("unsupported local shell: {}", shell));
+            }
+            return Ok(Self {
+                mode,
+                host: String::new(),
+                port: 0,
+                user: String::new(),
+                key_file: String::new(),
+                known_hosts_file: String::new(),
+                shell,
+                command,
+                timeout_ms,
+                max_output_bytes,
+            });
+        }
+
+        if !is_valid_remote_shell_kind(&shell) {
+            return Err(format!("unsupported remote shell: {}", shell));
+        }
+        let host = get_str("host")?;
+        let user = get_str("user")?;
+        if !is_valid_ssh_host(&host) {
+            return Err(format!("invalid ssh host: {}", host));
+        }
+        if !is_valid_ssh_token(&user) {
+            return Err(format!("invalid ssh user: {}", user));
+        }
+        let port = v.get("port").and_then(Value::as_u64).unwrap_or(22);
+        if port == 0 || port > 65535 {
+            return Err(format!("invalid ssh port: {}", port));
+        }
         Ok(Self {
-            host: get_str("host")?,
-            port: v.get("port").and_then(Value::as_u64).unwrap_or(22) as u16,
-            user: get_str("user")?,
+            mode,
+            host,
+            port: port as u16,
+            user,
             key_file: get_str("key_file")?,
             known_hosts_file: get_str("known_hosts_file")?,
-            shell: v
-                .get("shell")
-                .and_then(Value::as_str)
-                .unwrap_or("powershell")
-                .to_string(),
-            command: get_str("command")?,
-            timeout_ms: v
-                .get("timeout_ms")
-                .and_then(Value::as_u64)
-                .unwrap_or(600_000)
-                .clamp(1_000, 1_800_000),
-            max_output_bytes: v
-                .get("max_output_bytes")
-                .and_then(Value::as_u64)
-                .unwrap_or(65_536)
-                .clamp(1024, 262_144) as usize,
+            shell,
+            command,
+            timeout_ms,
+            max_output_bytes,
         })
     }
 }
@@ -568,6 +964,21 @@ pub fn build_shell_stdin_payload(shell: &str, command: &str) -> String {
         _ => format!(
             "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n{}\n",
             command
+        ),
+    }
+}
+
+/// ローカル直起動用の実行ファイル名と固定引数リストを返す。
+pub fn build_local_shell_args(shell: &str) -> (&'static str, Vec<&'static str>) {
+    match shell {
+        "cmd" => ("cmd.exe", vec!["/Q", "/D"]),
+        "pwsh" => (
+            "pwsh.exe",
+            vec!["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"],
+        ),
+        _ => (
+            "powershell.exe",
+            vec!["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"],
         ),
     }
 }
@@ -903,7 +1314,8 @@ mod tests {
             "ssh_host=-oProxyCommand=evil\n",
             "user.-bad=shell_keys/a\n",
             "user.bad user=shell_keys/b\n",
-            "user.a@b=shell_keys/c\n",
+            "user.a@b@c=shell_keys/c\n",
+            "user.a@-evil=shell_keys/d\n",
             "user.myu=has\x07bell\n",
             "known_hosts_file=bad\"quote\n",
         );
@@ -933,17 +1345,20 @@ mod tests {
             DEFAULT_SHELL_INI,
             &[ShellUserEntry {
                 user: "myu".into(),
+                host: "127.0.0.1".into(),
+                port: 22,
                 key_file: "shell_keys/id_ed25519_myu".into(),
+                shell: Some("powershell".into()),
             }],
         );
         let lines: Vec<&str> = updated.lines().collect();
         let comment_idx = lines
             .iter()
-            .position(|l| l.starts_with("# user.<os_user>="))
+            .position(|l| l.starts_with("# user.<user>@<host>:<port>="))
             .expect("mapping comment should exist at end of DEFAULT_SHELL_INI");
         assert_eq!(
             lines.get(comment_idx + 1).copied(),
-            Some("user.myu=shell_keys/id_ed25519_myu")
+            Some("user.myu@127.0.0.1:22=shell_keys/id_ed25519_myu|powershell")
         );
     }
 
@@ -953,19 +1368,19 @@ mod tests {
         let updated = apply_shell_users_to_ini(
             base,
             &[
-                ShellUserEntry {
-                    user: "myu".into(),
-                    key_file: "shell_keys/id_ed25519_myu".into(),
-                },
+                ShellUserEntry::local_ssh("myu", "shell_keys/id_ed25519_myu"),
                 ShellUserEntry {
                     user: "ai_read".into(),
-                    key_file: "shell_keys/id_ed25519_ai_read".into(),
+                    host: "192.168.1.50".into(),
+                    port: 2222,
+                    key_file: "shell_keys/id_ed25519_ai_read_192_168_1_50_2222".into(),
+                    shell: Some("bash".into()),
                 },
             ],
         );
         assert_eq!(
             updated,
-            "# comment\nshell_enabled=1\nuser.myu=shell_keys/id_ed25519_myu\nuser.ai_read=shell_keys/id_ed25519_ai_read\ndefault_shell=powershell\n"
+            "# comment\nshell_enabled=1\nuser.myu@127.0.0.1:22=shell_keys/id_ed25519_myu\nuser.ai_read@192.168.1.50:2222=shell_keys/id_ed25519_ai_read_192_168_1_50_2222|bash\ndefault_shell=powershell\n"
         );
         let parsed = parse_shell_ini(&updated);
         assert_eq!(parsed.users.len(), 2);
@@ -975,6 +1390,7 @@ mod tests {
     #[test]
     fn ssh_args_enforce_hardening_flags_and_quote_known_hosts() {
         let req = HelperRequest {
+            mode: "remote".into(),
             host: "127.0.0.1".into(),
             port: 22,
             user: "myu".into(),
@@ -1246,5 +1662,135 @@ mod tests {
             buf.get_owned("j4", "keyA", 210).unwrap().status,
             JobStatus::Completed
         );
+    }
+
+    #[test]
+    fn remote_target_parse_and_backward_compat() {
+        assert_eq!(
+            parse_remote_target_input("myu", "127.0.0.1", 22),
+            Some(("myu".into(), "127.0.0.1".into(), 22))
+        );
+        assert_eq!(
+            parse_remote_target_input("myu@192.168.1.10", "127.0.0.1", 22),
+            Some(("myu".into(), "192.168.1.10".into(), 22))
+        );
+        assert_eq!(
+            parse_remote_target_input("myu@192.168.1.10:2222", "127.0.0.1", 22),
+            Some(("myu".into(), "192.168.1.10".into(), 2222))
+        );
+        assert_eq!(
+            parse_remote_target_input("myu@[::1]:2222", "127.0.0.1", 22),
+            Some(("myu".into(), "::1".into(), 2222))
+        );
+        assert_eq!(parse_remote_target_input("-evil@127.0.0.1:22", "127.0.0.1", 22), None);
+        assert_eq!(parse_remote_target_input("myu@-evil:22", "127.0.0.1", 22), None);
+        assert_eq!(parse_remote_target_input("myu@host:0", "127.0.0.1", 22), None);
+
+        let cfg = parse_shell_ini(
+            "user.legacy=shell_keys/id_ed25519_legacy\n\
+             ssh_host=10.0.0.5\n\
+             ssh_port=2200\n\
+             local_shell=cmd\n\
+             user.wsl@127.0.0.1:2222=shell_keys/id_ed25519_wsl|bash\n",
+        );
+        assert_eq!(cfg.local_shell, "cmd");
+        let legacy = cfg.find_target("legacy").expect("legacy lookup works");
+        assert_eq!(legacy.host, "10.0.0.5");
+        assert_eq!(legacy.port, 2200);
+        assert_eq!(legacy.effective_shell(&cfg.default_shell), "powershell");
+        let wsl = cfg.find_target("wsl@127.0.0.1:2222").expect("new target lookup");
+        assert_eq!(wsl.effective_shell(&cfg.default_shell), "bash");
+    }
+
+    #[test]
+    fn known_hosts_merge_preserves_other_hosts_and_replaces_target() {
+        let existing = "\
+127.0.0.1 ssh-ed25519 AAAA_OLD_LOCAL
+[192.168.1.10]:2222 ssh-ed25519 AAAA_REMOTE_KEEP
+";
+        assert!(known_hosts_has_host(existing, "127.0.0.1", 22));
+        assert!(known_hosts_has_host(existing, "192.168.1.10", 2222));
+        assert!(!known_hosts_has_host(existing, "192.168.1.10", 22));
+
+        let merged = merge_known_hosts_for_host(
+            existing,
+            "127.0.0.1",
+            22,
+            &["127.0.0.1 ssh-ed25519 AAAA_NEW_LOCAL"],
+        );
+        assert!(merged.contains("[192.168.1.10]:2222 ssh-ed25519 AAAA_REMOTE_KEEP"));
+        assert!(merged.contains("127.0.0.1 ssh-ed25519 AAAA_NEW_LOCAL"));
+        assert!(!merged.contains("AAAA_OLD_LOCAL"));
+    }
+
+    #[test]
+    fn local_target_authorization_and_helper_request() {
+        let ok = authorize_shell_caller(
+            true,
+            ShellCallerKind::Bearer {
+                token_id: "t1",
+                name: "local-agent",
+                shell_user: Some(LOCAL_TARGET),
+            },
+        );
+        assert_eq!(ok.unwrap().2, "local");
+
+        let ok_remote = authorize_shell_caller(
+            true,
+            ShellCallerKind::Bearer {
+                token_id: "t2",
+                name: "wsl-agent",
+                shell_user: Some("myu@127.0.0.1:2222"),
+            },
+        );
+        assert_eq!(ok_remote.unwrap().2, "myu@127.0.0.1:2222");
+
+        let req = HelperRequest {
+            mode: "local".into(),
+            host: String::new(),
+            port: 0,
+            user: String::new(),
+            key_file: String::new(),
+            known_hosts_file: String::new(),
+            shell: "powershell".into(),
+            command: "whoami".into(),
+            timeout_ms: 5000,
+            max_output_bytes: 4096,
+        };
+        let parsed = HelperRequest::from_json_str(&req.to_json_string()).unwrap();
+        assert!(parsed.is_local());
+        assert_eq!(parsed.shell, "powershell");
+
+        let bad = HelperRequest::from_json_str(r#"{"mode":"local","shell":"bash","command":"id"}"#);
+        assert!(bad.is_err());
+
+        let (exe, args) = build_local_shell_args("cmd");
+        assert_eq!(exe, "cmd.exe");
+        assert_eq!(args, vec!["/Q", "/D"]);
+    }
+
+    #[test]
+    fn known_hosts_merge_handles_comma_hosts_and_ipv6() {
+        let existing = "127.0.0.1,localhost ssh-ed25519 AAAA_SHARED
+[::1]:2222 ssh-ed25519 AAAA_V6_OLD
+";
+        let m1 = merge_known_hosts_for_host(
+            existing,
+            "127.0.0.1",
+            22,
+            &["127.0.0.1 ssh-ed25519 AAAA_NEW"],
+        );
+        assert!(m1.contains("localhost ssh-ed25519 AAAA_SHARED"));
+        assert!(m1.contains("127.0.0.1 ssh-ed25519 AAAA_NEW"));
+        assert!(m1.contains("[::1]:2222 ssh-ed25519 AAAA_V6_OLD"));
+
+        let m2 = merge_known_hosts_for_host(
+            &m1,
+            "::1",
+            2222,
+            &["[::1]:2222 ssh-ed25519 AAAA_V6_NEW"],
+        );
+        assert!(m2.contains("[::1]:2222 ssh-ed25519 AAAA_V6_NEW"));
+        assert!(!m2.contains("AAAA_V6_OLD"));
     }
 }

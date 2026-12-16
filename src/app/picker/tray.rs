@@ -230,8 +230,8 @@ pub(super) const OP_SECTIONS: &[(i32, &str, &[OpRow])] = &[
 
 /// トレイ固定表示の行 (操作盤では実行ボタンも押せる)
 pub(super) const OP_FIXED_ROWS: &[OpRow] = &[
-    OpRow { name: "シェル受付", mark_id: 0, row_id: ID_HK_ROW_SHELL_TOGGLE, exec_id: ID_HK_EXEC_SHELL_TOGGLE, tray_id: ID_HK_TRAY_SHELL_TOGGLE, tray_key: "", hotkey_id: 0, tray_cmd: ID_TRAY_SHELL_TOGGLE },
-    OpRow { name: "シェル設定...", mark_id: 0, row_id: ID_HK_ROW_SHELL_SETTINGS, exec_id: ID_HK_EXEC_SHELL_SETTINGS, tray_id: ID_HK_TRAY_SHELL_SETTINGS, tray_key: "", hotkey_id: 0, tray_cmd: ID_TRAY_SHELL_SETTINGS },
+    OpRow { name: "コマンド受付", mark_id: 0, row_id: ID_HK_ROW_SHELL_TOGGLE, exec_id: ID_HK_EXEC_SHELL_TOGGLE, tray_id: ID_HK_TRAY_SHELL_TOGGLE, tray_key: "", hotkey_id: 0, tray_cmd: ID_TRAY_SHELL_TOGGLE },
+    OpRow { name: "コマンド設定...", mark_id: 0, row_id: ID_HK_ROW_SHELL_SETTINGS, exec_id: ID_HK_EXEC_SHELL_SETTINGS, tray_id: ID_HK_TRAY_SHELL_SETTINGS, tray_key: "", hotkey_id: 0, tray_cmd: ID_TRAY_SHELL_SETTINGS },
     OpRow { name: "共有の設定を開く", mark_id: 0, row_id: ID_HK_ROW_OPEN, exec_id: ID_HK_EXEC_OPEN, tray_id: ID_HK_TRAY_OPEN, tray_key: "", hotkey_id: HOTKEY_ID_OPEN, tray_cmd: ID_TRAY_OPEN },
     OpRow { name: "終了", mark_id: 0, row_id: ID_HK_ROW_EXIT, exec_id: ID_HK_EXEC_EXIT, tray_id: ID_HK_TRAY_EXIT, tray_key: "", hotkey_id: 0, tray_cmd: ID_TRAY_EXIT },
 ];
@@ -745,7 +745,7 @@ pub(super) fn stop_shell() {
     crate::config::persist_shell_enabled(false);
     s.shell_manager.kill_all();
     log_line("shell execution stopped");
-    s.shell_manager.push_shell_log("キルスイッチによりシェル受付を停止しました");
+    s.shell_manager.push_shell_log("キルスイッチによりコマンド受付を停止しました");
     unsafe {
         sync_shell_enabled_ui(*MAIN_HWND.lock().unwrap());
     }

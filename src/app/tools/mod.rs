@@ -290,11 +290,17 @@ pub fn tools_list(shared: &Shared, caller: &crate::server::Caller) -> serde_json
         ]
     });
     if *shared.shell_enabled.lock().unwrap() {
-        if let crate::server::Caller::Bearer { shell_user: Some(user), .. } = caller {
-            if let Some(arr) = val.get_mut("tools").and_then(|v| v.as_array_mut()) {
+        if let crate::server::Caller::Bearer { shell_user: Some(target), .. } = caller {
+            if touchcursor_mcp::shell::is_valid_shell_target(target.trim()) {
+                let desc = if touchcursor_mcp::shell::is_local_target(target) {
+                    "Run a non-interactive command locally on this host PC (direct execution). Waits briefly for fast commands and returns {job_id, shell_user, status, exit_code, stdout, stderr, truncated} or {job_id, shell_user, status: \"running\"} for longer jobs.".to_string()
+                } else {
+                    format!("Run a non-interactive command on the remote target ({}) over SSH. Waits briefly for fast commands and returns {{job_id, shell_user, status, exit_code, stdout, stderr, truncated}} or {{job_id, shell_user, status: \"running\"}} for longer jobs.", target)
+                };
+                if let Some(arr) = val.get_mut("tools").and_then(|v| v.as_array_mut()) {
                 arr.push(serde_json::json!({
                     "name": "exec",
-                    "description": format!("Run a non-interactive shell command on the target host over SSH as the bound OS user ({}). Waits briefly for fast commands and returns {{job_id, shell_user, status, exit_code, stdout, stderr, truncated}} or {{job_id, shell_user, status: \"running\"}} for longer jobs.", user),
+                    "description": desc,
                     "inputSchema": s(serde_json::json!({
                         "command": {"type": "string"}
                     }), serde_json::json!(["command"]))
@@ -309,6 +315,7 @@ pub fn tools_list(shared: &Shared, caller: &crate::server::Caller) -> serde_json
                     "description": "Cancel a running shell job by job_id and terminate its worker process.",
                     "inputSchema": s(serde_json::json!({"job_id": {"type": "string"}}), serde_json::json!(["job_id"]))
                 }));
+                }
             }
         }
     }
