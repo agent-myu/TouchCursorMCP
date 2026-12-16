@@ -80,7 +80,7 @@ pub(super) fn read_known_hosts_fingerprint_uncached(kh_path: &Path) -> Option<St
     if !out.status.success() {
         return None;
     }
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = crate::win32::decode_console_bytes(&out.stdout);
     parse_known_hosts_fingerprint(&stdout)
 }
 
@@ -146,7 +146,7 @@ fn current_user_sid() -> Result<String, String> {
     if !out.status.success() {
         return Err("whoami /user の実行に失敗しました".into());
     }
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = crate::win32::decode_console_bytes(&out.stdout);
     parse_whoami_user_sid(&stdout)
         .ok_or_else(|| "現在ユーザーの SID を取得できませんでした".into())
 }
@@ -161,8 +161,8 @@ pub(super) fn apply_strict_key_acl(
     let target_str = target.to_string_lossy().to_string();
     let reset_out = run_hidden_cmd(&icacls, &[&target_str, "/reset"])?;
     if !reset_out.status.success() {
-        let err = String::from_utf8_lossy(&reset_out.stderr);
-        let out_s = String::from_utf8_lossy(&reset_out.stdout);
+        let err = crate::win32::decode_console_bytes(&reset_out.stderr);
+        let out_s = crate::win32::decode_console_bytes(&reset_out.stdout);
         return Err(format!("icacls /reset 失敗: {} {}", out_s.trim(), err.trim()));
     }
     let out = run_hidden_cmd(
@@ -170,15 +170,15 @@ pub(super) fn apply_strict_key_acl(
         &[&target_str, "/inheritance:r", "/grant:r", &grant_user, "*S-1-5-18:(F)"],
     )?;
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let out_s = String::from_utf8_lossy(&out.stdout);
+        let err = crate::win32::decode_console_bytes(&out.stderr);
+        let out_s = crate::win32::decode_console_bytes(&out.stdout);
         return Err(format!("icacls 失敗: {} {}", out_s.trim(), err.trim()));
     }
     let verify = run_hidden_cmd(&icacls, &[&target_str])?;
     if !verify.status.success() {
         return Err(format!("ACL 検証コマンド失敗 ({})", target_str));
     }
-    let v_out = String::from_utf8_lossy(&verify.stdout);
+    let v_out = crate::win32::decode_console_bytes(&verify.stdout);
     if let Err(reason) = verify_strict_icacls_output(&v_out, &target_str) {
         return Err(format!("ACL 検証失敗 ({}): {}", target_str, reason));
     }

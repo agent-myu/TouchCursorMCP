@@ -45,8 +45,8 @@ fn main() {
     // 結果を終了コードで返す。UAC 昇格した自分自身がここを通る (二重起動チェックより前)。
     {
         let argv: Vec<String> = std::env::args().collect();
-        if argv.len() >= 4 && argv[1] == "--autostart-admin" {
-            std::process::exit(picker::run_autostart_schtasks(argv[2] == "on", &argv[3]));
+        if argv.len() >= 3 && argv[1] == "--autostart-admin" {
+            std::process::exit(picker::run_autostart_schtasks(argv[2] == "on"));
         }
     }
     // 窓を作る前に DPI 対応を宣言する (Per-Monitor V2)。スケーリング

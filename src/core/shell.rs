@@ -1273,6 +1273,86 @@ impl JobBuffer {
     }
 }
 
+
+/// OpenSSH (`ssh-keyscan` / `ssh` 等) が日本語 Windows の CP932 エラー文を
+/// `\202\273\202\314...` のように 8 進数エスケープして stderr へ出すケースを
+/// 生バイト列へ戻す。ASCII 領域 (`0x00..=0x7F`) は Windows パス等の誤変換を
+/// 避けるため触らず、非 ASCII (`0x80..=0xFF`, 8 進 `\200`〜`\377`) のみ復元する。
+pub fn unescape_octal_bytes(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'\\' && i + 1 < raw.len() && raw[i + 1] == b'\\' {
+            out.push(b'\\');
+            out.push(b'\\');
+            i += 2;
+            continue;
+        }
+        if raw[i] == b'\\' && i + 3 < raw.len() {
+            let d0 = raw[i + 1];
+            let d1 = raw[i + 2];
+            let d2 = raw[i + 3];
+            if (b'2'..=b'3').contains(&d0)
+                && (b'0'..=b'7').contains(&d1)
+                && (b'0'..=b'7').contains(&d2)
+            {
+                let val = ((d0 - b'0') << 6) | ((d1 - b'0') << 3) | (d2 - b'0');
+                out.push(val);
+                i += 4;
+                continue;
+            }
+        }
+        out.push(raw[i]);
+        i += 1;
+    }
+    out
+}
+
+/// 名前付きトークンの命名規則を検証する。
+/// 表示側で割り当て先を `[ローカル]` / `[user@host:port]` の形式で自動付与するため、
+/// 名前本体に `[` や `]` を含めると紛れる。命名時点で拒否する。
+pub fn validate_token_name(name: &str) -> Result<(), &'static str> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("名前を入れてください");
+    }
+    if trimmed.contains('[') || trimmed.contains(']') {
+        return Err("名前に [ ] は使えません");
+    }
+    Ok(())
+}
+
+/// OAuth 経由など外部から渡されるトークン名から `[` `]` を無害化する。
+pub fn sanitize_token_name_brackets(name: &str) -> String {
+    let replaced: String = name
+        .trim()
+        .chars()
+        .map(|c| if c == '[' || c == ']' { '_' } else { c })
+        .collect();
+    if replaced.is_empty() {
+        "oauth".to_string()
+    } else {
+        replaced
+    }
+}
+
+/// トークン表示名に割り当て先を `[...]` で自動付与する (保存名は変更しない)。
+/// 例: `myu [ローカル]` / `myu [myu@127.0.0.1:22]` / 未割り当て時は `myu`。
+pub fn format_token_display_name(name: &str, shell_user: Option<&str>) -> String {
+    let base = {
+        let t = name.trim();
+        if t.is_empty() { "(無名)" } else { t }
+    };
+    match shell_user
+        .map(str::trim)
+        .filter(|s| is_valid_shell_target(s))
+    {
+        None => base.to_string(),
+        Some(t) if is_local_target(t) => format!("{} [ローカル]", base),
+        Some(t) => format!("{} [{}]", base, t),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1800,5 +1880,49 @@ mod tests {
         );
         assert!(m2.contains("[::1]:2222 ssh-ed25519 AAAA_V6_NEW"));
         assert!(!m2.contains("AAAA_V6_OLD"));
+    }
+
+    #[test]
+    fn unescape_octal_bytes_restores_cp932_and_preserves_ascii() {
+        // CP932 "その" = 0x82 0xBB 0x82 0xCC = octal 202 273 202 314
+        let raw = br"getaddrinfo host.local: \202\273\202\314";
+        let dec = unescape_octal_bytes(raw);
+        assert_eq!(&dec[..24], b"getaddrinfo host.local: ");
+        assert_eq!(&dec[24..], &[0x82, 0xBB, 0x82, 0xCC]);
+
+        // ASCII 領域 (@ 等) や通常のパスはそのまま保持する
+        let path = br"C:\100\test\077\file";
+        assert_eq!(unescape_octal_bytes(path), path);
+
+        // 連続バックスラッシュ直後の数字は UNC/パス等とみなして誤変換しない
+        assert_eq!(unescape_octal_bytes(br"\\202\share"), br"\\202\share");
+
+        // 末尾が途中で切れてもパニックしない
+        assert_eq!(unescape_octal_bytes(br"abc\20"), br"abc\20");
+    }
+
+    #[test]
+    fn token_name_validation_and_display_formatting() {
+        assert!(validate_token_name("myu").is_ok());
+        assert!(validate_token_name("myu-rc5").is_ok());
+        assert!(validate_token_name("   ").is_err());
+        assert!(validate_token_name("myu [local]").is_err());
+        assert!(validate_token_name("myu[").is_err());
+        assert!(validate_token_name("myu]").is_err());
+
+        assert_eq!(sanitize_token_name_brackets("agent [1]"), "agent _1_");
+        assert_eq!(sanitize_token_name_brackets("   "), "oauth");
+
+        assert_eq!(format_token_display_name("myu", None), "myu");
+        assert_eq!(format_token_display_name("myu", Some("")), "myu");
+        assert_eq!(format_token_display_name("myu", Some("local")), "myu [ローカル]");
+        assert_eq!(format_token_display_name("myu", Some(" local ")), "myu [ローカル]");
+        assert_eq!(
+            format_token_display_name("myu", Some("myu@127.0.0.1:22")),
+            "myu [myu@127.0.0.1:22]"
+        );
+        assert_eq!(format_token_display_name("", Some("local")), "(無名) [ローカル]");
+        // 不正な割り当て先文字列は認可側と同じく未割り当て扱いにする
+        assert_eq!(format_token_display_name("myu", Some("-bad")), "myu");
     }
 }

@@ -25,7 +25,7 @@ use crate::state::log_line;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// シェル設定窓の専用ログ欄が保持する最大行数
+/// コマンド設定窓のログタブが保持する最大行数
 const MAX_SHELL_LOG_LINES: usize = 200;
 
 /// 並列ワーカー完了時の shell_audit.log 追記を直列化するロック
@@ -312,7 +312,7 @@ impl ShellManager {
             };
             if !known_hosts_is_pinned_for_host(&cfg, &entry.host, entry.port) {
                 let msg = format!(
-                    "ホスト鍵が未固定です ({}:{})。コマンド設定窓で「ホスト鍵を取得して固定」を実行してください (known_hosts not pinned)",
+                    "ホスト鍵が未固定です ({}:{})。コマンド設定窓で「ホスト鍵を取得」を実行してください (known_hosts not pinned)",
                     entry.host, entry.port
                 );
                 log_line(&format!("exec[remote:{}] refused: known_hosts not pinned", entry.target_id()));
@@ -558,7 +558,7 @@ impl ShellManager {
         }
     }
 
-    /// シェル設定窓からの接続テスト (`whoami` 固定、shell_enabled がオフでも実行可)
+    /// コマンド設定窓からの接続テスト (`whoami` 固定)
     pub fn is_test_running(&self) -> bool {
         self.test_running.load(Ordering::SeqCst)
     }
@@ -600,13 +600,13 @@ impl ShellManager {
             let key_path = resolve_exe_relative(&entry.key_file);
             if !key_path.exists() {
                 return Err(format!(
-                    "接続用の秘密鍵がありません ({})。先に「接続用の鍵を生成」を実行してください",
+                    "接続用の秘密鍵がありません ({})。先に「鍵を生成」を実行してください",
                     entry.key_file
                 ));
             }
             if !known_hosts_is_pinned_for_host(&cfg, &entry.host, entry.port) {
                 return Err(format!(
-                    "ホスト鍵が未固定です ({}:{})。先に「ホスト鍵を取得して固定」を実行してください",
+                    "ホスト鍵が未固定です ({}:{})。先に「ホスト鍵を取得」を実行してください",
                     entry.host, entry.port
                 ));
             }

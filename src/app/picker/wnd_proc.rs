@@ -68,6 +68,10 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 }
                 if String::from_utf16_lossy(&s) == "ImmersiveColorSet" {
                     picker_apply_theme(hwnd);
+                    let sh_dlg = *SHELL_HWND.lock().unwrap();
+                    if sh_dlg != 0 {
+                        picker_apply_theme(sh_dlg);
+                    }
                     return 0;
                 }
             }
@@ -782,7 +786,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     let mut buf = [0u16; 128];
                     let n = GetWindowTextW(GetDlgItem(hwnd, ID_NAMED_NAME), buf.as_mut_ptr(), 128);
                     let name = String::from_utf16_lossy(&buf[..n.max(0) as usize]).trim().to_string();
-                    if name.is_empty() { set_status(hwnd, "名前を入れてください"); return 0; }
+                    if let Err(msg) = touchcursor_mcp::shell::validate_token_name(&name) { set_status(hwnd, msg); return 0; }
                     if shared().tokens.lock().unwrap().iter().any(|t| t.name == name) { set_status(hwnd, "同じ名前があります"); return 0; }
                     if let Some(token) = netprofile::generate_token() {
                         let hash = netprofile::hash_token(&token);
@@ -962,7 +966,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             let _ = shared().release_pressed_buttons();
             // 稼働中の mcp-shell ワーカーも終了時に確実に停止する
             shared().shell_manager.kill_all();
-            // トレイ起動等で独立表示中のシェル設定窓も終了時に確実に破棄する
+            // トレイ起動等で独立表示中のコマンド設定窓も終了時に確実に破棄する
             let sh_dlg = *SHELL_HWND.lock().unwrap();
             if sh_dlg != 0 {
                 DestroyWindow(sh_dlg);

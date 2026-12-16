@@ -94,14 +94,19 @@ fn set_user_run(on: bool) -> Result<(), String> {
     }
 }
 
-/// schtasks を実行する (--autostart-admin 昇格ヘルパー本体)
-pub fn run_autostart_schtasks(on: bool, exe: &str) -> i32 {
+/// schtasks を実行する (--autostart-admin 昇格ヘルパー本体)。
+/// 任意バイナリの特権タスク登録踏み台を防ぐため、外部引数は受けず常に自分自身の current_exe() を登録する。
+pub fn run_autostart_schtasks(on: bool) -> i32 {
     use std::os::windows::process::CommandExt;
-    if on && !touchcursor_mcp::autostart::is_safe_autostart_exe_path(exe) {
-        return 2;
-    }
     let mut cmd = std::process::Command::new(schtasks_exe());
     if on {
+        let Ok(exe_path) = std::env::current_exe() else {
+            return 2;
+        };
+        let exe = exe_path.to_string_lossy();
+        if !touchcursor_mcp::autostart::is_safe_autostart_exe_path(&exe) {
+            return 2;
+        }
         let tr = format!("\"{}\"", exe.trim());
         cmd.args(["/Create", "/SC", "ONLOGON", "/TN", AUTOSTART_NAME, "/TR", &tr, "/RL", "HIGHEST", "/F"]);
     } else {
@@ -120,7 +125,8 @@ pub fn run_autostart_schtasks(on: bool, exe: &str) -> i32 {
 /// 自分自身を UAC 昇格で起動し、タスクスケジューラ登録/解除を行って待つ
 fn elevate_autostart(on: bool) -> Result<(), String> {
     use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
     use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
 
     let exe_path = std::env::current_exe()
@@ -132,9 +138,8 @@ fn elevate_autostart(on: bool) -> Result<(), String> {
     let file = wide(&exe);
     let verb = wide("runas");
     let params = wide(&format!(
-        "--autostart-admin {} \"{}\"",
-        if on { "on" } else { "off" },
-        exe
+        "--autostart-admin {}",
+        if on { "on" } else { "off" }
     ));
     let mut sei = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -149,7 +154,11 @@ fn elevate_autostart(on: bool) -> Result<(), String> {
         if ShellExecuteExW(&mut sei).is_err() || sei.hProcess.is_invalid() {
             return Err("UAC 昇格がキャンセルされたか起動に失敗しました".into());
         }
-        WaitForSingleObject(sei.hProcess, INFINITE);
+        let waited = WaitForSingleObject(sei.hProcess, 30_000);
+        if waited != WAIT_OBJECT_0 {
+            let _ = CloseHandle(sei.hProcess);
+            return Err("タスクスケジューラの変更がタイムアウトしました".into());
+        }
         let mut code: u32 = 1;
         let _ = GetExitCodeProcess(sei.hProcess, &mut code);
         let _ = CloseHandle(sei.hProcess);
@@ -779,7 +788,7 @@ pub(super) unsafe fn set_close_to_tray(hwnd: Hwnd, on: bool) {
 /// ペアリング受付は、承認ダイアログ自体は常時拒否でも、
 /// 受付を開くこと自体が資格情報発行の入口になるため含める。
 /// トークンのコピーは、発行済み平文をクリップボードへ
-/// 出す経路になるため含める。シェル設定ボタンは含めない:
+/// 出す経路になるため含める。コマンド設定ボタンは含めない:
 /// 設定窓自体が F15 対象外で中は操作できず、開いて見る
 /// だけなら持ち主の不便の方が大きい (トレイからも開ける)
 pub(super) const CREDENTIAL_BUTTON_IDS: &[i32] = &[

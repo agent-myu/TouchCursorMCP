@@ -51,24 +51,30 @@ const ID_SH_LOCAL_STATUS: i32 = 743;
 const ID_SH_LOCAL_NOTE: i32 = 742;
 
 // Tab 1: リモート
-const ID_SH_REMOTE_HINT: i32 = 718;
 const ID_SH_USER_LIST: i32 = 710;
 const ID_SH_USER_LABEL: i32 = 709;
 const ID_SH_USER_EDIT: i32 = 711;
 const ID_SH_REMOTE_SHELL_COMBO: i32 = 708;
 const ID_SH_USER_ADD: i32 = 712;
 const ID_SH_USER_DEL: i32 = 713;
+const ID_SH_STEP1_NUM: i32 = 761;
 const ID_SH_KEYGEN: i32 = 714;
+const ID_SH_STEP1_DESC: i32 = 762;
+const ID_SH_STEP2_NUM: i32 = 763;
 const ID_SH_COPY_PUB: i32 = 715;
 const ID_SH_COPY_STATUS: i32 = 717;
+const ID_SH_STEP3_NUM: i32 = 764;
 const ID_SH_KH_FETCH: i32 = 731;
+const ID_SH_STEP3_DESC: i32 = 765;
+const ID_SH_KH_STATUS: i32 = 730;
+const ID_SH_STEP4_NUM: i32 = 766;
 const ID_SH_TEST: i32 = 716;
 const ID_SH_TEST_STATUS: i32 = 732;
-const ID_SH_KH_STATUS: i32 = 730;
 
 // Tab 2: トークン
 const ID_SH_TOKEN_HEADING: i32 = 719;
 const ID_SH_TOKEN_LIST: i32 = 720;
+const ID_SH_TOKEN_EMPTY_NOTE: i32 = 725;
 const ID_SH_BIND_LABEL: i32 = 723;
 const ID_SH_BIND_COMBO: i32 = 721;
 const ID_SH_BIND_SAVE: i32 = 722;
@@ -86,20 +92,25 @@ const SH_LOCAL_TAB_IDS: &[i32] = &[
     ID_SH_LOCAL_NOTE,
 ];
 const SH_REMOTE_TAB_IDS: &[i32] = &[
-    ID_SH_REMOTE_HINT,
     ID_SH_USER_LIST,
     ID_SH_USER_LABEL,
     ID_SH_USER_EDIT,
     ID_SH_REMOTE_SHELL_COMBO,
     ID_SH_USER_ADD,
     ID_SH_USER_DEL,
+    ID_SH_STEP1_NUM,
     ID_SH_KEYGEN,
+    ID_SH_STEP1_DESC,
+    ID_SH_STEP2_NUM,
     ID_SH_COPY_PUB,
     ID_SH_COPY_STATUS,
+    ID_SH_STEP3_NUM,
     ID_SH_KH_FETCH,
+    ID_SH_STEP3_DESC,
+    ID_SH_KH_STATUS,
+    ID_SH_STEP4_NUM,
     ID_SH_TEST,
     ID_SH_TEST_STATUS,
-    ID_SH_KH_STATUS,
 ];
 const SH_TOKEN_TAB_IDS: &[i32] = &[
     ID_SH_TOKEN_HEADING,
@@ -115,12 +126,95 @@ const SHELL_TIMER_ID: usize = 101;
 pub(super) const REMOTE_SHELL_CHOICES: &[&str] = &["powershell", "pwsh", "cmd", "bash", "sh"];
 const LOCAL_SHELL_CHOICES: &[&str] = &["powershell", "pwsh", "cmd"];
 
+pub(super) const COPY_DESC_DEFAULT: &str = "authorized_keys に公開鍵を登録してください。";
+const TEST_DESC_DEFAULT: &str = "whoami で接続を確認します。";
+
 const CB_ADDSTRING: u32 = 0x0143;
 const CB_RESETCONTENT: u32 = 0x014B;
 const CB_GETCURSEL: u32 = 0x0147;
 const CB_SETCURSEL: u32 = 0x014E;
-const LBN_SELCHANGE: u16 = 1;
 const CBN_SELCHANGE: u16 = 1;
+
+const LVM_SETEXTENDEDLISTVIEWSTYLE: u32 = 0x1036;
+const LVM_SETITEMSTATE: u32 = 0x102B;
+const LVS_EX_FULLROWSELECT: isize = 0x0020;
+const LVIS_FOCUSED: u32 = 0x0001;
+const LVIS_SELECTED: u32 = 0x0002;
+const LVIF_STATE_FLAG: u32 = 0x0008;
+const LVN_ITEMCHANGED: i32 = -101;
+
+
+
+unsafe fn lv_init_columns(lv: Hwnd, cols: &[(&str, i32)]) {
+    SendMessageW(
+        lv,
+        LVM_SETEXTENDEDLISTVIEWSTYLE,
+        LVS_EX_FULLROWSELECT as usize,
+        LVS_EX_FULLROWSELECT,
+    );
+    for (i, (label, width)) in cols.iter().enumerate() {
+        let mut text = wide(label);
+        let col = LVCOLUMNW {
+            mask: LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM,
+            cx: px(*width),
+            pszText: PWSTR(text.as_mut_ptr()),
+            iSubItem: i as i32,
+            iOrder: i as i32,
+            ..Default::default()
+        };
+        SendMessageW(lv, LVM_INSERTCOLUMNW as u32, i, &col as *const LVCOLUMNW as isize);
+    }
+}
+
+unsafe fn lv_insert_row(lv: Hwnd, row: i32, cells: &[&str]) {
+    let first = cells.first().copied().unwrap_or("");
+    let mut w0 = wide(first);
+    let item0 = LVITEMW {
+        mask: LVIF_TEXT,
+        iItem: row,
+        iSubItem: 0,
+        pszText: PWSTR(w0.as_mut_ptr()),
+        ..Default::default()
+    };
+    SendMessageW(lv, LVM_INSERTITEMW as u32, 0, &item0 as *const LVITEMW as isize);
+    for (col_idx, cell) in cells.iter().enumerate().skip(1) {
+        let mut wc = wide(cell);
+        let sub = LVITEMW {
+            mask: LVIF_TEXT,
+            iItem: row,
+            iSubItem: col_idx as i32,
+            pszText: PWSTR(wc.as_mut_ptr()),
+            ..Default::default()
+        };
+        SendMessageW(
+            lv,
+            LVM_SETITEMTEXTW as u32,
+            row as usize,
+            &sub as *const LVITEMW as isize,
+        );
+    }
+}
+
+pub(super) unsafe fn lv_selected_index(lv: Hwnd) -> Option<usize> {
+    if lv == 0 {
+        return None;
+    }
+    let idx = SendMessageW(lv, LVM_GETNEXTITEM as u32, usize::MAX, LVNI_SELECTED);
+    if idx < 0 {
+        None
+    } else {
+        Some(idx as usize)
+    }
+}
+
+unsafe fn lv_select_row(lv: Hwnd, idx: usize) {
+    let item = LVITEMW {
+        stateMask: windows::Win32::UI::Controls::LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED | LVIS_FOCUSED),
+        state: windows::Win32::UI::Controls::LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED | LVIS_FOCUSED),
+        ..Default::default()
+    };
+    SendMessageW(lv, LVM_SETITEMSTATE, idx, &item as *const LVITEMW as isize);
+}
 
 pub(super) fn get_edit_text(hwnd: Hwnd, id: i32) -> String {
     unsafe {
@@ -140,7 +234,7 @@ pub(super) fn get_edit_text(hwnd: Hwnd, id: i32) -> String {
 pub(super) fn format_bound_target(target: Option<&str>) -> String {
     match target {
         None => "なし".to_string(),
-        Some(t) if is_local_target(t) => "ローカル（直起動）".to_string(),
+        Some(t) if is_local_target(t) => "ローカル".to_string(),
         Some(t) => t.to_string(),
     }
 }
@@ -247,49 +341,86 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) 
     child(dlg, "STATIC", "", 0, 24, 98, 512, 22, ID_SH_LOCAL_STATUS);
     child(dlg, "STATIC", "", 0, 24, 132, 512, 40, ID_SH_LOCAL_NOTE);
 
-    // --- タブ 1: リモート ---
-    child(
+    // --- タブ 1: リモート (#32 番号＋説明付き4行 / #33 表化) ---
+    let ulist = child(
         dlg,
-        "STATIC",
-        "接続先を追加 → 鍵を生成 → 文面コピー → ホスト鍵を固定 → 接続テスト の順で設定します。",
-        0,
+        "SysListView32",
+        "",
+        0x0001 | 0x0004 | 0x0008 | 0x00800000, // LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER
         24,
-        54,
+        52,
         512,
-        18,
-        ID_SH_REMOTE_HINT,
+        116,
+        ID_SH_USER_LIST,
     );
-    child(dlg, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 24, 78, 512, 108, ID_SH_USER_LIST);
-    child(dlg, "STATIC", "接続先:", 0, 24, 198, 52, 20, ID_SH_USER_LABEL);
-    let user_edit = child(dlg, "EDIT", "", 0x00000080 | 0x00800000, 80, 195, 230, 24, ID_SH_USER_EDIT);
+    lv_init_columns(
+        ulist,
+        &[
+            ("状態", 62),
+            ("ユーザー", 110),
+            ("ホスト", 174),
+            ("ポート", 58),
+            ("シェル", 88),
+        ],
+    );
+    child(dlg, "STATIC", "接続先:", 0, 24, 180, 52, 20, ID_SH_USER_LABEL);
+    let user_edit = child(dlg, "EDIT", "", 0x00000080 | 0x00800000, 80, 177, 230, 24, ID_SH_USER_EDIT);
     SendMessageW(
         user_edit,
         0x1501,
         1,
         wide("user@host:port（省略時 127.0.0.1:22）").as_ptr() as isize,
     );
-    let rsh_combo = child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 318, 195, 96, 160, ID_SH_REMOTE_SHELL_COMBO);
+    let rsh_combo = child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 318, 177, 96, 160, ID_SH_REMOTE_SHELL_COMBO);
     for ch in REMOTE_SHELL_CHOICES {
         SendMessageW(rsh_combo, CB_ADDSTRING, 0, wide(ch).as_ptr() as isize);
     }
     SendMessageW(rsh_combo, CB_SETCURSEL, 0, 0);
-    child(dlg, "BUTTON", "追加", 0, 422, 194, 54, 26, ID_SH_USER_ADD);
-    child(dlg, "BUTTON", "削除", 0, 482, 194, 54, 26, ID_SH_USER_DEL);
+    child(dlg, "BUTTON", "追加", 0, 422, 176, 54, 26, ID_SH_USER_ADD);
+    child(dlg, "BUTTON", "削除", 0, 482, 176, 54, 26, ID_SH_USER_DEL);
 
-    // 作業順ボタン 1段目: 鍵生成 → 文面コピー
-    child(dlg, "BUTTON", "鍵を生成", 0, 24, 232, 110, 28, ID_SH_KEYGEN);
-    child(dlg, "BUTTON", "登録用文面をコピー", 0, 144, 232, 150, 28, ID_SH_COPY_PUB);
-    child(dlg, "STATIC", "", 0, 304, 237, 232, 20, ID_SH_COPY_STATUS);
+    // ① 鍵を生成
+    child(dlg, "STATIC", "①", 0, 24, 218, 18, 20, ID_SH_STEP1_NUM);
+    child(dlg, "BUTTON", "鍵を生成", 0, 44, 213, 146, 28, ID_SH_KEYGEN);
+    child(
+        dlg,
+        "STATIC",
+        "shell_keys に生成されます。\r\nini 編集で鍵のパスを指定できます。",
+        0,
+        198,
+        211,
+        338,
+        34,
+        ID_SH_STEP1_DESC,
+    );
 
-    // 作業順ボタン 2段目: ホスト鍵固定 → 接続テスト
-    child(dlg, "BUTTON", "ホスト鍵を取得して固定", 0, 24, 270, 170, 28, ID_SH_KH_FETCH);
-    child(dlg, "BUTTON", "接続テスト (whoami)", 0, 204, 270, 156, 28, ID_SH_TEST);
-    child(dlg, "STATIC", "", 0, 370, 275, 166, 20, ID_SH_TEST_STATUS);
+    // ② エージェント向け文面
+    child(dlg, "STATIC", "②", 0, 24, 258, 18, 20, ID_SH_STEP2_NUM);
+    child(dlg, "BUTTON", "エージェント向け文面", 0, 44, 253, 146, 28, ID_SH_COPY_PUB);
+    child(dlg, "STATIC", COPY_DESC_DEFAULT, 0, 198, 251, 338, 34, ID_SH_COPY_STATUS);
 
-    // ホスト鍵の固定状態
-    child(dlg, "STATIC", "", 0, 24, 312, 512, 44, ID_SH_KH_STATUS);
+    // ③ ホスト鍵を取得 (+ 直下にホスト鍵固定状態)
+    child(dlg, "STATIC", "③", 0, 24, 298, 18, 20, ID_SH_STEP3_NUM);
+    child(dlg, "BUTTON", "ホスト鍵を取得", 0, 44, 293, 146, 28, ID_SH_KH_FETCH);
+    child(
+        dlg,
+        "STATIC",
+        "ホストの公開鍵を known_hosts に登録します。",
+        0,
+        198,
+        298,
+        338,
+        20,
+        ID_SH_STEP3_DESC,
+    );
+    child(dlg, "STATIC", "", 0, 44, 326, 492, 36, ID_SH_KH_STATUS);
 
-    // --- タブ 2: トークン ---
+    // ④ 接続テスト
+    child(dlg, "STATIC", "④", 0, 24, 376, 18, 20, ID_SH_STEP4_NUM);
+    child(dlg, "BUTTON", "接続テスト", 0, 44, 371, 146, 28, ID_SH_TEST);
+    child(dlg, "STATIC", TEST_DESC_DEFAULT, 0, 198, 376, 338, 34, ID_SH_TEST_STATUS);
+
+    // --- タブ 2: トークン (#33 表化) ---
     child(
         dlg,
         "STATIC",
@@ -301,7 +432,32 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) 
         18,
         ID_SH_TOKEN_HEADING,
     );
-    child(dlg, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 24, 78, 512, 210, ID_SH_TOKEN_LIST);
+    let tlist = child(
+        dlg,
+        "SysListView32",
+        "",
+        0x0001 | 0x0004 | 0x0008 | 0x00800000,
+        24,
+        78,
+        512,
+        210,
+        ID_SH_TOKEN_LIST,
+    );
+    lv_init_columns(
+        tlist,
+        &[("種別", 66), ("トークン名", 180), ("割り当て先", 246)],
+    );
+    child(
+        dlg,
+        "STATIC",
+        "（名前付きトークンが未発行です）\r\n本体「公開」タブで発行してください\r\n※設定画面のエージェント操作を許すはオフ",
+        0,
+        36,
+        128,
+        488,
+        64,
+        ID_SH_TOKEN_EMPTY_NOTE,
+    );
     child(dlg, "STATIC", "割り当てる実行先:", 0, 24, 302, 120, 20, ID_SH_BIND_LABEL);
     child(dlg, "COMBOBOX", "", 0x0003 | 0x00200000, 150, 299, 296, 180, ID_SH_BIND_COMBO);
     child(dlg, "BUTTON", "保存", 0, 456, 298, 80, 26, ID_SH_BIND_SAVE);
@@ -376,6 +532,21 @@ unsafe fn current_shell_tab(hwnd: Hwnd) -> usize {
     }
 }
 
+/// トークンタブ表示中、0 件なら ListView を隠して 3 行案内を表示、1 件以上なら表を表示する。
+/// 両方を重ねて表示すると WS_CLIPSIBLINGS で案内文が ListView の下に隠れるため排他制御する。
+unsafe fn sync_token_empty_note_visibility(hwnd: Hwnd) {
+    let on_token_tab = current_shell_tab(hwnd) == TAB_SH_TOKEN;
+    let is_empty = shared().tokens.lock().unwrap().is_empty();
+    let empty_note = GetDlgItem(hwnd, ID_SH_TOKEN_EMPTY_NOTE);
+    let tlist = GetDlgItem(hwnd, ID_SH_TOKEN_LIST);
+    if empty_note != 0 {
+        ShowWindow(empty_note, if on_token_tab && is_empty { 5 } else { 0 });
+    }
+    if tlist != 0 {
+        ShowWindow(tlist, if on_token_tab && !is_empty { 5 } else { 0 });
+    }
+}
+
 unsafe fn apply_shell_tab(hwnd: Hwnd) {
     let tab = current_shell_tab(hwnd);
     let groups: [(usize, &[i32]); 4] = [
@@ -393,6 +564,7 @@ unsafe fn apply_shell_tab(hwnd: Hwnd) {
             }
         }
     }
+    sync_token_empty_note_visibility(hwnd);
     if tab == TAB_SH_LOG {
         refresh_shell_log_if_needed(hwnd, true);
     }
@@ -402,12 +574,9 @@ unsafe fn apply_shell_tab(hwnd: Hwnd) {
 }
 
 pub(super) unsafe fn selected_remote_target(hwnd: Hwnd) -> Option<ShellUserEntry> {
-    let sel = SendMessageW(GetDlgItem(hwnd, ID_SH_USER_LIST), LB_GETCURSEL as u32, 0, 0);
-    if sel < 0 {
-        return None;
-    }
+    let sel = lv_selected_index(GetDlgItem(hwnd, ID_SH_USER_LIST))?;
     let cfg = shared().shell_manager.get_config();
-    cfg.users.get(sel as usize).cloned()
+    cfg.users.get(sel).cloned()
 }
 
 pub(super) unsafe fn refresh_kh_status(hwnd: Hwnd) {
@@ -421,7 +590,7 @@ pub(super) unsafe fn refresh_kh_status(hwnd: Hwnd) {
                     entry.host, entry.port, fp
                 ),
                 None => format!(
-                    "ホスト鍵 ({}:{}): 未固定（上の「ホスト鍵を取得して固定」を実行してください）",
+                    "ホスト鍵 ({}:{}): 未固定（上の「ホスト鍵を取得」を実行してください）",
                     entry.host, entry.port
                 ),
             }
@@ -432,15 +601,15 @@ pub(super) unsafe fn refresh_kh_status(hwnd: Hwnd) {
 }
 
 unsafe fn refresh_bind_combo_selection(hwnd: Hwnd) {
-    let sel = SendMessageW(GetDlgItem(hwnd, ID_SH_TOKEN_LIST), LB_GETCURSEL as u32, 0, 0);
+    let sel = lv_selected_index(GetDlgItem(hwnd, ID_SH_TOKEN_LIST));
     let combo = GetDlgItem(hwnd, ID_SH_BIND_COMBO);
-    if sel < 0 {
+    let Some(sel) = sel else {
         SendMessageW(combo, CB_SETCURSEL, 0, 0);
         return;
-    }
+    };
     let tokens = shared().tokens.lock().unwrap().clone();
     let cfg = shared().shell_manager.get_config();
-    let Some(entry) = tokens.get(sel as usize) else {
+    let Some(entry) = tokens.get(sel) else {
         SendMessageW(combo, CB_SETCURSEL, 0, 0);
         return;
     };
@@ -496,7 +665,12 @@ pub(super) unsafe fn sync_test_status_label(hwnd: Hwnd, force: bool) {
     }
     *last = cur.clone();
     drop(last);
-    SetWindowTextW(GetDlgItem(hwnd, ID_SH_TEST_STATUS), wide(&cur).as_ptr());
+    let display = if cur.is_empty() {
+        TEST_DESC_DEFAULT
+    } else {
+        cur.as_str()
+    };
+    SetWindowTextW(GetDlgItem(hwnd, ID_SH_TEST_STATUS), wide(display).as_ptr());
 }
 
 pub(super) unsafe fn sync_local_status_label(hwnd: Hwnd, force: bool) {
@@ -539,28 +713,24 @@ pub(super) unsafe fn refresh_shell_window(hwnd: Hwnd) {
         EnableWindow(GetDlgItem(hwnd, id), if f15 { 0 } else { 1 });
     }
 
-    // リモート接続先一覧
+    // リモート接続先一覧 (#33 表表示)
     let ulist = GetDlgItem(hwnd, ID_SH_USER_LIST);
-    let prev_usel = SendMessageW(ulist, LB_GETCURSEL as u32, 0, 0);
-    SendMessageW(ulist, LB_RESETCONTENT as u32, 0, 0);
-    for u in &cfg.users {
+    let prev_usel = lv_selected_index(ulist);
+    SendMessageW(ulist, LVM_DELETEALLITEMS as u32, 0, 0);
+    for (row_idx, u) in cfg.users.iter().enumerate() {
         let has_key = resolve_exe_relative(&u.key_file).exists();
+        let status = if has_key { "鍵あり" } else { "鍵なし" };
+        let port_s = u.port.to_string();
         let sh = u.effective_shell(&cfg.default_shell);
-        let label = format!(
-            "[{}] {} ({})",
-            if has_key { "鍵あり" } else { "鍵なし" },
-            u.target_id(),
-            sh
+        lv_insert_row(
+            ulist,
+            row_idx as i32,
+            &[status, &u.user, &u.host, &port_s, &sh],
         );
-        SendMessageW(ulist, LB_ADDSTRING as u32, 0, wide(&label).as_ptr() as isize);
     }
     if !cfg.users.is_empty() {
-        let idx = if prev_usel >= 0 && (prev_usel as usize) < cfg.users.len() {
-            prev_usel as usize
-        } else {
-            0
-        };
-        SendMessageW(ulist, LB_SETCURSEL as u32, idx, 0);
+        let idx = prev_usel.filter(|&i| i < cfg.users.len()).unwrap_or(0);
+        lv_select_row(ulist, idx);
     }
     refresh_kh_status(hwnd);
 
@@ -573,44 +743,33 @@ pub(super) unsafe fn refresh_shell_window(hwnd: Hwnd) {
     SendMessageW(lsh_combo, CB_SETCURSEL, lsh_idx, 0);
     refresh_local_note(hwnd, &cfg.local_shell);
 
-    // 名前付きトークン一覧と実行先選択コンボ
+    // 名前付きトークン一覧 (#33 表表示) と実行先選択コンボ
     let tlist = GetDlgItem(hwnd, ID_SH_TOKEN_LIST);
-    let prev_tsel = SendMessageW(tlist, LB_GETCURSEL as u32, 0, 0);
-    SendMessageW(tlist, LB_RESETCONTENT as u32, 0, 0);
-    for t in &tokens {
+    let prev_tsel = lv_selected_index(tlist);
+    SendMessageW(tlist, LVM_DELETEALLITEMS as u32, 0, 0);
+    for (row_idx, t) in tokens.iter().enumerate() {
         let name = if t.name.is_empty() { "(無名)" } else { &t.name };
-        let tag = if t.source == "oauth" { "[OAuth]" } else { "[手動]" };
+        let kind = if t.source == "oauth" { "OAuth" } else { "手動" };
         let bound = format_bound_target(t.shell_user.as_deref());
-        let label = format!("{} {}  →  {}", tag, name, bound);
-        SendMessageW(tlist, LB_ADDSTRING as u32, 0, wide(&label).as_ptr() as isize);
+        lv_insert_row(tlist, row_idx as i32, &[kind, name, &bound]);
     }
     let combo = GetDlgItem(hwnd, ID_SH_BIND_COMBO);
     SendMessageW(combo, CB_RESETCONTENT, 0, 0);
     SendMessageW(combo, CB_ADDSTRING, 0, wide("（なし / 実行不可）").as_ptr() as isize);
-    SendMessageW(combo, CB_ADDSTRING, 0, wide("ローカル（直起動）").as_ptr() as isize);
+    SendMessageW(combo, CB_ADDSTRING, 0, wide("ローカル").as_ptr() as isize);
     for u in &cfg.users {
         SendMessageW(combo, CB_ADDSTRING, 0, wide(&u.target_id()).as_ptr() as isize);
     }
     if !tokens.is_empty() {
         EnableWindow(tlist, 1);
-        let idx = if prev_tsel >= 0 && (prev_tsel as usize) < tokens.len() {
-            prev_tsel as usize
-        } else {
-            0
-        };
-        SendMessageW(tlist, LB_SETCURSEL as u32, idx, 0);
+        let idx = prev_tsel.filter(|&i| i < tokens.len()).unwrap_or(0);
+        lv_select_row(tlist, idx);
     } else {
-        for msg in [
-            "（名前付きトークンが未発行です）",
-            "本体「公開」タブで発行してください",
-            "※設定画面のエージェント操作を許すはオフ",
-        ] {
-            SendMessageW(tlist, LB_ADDSTRING as u32, 0, wide(msg).as_ptr() as isize);
-        }
         EnableWindow(tlist, 0);
         EnableWindow(GetDlgItem(hwnd, ID_SH_BIND_COMBO), 0);
         EnableWindow(GetDlgItem(hwnd, ID_SH_BIND_SAVE), 0);
     }
+    sync_token_empty_note_visibility(hwnd);
     *SHELL_TOKEN_SNAPSHOT.lock().unwrap() = tokens
         .iter()
         .map(|t| {
@@ -664,6 +823,20 @@ pub(super) unsafe extern "system" fn shell_dialog_proc(
             SetBkColor(w as isize, bg);
             *THEME_BRUSH.lock().unwrap()
         }
+        WM_SETTINGCHANGE => {
+            if l != 0 {
+                let mut s = Vec::new();
+                let mut p = l as *const u16;
+                while *p != 0 && s.len() < 64 {
+                    s.push(*p);
+                    p = p.add(1);
+                }
+                if String::from_utf16_lossy(&s) == "ImmersiveColorSet" {
+                    picker_apply_theme(hwnd);
+                }
+            }
+            0
+        }
         WM_TIMER => {
             if w == SHELL_TIMER_ID {
                 refresh_shell_log_if_needed(hwnd, false);
@@ -694,6 +867,21 @@ pub(super) unsafe extern "system" fn shell_dialog_proc(
                 let hdr = &*(l as *const NmHdr);
                 if hdr.id == ID_SH_TAB as usize && hdr.code == TCN_SELCHANGE {
                     apply_shell_tab(hwnd);
+                } else if hdr.code == LVN_ITEMCHANGED {
+                    let nmlv = &*(l as *const windows::Win32::UI::Controls::NMLISTVIEW);
+                    if (nmlv.uChanged.0 & LVIF_STATE_FLAG) != 0
+                        && (nmlv.uNewState & LVIS_SELECTED) != 0
+                    {
+                        if hdr.id == ID_SH_USER_LIST as usize {
+                            refresh_kh_status(hwnd);
+                            SetWindowTextW(
+                                GetDlgItem(hwnd, ID_SH_COPY_STATUS),
+                                wide(COPY_DESC_DEFAULT).as_ptr(),
+                            );
+                        } else if hdr.id == ID_SH_TOKEN_LIST as usize {
+                            refresh_bind_combo_selection(hwnd);
+                        }
+                    }
                 }
             }
             0
@@ -702,10 +890,6 @@ pub(super) unsafe extern "system" fn shell_dialog_proc(
             let id = (w & 0xFFFF) as i32;
             let code = ((w >> 16) & 0xFFFF) as u16;
             match id {
-                ID_SH_USER_LIST if code == LBN_SELCHANGE => {
-                    refresh_kh_status(hwnd);
-                    SetWindowTextW(GetDlgItem(hwnd, ID_SH_COPY_STATUS), wide("").as_ptr());
-                }
                 ID_SH_USER_ADD => handle_add_user(hwnd),
                 ID_SH_USER_DEL => handle_del_user(hwnd),
                 ID_SH_KEYGEN => handle_keygen(hwnd),
@@ -718,9 +902,6 @@ pub(super) unsafe extern "system" fn shell_dialog_proc(
                     if let Some(&choice) = LOCAL_SHELL_CHOICES.get(sel as usize) {
                         apply_local_shell_choice(hwnd, choice);
                     }
-                }
-                ID_SH_TOKEN_LIST if code == LBN_SELCHANGE => {
-                    refresh_bind_combo_selection(hwnd);
                 }
                 ID_SH_BIND_SAVE => handle_bind_save(hwnd),
                 _ => {}

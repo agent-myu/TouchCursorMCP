@@ -274,7 +274,11 @@ fn check_bearer(
             if info.name.trim().is_empty() {
                 info.name = "Bearer".to_string();
             }
-            set_caller_label(&info.name);
+            let display = touchcursor_mcp::shell::format_token_display_name(
+                &info.name,
+                info.shell_user.as_deref(),
+            );
+            set_caller_label(&display);
             bearer_auth = Some(info);
         }
         if bearer_auth.is_none() && !req.path_only.starts_with("/oauth/") {
@@ -382,12 +386,15 @@ pub fn handle_conn(
         return;
     };
     if method == "GET" && path == "/health" {
+        let health_caller = bearer_auth.as_ref().map(|b| {
+            touchcursor_mcp::shell::format_token_display_name(&b.name, b.shell_user.as_deref())
+        });
         mcp::handle_health(
             &shared,
             &mut stream,
             profile,
             &req,
-            bearer_auth.as_ref().map(|b| b.name.as_str()),
+            health_caller.as_deref(),
         );
         return;
     }

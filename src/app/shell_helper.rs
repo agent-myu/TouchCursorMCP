@@ -239,8 +239,12 @@ pub fn run() {
         .and_then(|h| h.join().ok())
         .unwrap_or_default();
 
-    let (stdout, stderr, truncated) =
-        truncate_output(&raw_out, &raw_err, req.max_output_bytes);
+    let dec_out = crate::win32::decode_console_bytes(&raw_out);
+    let dec_err = crate::win32::decode_console_bytes(&raw_err);
+    let raw_truncated = raw_out.len() > req.max_output_bytes || raw_err.len() > req.max_output_bytes;
+    let (stdout, stderr, dec_truncated) =
+        truncate_output(dec_out.as_bytes(), dec_err.as_bytes(), req.max_output_bytes);
+    let truncated = raw_truncated || dec_truncated;
 
     emit_response(&HelperResponse {
         exit_code,

@@ -243,9 +243,13 @@ pub(super) fn handle_mcp_post(
                 .as_deref()
                 .map(|u| u.trim().to_string())
                 .filter(|u| touchcursor_mcp::shell::is_valid_shell_target(u));
+            let display_name = touchcursor_mcp::shell::format_token_display_name(
+                &b.name,
+                shell_user.as_deref(),
+            );
             Caller::Bearer {
                 token_id: b.token_hash.clone(),
-                name: b.name.clone(),
+                name: display_name,
                 shell_user,
             }
         }

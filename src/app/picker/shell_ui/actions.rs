@@ -16,7 +16,8 @@ use super::sys::{
     run_hidden_cmd,
 };
 use super::{
-    format_bound_target, get_edit_text, refresh_shell_window, selected_remote_target,
+    format_bound_target, get_edit_text, lv_selected_index, refresh_shell_window,
+    selected_remote_target, COPY_DESC_DEFAULT,
     sync_local_status_label, sync_test_status_label, CB_GETCURSEL, ID_SH_BIND_COMBO,
     ID_SH_COPY_STATUS, ID_SH_REMOTE_SHELL_COMBO, ID_SH_TOKEN_LIST, ID_SH_USER_EDIT,
     REMOTE_SHELL_CHOICES, SHELL_LOCAL_STATUS, SHELL_LOCAL_TEST_SEQ, SHELL_TEST_SEQ,
@@ -119,6 +120,10 @@ pub(super) unsafe fn handle_del_user(hwnd: Hwnd) {
     };
     if unbound_count > 0 {
         persist_auth(&keys_snap, &toks_snap);
+        let main = *MAIN_HWND.lock().unwrap();
+        if main != 0 {
+            refresh_named_list(main);
+        }
     }
     let msg = format!(
         "[リモート] 接続先を削除しました: {} (紐付け解除 {} 件)",
@@ -189,7 +194,7 @@ pub(super) unsafe fn handle_keygen(hwnd: Hwnd) {
     if !out.status.success() {
         let _ = std::fs::remove_file(&tmp_key);
         let _ = std::fs::remove_file(&tmp_pub);
-        let err = String::from_utf8_lossy(&out.stderr);
+        let err = crate::win32::decode_console_bytes(&out.stderr);
         let msg = format!("ssh-keygen 失敗: {}", err.trim());
         mgr.push_shell_log(&msg);
         win32::error_box(hwnd, &msg, "TouchCursorMCP");
@@ -268,8 +273,8 @@ pub(super) unsafe fn handle_copy_pubkey(hwnd: Hwnd) {
                 "TouchCursorMCP のリモートコマンド実行 (SSH) 用に、以下の公開鍵を接続先の authorized_keys へ登録したいです。\r\n\
                 \r\n\
                 接続先: {}（ユーザー: {} / ホスト: {}:{}）\r\n\
-                まず、接続先に OpenSSH Server (sshd) が入っているか・稼働しているかをユーザーに確認してください。\r\n\
-                稼働している場合は、ログインユーザー「{}」の authorized_keys の登録先（sshd_config の AuthorizedKeysFile に応じた場所）を案内し、以下の 1 行を登録する手順を教えてください。\r\n\
+                まず、この接続先がどの環境（このPCのWindows／WSL／別のマシン）で、そこで sshd が稼働しているかをユーザーに確認してください。\r\n\
+                稼働している場合は、その環境のログインユーザー「{}」の authorized_keys の登録先を案内し、以下の 1 行を登録する手順を教えてください。\r\n\
                 \r\n\
                 restrict {}",
                 tid, entry.user, entry.host, entry.port, entry.user, pubkey
@@ -277,7 +282,7 @@ pub(super) unsafe fn handle_copy_pubkey(hwnd: Hwnd) {
             if set_clipboard_text(&prompt) {
                 SetWindowTextW(
                     GetDlgItem(hwnd, ID_SH_COPY_STATUS),
-                    wide(&format!("登録用文面をコピーしました（{}）", tid)).as_ptr(),
+                    wide(&format!("コピーしました（{}）\r\n{}", tid, COPY_DESC_DEFAULT)).as_ptr(),
                 );
                 shared().shell_manager.push_shell_log(&format!(
                     "[リモート] エージェント向け登録文面をコピーしました ({})",
@@ -292,7 +297,7 @@ pub(super) unsafe fn handle_copy_pubkey(hwnd: Hwnd) {
             }
         }
         None => {
-            win32::info_box(hwnd, "先に「接続用の鍵を生成」を実行してください。", "TouchCursorMCP");
+            win32::info_box(hwnd, "先に「鍵を生成」を実行してください。", "TouchCursorMCP");
         }
     }
 }
@@ -381,13 +386,12 @@ pub(super) unsafe fn handle_bind_save(hwnd: Hwnd) {
         return;
     }
     let tlist = GetDlgItem(hwnd, ID_SH_TOKEN_LIST);
-    let tsel = SendMessageW(tlist, LB_GETCURSEL as u32, 0, 0);
-    if tsel < 0 {
+    let Some(tsel) = lv_selected_index(tlist) else {
         win32::info_box(hwnd, "先に名前付きトークンを選択してください。", "TouchCursorMCP");
         return;
-    }
+    };
     let snap = SHELL_TOKEN_SNAPSHOT.lock().unwrap().clone();
-    let Some((snap_name, snap_hash, snap_source, _)) = snap.get(tsel as usize).cloned() else {
+    let Some((snap_name, snap_hash, snap_source, _)) = snap.get(tsel).cloned() else {
         win32::info_box(
             hwnd,
             "選択中のトークンが見つかりません。一覧を再読込してください。",
@@ -397,7 +401,7 @@ pub(super) unsafe fn handle_bind_save(hwnd: Hwnd) {
     };
     let csel = SendMessageW(GetDlgItem(hwnd, ID_SH_BIND_COMBO), CB_GETCURSEL, 0, 0);
     let cfg = shared().shell_manager.get_config();
-    // 0: なし / 1: ローカル（直起動） / 2..: リモート接続先
+    // 0: なし / 1: ローカル / 2..: リモート接続先
     let new_target: Option<String> = if csel <= 0 {
         None
     } else if csel == 1 {
@@ -411,14 +415,14 @@ pub(super) unsafe fn handle_bind_save(hwnd: Hwnd) {
     if let Some(ref target) = new_target {
         if is_local_target(target) {
             let oauth_extra = if snap_source == "oauth" {
-                "\n\n【追加警告】これは OAuth 発行トークンです。外部エージェントから直起動コマンドが実行可能になります。"
+                "\n\n【追加警告】これは OAuth 発行トークンです。外部エージェントからローカルコマンドが実行可能になります。"
             } else {
                 ""
             };
             if !win32::confirm_box(
                 hwnd,
                 &format!(
-                    "トークン「{}」に「ローカル（直起動）」を割り当てますか？\n\n\
+                    "トークン「{}」に「ローカル」を割り当てますか？\n\n\
                     SSH や鍵を経由せず、TouchCursorMCP 本体と同じユーザー権限で直接コマンドが実行されます。\n\
                     （TouchCursorMCP を管理者権限で起動している場合は、管理者権限で実行されます）{}\n\n\
                     本当に割り当てますか？",
@@ -442,7 +446,7 @@ pub(super) unsafe fn handle_bind_save(hwnd: Hwnd) {
         }
     }
 
-    let (keys_snap, toks_snap, changed_desc) = {
+    let (keys_snap, toks_snap, changed_desc, should_kill_running) = {
         let sh = shared();
         let mut toks = sh.tokens.lock().unwrap();
         let Some(entry) = toks.iter_mut().find(|t| t.token_hash == snap_hash) else {
@@ -455,6 +459,7 @@ pub(super) unsafe fn handle_bind_save(hwnd: Hwnd) {
             refresh_shell_window(hwnd);
             return;
         };
+        let kill = entry.shell_user.is_some() && entry.shell_user != new_target;
         let old_disp = format_bound_target(entry.shell_user.as_deref());
         let new_disp = format_bound_target(new_target.as_deref());
         entry.shell_user = new_target;
@@ -462,12 +467,19 @@ pub(super) unsafe fn handle_bind_save(hwnd: Hwnd) {
         let ts = toks.clone();
         drop(toks);
         let ks = shared().keys.lock().unwrap().clone();
-        (ks, ts, desc)
+        (ks, ts, desc, kill)
     };
+    if should_kill_running {
+        shared().shell_manager.kill_by_owner(&snap_hash);
+    }
     persist_auth(&keys_snap, &toks_snap);
     log_line(&changed_desc);
     shared().shell_manager.push_shell_log(&changed_desc);
     refresh_shell_window(hwnd);
+    let main = *MAIN_HWND.lock().unwrap();
+    if main != 0 {
+        refresh_named_list(main);
+    }
 }
 
 pub(super) unsafe fn handle_fetch_known_hosts(hwnd: Hwnd) {
@@ -496,7 +508,7 @@ pub(super) unsafe fn handle_fetch_known_hosts(hwnd: Hwnd) {
             return;
         }
     };
-    let scanned = String::from_utf8_lossy(&out.stdout).to_string();
+    let scanned = crate::win32::decode_console_bytes(&out.stdout);
     let valid_lines: Vec<&str> = scanned
         .lines()
         .filter(|l| {
@@ -508,7 +520,7 @@ pub(super) unsafe fn handle_fetch_known_hosts(hwnd: Hwnd) {
         })
         .collect();
     if valid_lines.is_empty() {
-        let err = String::from_utf8_lossy(&out.stderr);
+        let err = crate::win32::decode_console_bytes(&out.stderr);
         let msg = format!(
             "[リモート] ホスト鍵 (ed25519) の取得に失敗しました ({}:{}): {}",
             entry.host,
