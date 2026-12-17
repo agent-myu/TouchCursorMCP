@@ -112,6 +112,9 @@ static HOTKEY_CAPTURING: Mutex<Option<i32>> = Mutex::new(None);
 /// 操作盤／ホットキー／トレイから範囲選択を始めた印。
 /// 確定したらその範囲で共有開始 (共有中は範囲差し替え)
 static REGION_THEN_START: Mutex<bool> = Mutex::new(false);
+/// 矩形選択オーバーレイで確定した矩形の受け渡し (GUI スレッド専用)。
+/// WM_APP_REGION で変更前の shared_region と比較してから反映する (F17)
+static PENDING_REGION: Mutex<Option<win32::Rect>> = Mutex::new(None);
 /// 色選択ダイアログのカスタム色パレット (ChooseColorW に渡す)
 static CUST_COLORS: Mutex<[u32; 16]> = Mutex::new([0; 16]);
 /// テーマの背景ブラシと (背景色, 文字色)。picker_apply_theme が

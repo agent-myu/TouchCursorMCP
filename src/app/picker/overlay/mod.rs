@@ -509,7 +509,7 @@ pub(super) unsafe extern "system" fn region_proc(hwnd: Hwnd, msg: u32, w: usize,
                 let r = drag_rect();
                 // あまりに小さい矩形は誤操作として扱い、前の選択を残す
                 if r.width() >= 8 && r.height() >= 8 {
-                    *shared().shared_region.lock().unwrap() = Some(r);
+                    *PENDING_REGION.lock().unwrap() = Some(r);
                     confirmed = true;
                 }
             }

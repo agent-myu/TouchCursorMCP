@@ -121,7 +121,7 @@ pub fn check_point_input_target(shared: &Shared, x: i32, y: i32) -> Result<(), S
 }
 
 /// 全ツール応答に structuredContent {sharing, scope_kind,
-/// scope_epoch} を付ける入口。scope_epoch は共有開始・停止で
+/// scope_epoch} を付ける入口。scope_epoch は共有開始・停止・共有中の範囲変更で
 /// +1 される世代番号で、操作側が範囲の切り替わりを検知する
 /// ためのもの (batch の op は内側を直接通るので二重に付かない)
 pub fn call_tool(

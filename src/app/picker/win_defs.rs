@@ -46,6 +46,10 @@ pub(super) const LB_SETCURSEL: usize = 0x0186;
 pub(super) const LB_RESETCONTENT: usize = 0x0184;
 pub(super) const BM_GETCHECK: usize = 0x00F0;
 pub(super) const BM_SETCHECK: usize = 0x00F1;
+/// ボタン／ラジオのクリック通知 (WM_COMMAND の HIWORD)
+pub(super) const BN_CLICKED: i32 = 0;
+/// リストボックスの選択変更通知 (WM_COMMAND の HIWORD)
+pub(super) const LBN_SELCHANGE: i32 = 1;
 
 pub(super) const ID_RADIO_SCREEN: i32 = 201;
 pub(super) const ID_RADIO_WINDOW: i32 = 202;

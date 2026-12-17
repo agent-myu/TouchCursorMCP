@@ -154,13 +154,13 @@ pub struct Shared {
     /// ini から読み込む。共有開始時に picker が登録する)
     pub pin_hotkey: Mutex<String>,
     /// 持ち主がピン留めした点/矩形 (逆コールアウト)。
-    /// get_pins で操作側が取得する。共有停止・範囲変更で空になる
+    /// get_pins で操作側が取得する。共有停止で空になる (共有中の範囲変更では残す: F17)
     pub pins: Mutex<Vec<UserPin>>,
     /// 次のピンの id (1 始まり、プロセス生存中は連番を続ける。
     /// 全消し/共有停止でも戻さない: 操作側は消えたことを
     /// 知らないため、id の再利用は取り違え (ABA) になる)
     pub pin_next_id: std::sync::atomic::AtomicU32,
-    /// 共有範囲の世代番号 (scope epoch)。共有開始・停止の
+    /// 共有範囲の世代番号 (scope epoch)。共有開始・停止・共有中の範囲変更の
     /// たびに +1 する通し番号で、全ツール応答の
     /// structuredContent に入る。操作側は値の変化で
     /// 「同意の境界が切り替わった」ことを検知できる

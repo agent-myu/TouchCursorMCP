@@ -4,7 +4,24 @@
 use super::*;
 
 pub(super) unsafe fn refresh_window_list(hwnd: Hwnd) {
+    let s = shared();
     let list = GetDlgItem(hwnd, ID_LIST);
+    let sharing = s.sharing.load(std::sync::atomic::Ordering::Relaxed);
+    let is_window_scope = s.scope.lock().unwrap().as_str() == "window";
+    let preferred_hwnd = if sharing {
+        if is_window_scope {
+            *s.shared_hwnd.lock().unwrap()
+        } else {
+            None
+        }
+    } else {
+        let sel = SendMessageW(list, LB_GETCURSEL as u32, 0, 0);
+        if sel >= 0 {
+            s.picker_windows.lock().unwrap().get(sel as usize).copied()
+        } else {
+            None
+        }
+    };
     SendMessageW(list, LB_RESETCONTENT as u32, 0, 0);
     let wins = win32::list_windows();
     let mut hwnds = Vec::new();
@@ -19,17 +36,40 @@ pub(super) unsafe fn refresh_window_list(hwnd: Hwnd) {
         SendMessageW(list, LB_ADDSTRING as u32, 0, wide(&label).as_ptr() as isize);
         hwnds.push(w.hwnd);
     }
-    *shared().picker_windows.lock().unwrap() = hwnds;
+    let keep = scope::find_window_index(&hwnds, preferred_hwnd);
+    *s.picker_windows.lock().unwrap() = hwnds;
+    if let Some(i) = keep {
+        SendMessageW(list, LB_SETCURSEL as u32, i, 0);
+    }
 }
 
 /// モニタリストを最新の列挙で作り直す。ラベルは
-/// 「モニタ 1 (1920x1080)（プライマリ）」の形。選択が無ければ
+/// 「モニタ 1 (1920x1080)（プライマリ）」の形。共有中でモニタ
+/// 共有中なら現在の共有モニタを優先し、選択が無ければ
 /// プライマリを初期選択にする
 pub(super) unsafe fn refresh_monitor_list(hwnd: Hwnd) {
+    let s = shared();
     let list = GetDlgItem(hwnd, ID_MONITOR_LIST);
+    let sharing = s.sharing.load(std::sync::atomic::Ordering::Relaxed);
+    let is_monitor_scope = s.scope.lock().unwrap().as_str() == "monitor";
+    let preferred_idx = if sharing {
+        if is_monitor_scope {
+            Some(*s.shared_monitor_index.lock().unwrap())
+        } else {
+            None
+        }
+    } else {
+        let sel = SendMessageW(list, LB_GETCURSEL as u32, 0, 0);
+        if sel >= 0 {
+            s.picker_monitors.lock().unwrap().get(sel as usize).map(|e| e.0)
+        } else {
+            None
+        }
+    };
     SendMessageW(list, LB_RESETCONTENT as u32, 0, 0);
     let monitors = win32::list_monitors();
     let mut entries = Vec::new();
+    let mut indices = Vec::new();
     let mut primary_sel = 0usize;
     for (i, m) in monitors.iter().enumerate() {
         let label = format!(
@@ -44,20 +84,25 @@ pub(super) unsafe fn refresh_monitor_list(hwnd: Hwnd) {
             primary_sel = i;
         }
         entries.push((m.index, m.rect));
+        indices.push(m.index);
     }
-    *shared().picker_monitors.lock().unwrap() = entries;
-    if !monitors.is_empty() {
-        SendMessageW(list, LB_SETCURSEL as u32, primary_sel, 0);
+    *s.picker_monitors.lock().unwrap() = entries;
+    if let Some(sel) = scope::select_monitor_index(&indices, preferred_idx, primary_sel) {
+        SendMessageW(list, LB_SETCURSEL as u32, sel, 0);
     }
 }
 
 pub(super) unsafe fn set_sharing_ui(hwnd: Hwnd, on: bool) {
-    for id in [ID_RADIO_SCREEN, ID_RADIO_WINDOW, ID_RADIO_REGION, ID_RADIO_MONITOR, ID_LIST, ID_MONITOR_LIST, ID_START] {
-        EnableWindow(GetDlgItem(hwnd, id), if on { 0 } else { 1 });
+    // 共有中も範囲ラジオ・窓/モニタ一覧は有効のままにし、
+    // 停止・再開なしで持ち主が共有範囲を切り替えられる (F17)。
+    // 無効化するのは「共有を開始」ボタンのみ
+    EnableWindow(GetDlgItem(hwnd, ID_START), if on { 0 } else { 1 });
+    for id in [ID_RADIO_SCREEN, ID_RADIO_WINDOW, ID_RADIO_REGION, ID_RADIO_MONITOR] {
+        EnableWindow(GetDlgItem(hwnd, id), 1);
     }
+    sync_list_visibility(hwnd);
     // 「範囲選択」は範囲選択モードのときだけ有効。共有中も
-    // 有効で、選び直し確定で範囲が差し替わる (F10。epoch +1
-    // とピン/吹き出し全消しは WM_APP_REGION 側)
+    // 有効で、選び直し確定で範囲が差し替わる (F10 / F17)
     let region_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_REGION), BM_GETCHECK as u32, 0, 0) == 1;
     EnableWindow(GetDlgItem(hwnd, ID_REGION_SELECT), if region_mode { 1 } else { 0 });
     EnableWindow(GetDlgItem(hwnd, ID_STOP), if on { 1 } else { 0 });
@@ -71,19 +116,17 @@ pub(super) unsafe fn set_sharing_ui(hwnd: Hwnd, on: bool) {
 
 /// 共有タブの窓/モニタリストの出し分け (同じ場所に重ねてあり、
 /// モードに合う方だけ見せる)。ラジオ切替時とタブ切替時で同じ
-/// 規則を使う。共有中は両方とも無効のままにする
-/// (set_sharing_ui の状態を壊さない)
+/// 規則を使う。共有中もモードに合う一覧を有効のままにする (F17)
 pub(super) unsafe fn sync_list_visibility(hwnd: Hwnd) {
     let window_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_WINDOW), BM_GETCHECK as u32, 0, 0) == 1;
     let monitor_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_MONITOR), BM_GETCHECK as u32, 0, 0) == 1;
-    let sharing = shared().sharing.load(std::sync::atomic::Ordering::Relaxed);
     let share_tab = current_tab(hwnd) == TAB_SHARE as isize;
     let list = GetDlgItem(hwnd, ID_LIST);
     ShowWindow(list, if share_tab && window_mode { 5 } else { 0 });
-    EnableWindow(list, if window_mode && !sharing { 1 } else { 0 });
+    EnableWindow(list, if window_mode { 1 } else { 0 });
     let mlist = GetDlgItem(hwnd, ID_MONITOR_LIST);
     ShowWindow(mlist, if share_tab && monitor_mode { 5 } else { 0 });
-    EnableWindow(mlist, if monitor_mode && !sharing { 1 } else { 0 });
+    EnableWindow(mlist, if monitor_mode { 1 } else { 0 });
 }
 
 /// 範囲モードのラジオが切り替わったときの追随処理 (リストの
@@ -103,6 +146,209 @@ pub(super) unsafe fn on_scope_mode_changed(hwnd: Hwnd) {
     }
     if monitor_mode {
         refresh_monitor_list(hwnd);
+    }
+}
+
+/// 現在の共有状態から `LiveScope` スナップショットを組み立てる
+fn current_live_scope(s: &Shared) -> Option<scope::LiveScope> {
+    let kind = s.scope.lock().unwrap().clone();
+    let hwnd = *s.shared_hwnd.lock().unwrap();
+    let region = s.shared_region.lock().unwrap().map(|r| (r.left, r.top, r.right, r.bottom));
+    let monitor_idx = *s.shared_monitor_index.lock().unwrap();
+    let monitor = s
+        .shared_monitor
+        .lock()
+        .unwrap()
+        .map(|r| (monitor_idx, (r.left, r.top, r.right, r.bottom)));
+    scope::LiveScope::from_state(&kind, hwnd, region, monitor)
+}
+
+/// 共有中の範囲を停止・再開なしでライブ切り替えする (F17)。
+/// - 同一対象の再選択は何もせず false を返す
+/// - 実際に範囲が変わったら `scope_epoch` を +1 する
+/// - 既存の吹き出し (callout)・ピン・`ask` 待機は切らずにそのまま残す
+/// - 枠オーバーレイ・状態表示・`last_scope` (ini) を新範囲へ追従させる
+pub(super) unsafe fn apply_live_scope(hwnd: Hwnd, next: scope::LiveScope) -> bool {
+    let s = shared();
+    if !s.sharing.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    let cur = current_live_scope(&s);
+    if !scope::LiveScope::should_bump_epoch(cur.as_ref(), &next) {
+        return false;
+    }
+    let (saved, status, log_msg) = match next {
+        scope::LiveScope::Screen => {
+            *s.scope.lock().unwrap() = "screen".to_string();
+            *s.shared_hwnd.lock().unwrap() = None;
+            (
+                scope::SavedScope {
+                    kind: "screen".to_string(),
+                    window_title: String::new(),
+                    rect: None,
+                    monitor_index: 0,
+                },
+                "共有中: 画面全体（範囲を変更しました）".to_string(),
+                "sharing scope changed: screen".to_string(),
+            )
+        }
+        scope::LiveScope::Window(h) => {
+            *s.shared_hwnd.lock().unwrap() = Some(h);
+            *s.scope.lock().unwrap() = "window".to_string();
+            let title = win32::window_title(h).unwrap_or_default();
+            (
+                scope::SavedScope {
+                    kind: "window".to_string(),
+                    window_title: title.clone(),
+                    rect: None,
+                    monitor_index: 0,
+                },
+                "共有中: 窓のみ（範囲を変更しました）".to_string(),
+                format!("sharing scope changed: window \"{}\"", title),
+            )
+        }
+        scope::LiveScope::Region((l, t, r, b)) => {
+            let rect = win32::Rect { left: l, top: t, right: r, bottom: b };
+            *s.shared_region.lock().unwrap() = Some(rect);
+            *s.scope.lock().unwrap() = "region".to_string();
+            *s.shared_hwnd.lock().unwrap() = None;
+            (
+                scope::SavedScope {
+                    kind: "region".to_string(),
+                    window_title: String::new(),
+                    rect: Some((l, t, r, b)),
+                    monitor_index: 0,
+                },
+                "共有中: 範囲選択（範囲を変更しました）".to_string(),
+                format!(
+                    "sharing scope changed: region ({}, {}) {}x{}",
+                    rect.left,
+                    rect.top,
+                    rect.width(),
+                    rect.height()
+                ),
+            )
+        }
+        scope::LiveScope::Monitor { index, rect: (l, t, r, b) } => {
+            let rect = win32::Rect { left: l, top: t, right: r, bottom: b };
+            *s.shared_monitor.lock().unwrap() = Some(rect);
+            *s.shared_monitor_index.lock().unwrap() = index;
+            *s.scope.lock().unwrap() = "monitor".to_string();
+            *s.shared_hwnd.lock().unwrap() = None;
+            (
+                scope::SavedScope {
+                    kind: "monitor".to_string(),
+                    window_title: String::new(),
+                    rect: Some((l, t, r, b)),
+                    monitor_index: index,
+                },
+                format!("共有中: モニタ {}（範囲を変更しました）", index),
+                format!(
+                    "sharing scope changed: monitor {} ({}, {}) {}x{}",
+                    index,
+                    rect.left,
+                    rect.top,
+                    rect.width(),
+                    rect.height()
+                ),
+            )
+        }
+    };
+    s.scope_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    // 範囲を跨いでマウスボタンが押しっぱなしにならないよう安全に解放する
+    let released = s.release_pressed_buttons();
+    if !released.is_empty() {
+        log_line(&format!(
+            "released held mouse button(s) on scope change: {}",
+            released.join(", ")
+        ));
+    }
+    *s.last_scope.lock().unwrap() = Some(saved.clone());
+    persist_scope_settings(Some(&saved), *s.auto_start_scope.lock().unwrap());
+    set_status(hwnd, &status);
+    log_line(&log_msg);
+    update_frame();
+    true
+}
+
+/// 共有中に窓一覧で選択された窓へライブ切り替えする (F17)
+pub(super) unsafe fn switch_live_scope_window(hwnd: Hwnd) {
+    let s = shared();
+    if !s.sharing.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let sel = SendMessageW(GetDlgItem(hwnd, ID_LIST), LB_GETCURSEL as u32, 0, 0);
+    let picked = if sel >= 0 {
+        s.picker_windows.lock().unwrap().get(sel as usize).copied()
+    } else {
+        None
+    };
+    let Some(h) = picked else {
+        return;
+    };
+    // 一覧表示後に閉じられた窓は切り替えず、一覧を最新化して案内する
+    if win32::window_rect(h).is_none() && !win32::is_iconic(h) {
+        refresh_window_list(hwnd);
+        set_status(hwnd, "選択した窓は既に閉じられています（一覧を更新しました）");
+        return;
+    }
+    apply_live_scope(hwnd, scope::LiveScope::Window(h));
+}
+
+/// 共有中にモニタ一覧で選択されたモニタへライブ切り替えする (F17)
+pub(super) unsafe fn switch_live_scope_monitor(hwnd: Hwnd) {
+    let s = shared();
+    if !s.sharing.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let sel = SendMessageW(GetDlgItem(hwnd, ID_MONITOR_LIST), LB_GETCURSEL as u32, 0, 0);
+    let picked = if sel >= 0 {
+        s.picker_monitors.lock().unwrap().get(sel as usize).copied()
+    } else {
+        None
+    };
+    let Some((idx, rect)) = picked else {
+        return;
+    };
+    apply_live_scope(
+        hwnd,
+        scope::LiveScope::Monitor {
+            index: idx,
+            rect: (rect.left, rect.top, rect.right, rect.bottom),
+        },
+    );
+}
+
+/// 範囲モードのラジオが持ち主にクリックされたときの処理。
+/// 共有中なら停止・再開を挟まずその場で範囲を切り替える (F17)
+pub(super) unsafe fn on_scope_radio_clicked(hwnd: Hwnd) {
+    on_scope_mode_changed(hwnd);
+    let s = shared();
+    if !s.sharing.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let window_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_WINDOW), BM_GETCHECK as u32, 0, 0) == 1;
+    let region_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_REGION), BM_GETCHECK as u32, 0, 0) == 1;
+    let monitor_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_MONITOR), BM_GETCHECK as u32, 0, 0) == 1;
+    if window_mode {
+        // 既に窓共有中なら現在の共有窓が再選択されている。
+        // 他モードから移った直後は一覧未選択なので、選ぶまでは現在の共有を維持する
+        let sel = SendMessageW(GetDlgItem(hwnd, ID_LIST), LB_GETCURSEL as u32, 0, 0);
+        if sel >= 0 {
+            switch_live_scope_window(hwnd);
+        } else {
+            set_status(hwnd, "共有中: 切り替える窓を一覧から選んでください");
+        }
+    } else if monitor_mode {
+        switch_live_scope_monitor(hwnd);
+    } else if region_mode {
+        if let Some(r) = *s.shared_region.lock().unwrap() {
+            apply_live_scope(hwnd, scope::LiveScope::Region((r.left, r.top, r.right, r.bottom)));
+        } else {
+            set_status(hwnd, "共有中: 「範囲選択」で範囲を指定してください");
+        }
+    } else {
+        apply_live_scope(hwnd, scope::LiveScope::Screen);
     }
 }
 
@@ -286,7 +532,13 @@ pub(super) unsafe fn start_region_sharing(hwnd: Hwnd) {
     let Some(r) = *s.shared_region.lock().unwrap() else {
         return;
     };
-    let was_sharing = s.sharing.load(std::sync::atomic::Ordering::Relaxed);
+    if s.sharing.load(std::sync::atomic::Ordering::Relaxed) {
+        // 共有中の範囲差し替えは F17 のライブ切り替え規則に従い、
+        // ピンと吹き出し・ask 待機を消さずに残す
+        apply_live_scope(hwnd, scope::LiveScope::Region((r.left, r.top, r.right, r.bottom)));
+        preselect_last_scope(hwnd);
+        return;
+    }
     clear_all_pins();
     close_callout();
     *s.scope.lock().unwrap() = "region".to_string();
@@ -303,13 +555,8 @@ pub(super) unsafe fn start_region_sharing(hwnd: Hwnd) {
     persist_scope_settings(Some(&saved), *s.auto_start_scope.lock().unwrap());
     set_sharing_ui(hwnd, true);
     preselect_last_scope(hwnd);
-    if was_sharing {
-        set_status(hwnd, "共有中: 範囲選択（範囲を変更しました）");
-        log_line(&format!("sharing region changed: ({}, {}) {}x{}", r.left, r.top, r.width(), r.height()));
-    } else {
-        set_status(hwnd, "共有中: 範囲選択");
-        log_line(&format!("sharing started: region ({}, {}) {}x{}", r.left, r.top, r.width(), r.height()));
-    }
+    set_status(hwnd, "共有中: 範囲選択");
+    log_line(&format!("sharing started: region ({}, {}) {}x{}", r.left, r.top, r.width(), r.height()));
     update_frame();
 }
 

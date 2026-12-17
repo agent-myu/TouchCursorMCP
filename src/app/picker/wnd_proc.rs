@@ -240,51 +240,40 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             0
         }
         WM_APP_REGION => {
-            // 矩形選択が終わった: 選択中ラベルの表示を最新にする
-            let region = *shared().shared_region.lock().unwrap();
+            // 共有中の選び直し確定 (w=1) は範囲のライブ切り替え (F10 / F17)。
+            // 既存のピン・吹き出し・ask 待機は残したまま epoch を進める。
+            // キャンセル/小さすぎ (w=0) は何もしない (既存の共有を維持)
+            let s = shared();
+            let pending = PENDING_REGION.lock().unwrap().take();
+            if w == 0 {
+                *REGION_THEN_START.lock().unwrap() = false;
+            } else if let Some(r) = pending {
+                let then_start = *REGION_THEN_START.lock().unwrap();
+                if then_start {
+                    *REGION_THEN_START.lock().unwrap() = false;
+                }
+                if s.sharing.load(std::sync::atomic::Ordering::Relaxed) {
+                    apply_live_scope(
+                        hwnd,
+                        scope::LiveScope::Region((r.left, r.top, r.right, r.bottom)),
+                    );
+                    if then_start {
+                        preselect_last_scope(hwnd);
+                    }
+                } else {
+                    *s.shared_region.lock().unwrap() = Some(r);
+                    if then_start {
+                        start_region_sharing(hwnd);
+                    }
+                }
+            }
+            // 選択中ラベルの表示を最新にする
+            let region = *s.shared_region.lock().unwrap();
             let label = match region {
                 Some(r) => format!("範囲: ({}, {}) {}x{}", r.left, r.top, r.width(), r.height()),
                 None => "範囲: 未選択".to_string(),
             };
             SetWindowTextW(GetDlgItem(hwnd, ID_REGION_LABEL), wide(&label).as_ptr());
-            // 共有中の選び直し確定 (w=1) は範囲の差し替え (F10)。
-            // 座標の前提が変わるので epoch を進め、ピンと吹き出し
-            // は全消しする。キャンセル/小さすぎ (w=0) は何もしない
-            let s = shared();
-            if w == 0 {
-                *REGION_THEN_START.lock().unwrap() = false;
-            }
-            if w == 1 && *REGION_THEN_START.lock().unwrap() {
-                // 操作盤経由: 確定した範囲で開始／差し替え
-                *REGION_THEN_START.lock().unwrap() = false;
-                start_region_sharing(hwnd);
-            } else if w == 1
-                && s.sharing.load(std::sync::atomic::Ordering::Relaxed)
-                && s.scope.lock().unwrap().as_str() == "region"
-            {
-                if let Some(r) = region {
-                    clear_all_pins();
-                    close_callout();
-                    s.scope_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    let saved = scope::SavedScope {
-                        kind: "region".to_string(),
-                        window_title: String::new(),
-                        rect: Some((r.left, r.top, r.right, r.bottom)),
-                        monitor_index: 0,
-                    };
-                    *s.last_scope.lock().unwrap() = Some(saved.clone());
-                    persist_scope_settings(Some(&saved), *s.auto_start_scope.lock().unwrap());
-                    set_status(hwnd, "共有中: 範囲選択（範囲を変更しました）");
-                    log_line(&format!(
-                        "sharing region changed: ({}, {}) {}x{}",
-                        r.left,
-                        r.top,
-                        r.width(),
-                        r.height()
-                    ));
-                    update_frame();
-                }
-            }
             0
         }
         WM_TIMER => {
@@ -346,15 +335,15 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             0
         }
         0x0006 => {
-            // WM_ACTIVATE: 他のアプリを開いて戻ってきたときに一覧を最新にする
+            // WM_ACTIVATE: 他のアプリを開いて戻ってきたときに一覧を最新にする。
+            // 共有中も新しい窓／モニタへすぐ切り替えられるよう更新する (選択は保持)
             let active = (w & 0xFFFF) != 0;
-            let not_sharing = !shared().sharing.load(std::sync::atomic::Ordering::Relaxed);
             let window_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_WINDOW), BM_GETCHECK as u32, 0, 0) == 1;
             let monitor_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_MONITOR), BM_GETCHECK as u32, 0, 0) == 1;
-            if active && not_sharing && window_mode {
+            if active && window_mode {
                 refresh_window_list(hwnd);
             }
-            if active && not_sharing && monitor_mode {
+            if active && monitor_mode {
                 refresh_monitor_list(hwnd);
             }
             if active {
@@ -444,8 +433,16 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 return 0;
             }
             match id {
-                ID_RADIO_WINDOW | ID_RADIO_SCREEN | ID_RADIO_REGION | ID_RADIO_MONITOR => {
-                    on_scope_mode_changed(hwnd);
+                ID_RADIO_WINDOW | ID_RADIO_SCREEN | ID_RADIO_REGION | ID_RADIO_MONITOR
+                    if code == BN_CLICKED =>
+                {
+                    on_scope_radio_clicked(hwnd);
+                }
+                ID_LIST if code == LBN_SELCHANGE => {
+                    switch_live_scope_window(hwnd);
+                }
+                ID_MONITOR_LIST if code == LBN_SELCHANGE => {
+                    switch_live_scope_monitor(hwnd);
                 }
                 ID_REGION_SELECT => {
                     begin_region_select();
