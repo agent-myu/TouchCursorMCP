@@ -39,6 +39,7 @@ pub(super) unsafe fn register_window_classes() {
     // 地は WM_ERASEBKGND でテーマ色を塗る
     register_window_class("TouchCursorMCPColorDlg", color_dialog_proc as *const () as usize, icon, arrow, 0);
     register_window_class("TouchCursorMCPShellDlg", shell_dialog_proc as *const () as usize, icon, arrow, 0);
+    register_window_class("TouchCursorMCPAskDlg", ask_dialog_proc as *const () as usize, icon, arrow, 0);
     register_window_class("TouchCursorMCPRegion", region_proc as *const () as usize, 0, cross, 0);
     // 吹き出し本体はクリックを受ける (× / ドラッグ) ので矢印カーソルを明示する (0 だと前窓のまま固まる)
     register_window_class("TouchCursorMCPCallout", callout_proc as *const () as usize, 0, arrow, 0);

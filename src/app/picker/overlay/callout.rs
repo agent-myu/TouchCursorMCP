@@ -18,10 +18,10 @@ struct CalloutEntry {
 }
 static CALLOUTS: std::sync::LazyLock<Mutex<std::collections::HashMap<String, CalloutEntry>>> =
     std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
-static CALLOUT_DATA: std::sync::LazyLock<Mutex<std::collections::HashMap<Hwnd, (String, String)>>> =
+static CALLOUT_DATA: std::sync::LazyLock<Mutex<std::collections::HashMap<Hwnd, (String, String, Option<String>)>>> =
     std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
-/// ドラッグ中の吹き出し (hwnd, カーソルと窓左上の差分)
-static CALLOUT_DRAG: Mutex<Option<(Hwnd, i32, i32)>> = Mutex::new(None);
+/// ドラッグ中の吹き出し (hwnd, カーソルと窓左上の差分 dx/dy, 開始カーソル座標 sx/sy)
+static CALLOUT_DRAG: Mutex<Option<(Hwnd, i32, i32, i32, i32)>> = Mutex::new(None);
 
 /// × ボタンの矩形 (クライアント座標)。描画と当たり判定で共用
 fn callout_close_rect(rc: &win32::Rect) -> win32::Rect {
@@ -64,8 +64,78 @@ pub(in crate::picker) unsafe fn close_callout() {
 }
 
 pub(in crate::picker) unsafe fn show_callout(req: CalloutRequest) {
+    show_callout_inner(req, None);
+}
+
+/// F18: ask 通知用の callout 風表示を右下指定で出す（クリックで入力欄を開く）。
+/// キー空間を `ask:<caller>` に分け、通常の指差し callout と衝突させない。
+pub(in crate::picker) unsafe fn show_ask_callout(caller: &str, question: &str) {
+    let scope_rect = {
+        let s = shared();
+        s.fixed_scope_rect().or_else(|| s.shared_rect())
+    };
+    let (rx, ry) = match scope_rect {
+        Some(r) => (r.right.saturating_sub(1), r.bottom.saturating_sub(1)),
+        None => {
+            let vx = GetSystemMetrics(76);
+            let vy = GetSystemMetrics(77);
+            let vw = GetSystemMetrics(78);
+            let vh = GetSystemMetrics(79);
+            (vx + vw - 1, vy + vh - 1)
+        }
+    };
+    let req = CalloutRequest {
+        x: rx,
+        y: ry,
+        w: 0,
+        h: 0,
+        text: touchcursor_mcp::ask::format_ask_callout_text(question),
+        duration_ms: 0,
+        label: caller.to_string(),
+        anchor_hwnd: None,
+    };
+    show_callout_inner(req, Some(caller.to_string()));
+}
+
+pub(in crate::picker) unsafe fn close_ask_callout(caller: &str) {
+    let key = format!("ask:{}", caller);
+    let prev = CALLOUTS.lock().unwrap().remove(&key).map(|e| (e.bubble, e.frame));
+    if let Some((old, old_f)) = prev {
+        if old != 0 { DestroyWindow(old); }
+        if old_f != 0 { DestroyWindow(old_f); }
+    }
+}
+
+pub(in crate::picker) unsafe fn close_all_ask_callouts() {
+    let keys: Vec<String> = CALLOUTS
+        .lock()
+        .unwrap()
+        .keys()
+        .filter(|k| k.starts_with("ask:"))
+        .cloned()
+        .collect();
+    let mut pairs = Vec::new();
+    {
+        let mut map = CALLOUTS.lock().unwrap();
+        for k in keys {
+            if let Some(e) = map.remove(&k) {
+                pairs.push((e.bubble, e.frame));
+            }
+        }
+    }
+    for (h, f) in pairs {
+        if h != 0 { DestroyWindow(h); }
+        if f != 0 { DestroyWindow(f); }
+    }
+}
+
+unsafe fn show_callout_inner(req: CalloutRequest, ask_caller: Option<String>) {
     // 同じ人の既存があれば閉じてから (1人1個)
-    let key = if req.label.is_empty() { "agent".to_string() } else { req.label.clone() };
+    let display_label = if req.label.is_empty() { "agent".to_string() } else { req.label.clone() };
+    let key = match &ask_caller {
+        Some(c) => format!("ask:{}", c),
+        None => display_label.clone(),
+    };
     let prev = CALLOUTS.lock().unwrap().remove(&key).map(|e| (e.bubble, e.frame));
     if let Some((old, old_f)) = prev {
         if old != 0 { DestroyWindow(old); }
@@ -142,7 +212,7 @@ pub(in crate::picker) unsafe fn show_callout(req: CalloutRequest) {
     if hwnd == 0 {
         return;
     }
-    CALLOUT_DATA.lock().unwrap().insert(hwnd, (key.clone(), req.text.clone()));
+    CALLOUT_DATA.lock().unwrap().insert(hwnd, (display_label.clone(), req.text.clone(), ask_caller));
     let last_origin = req.anchor_hwnd
         .and_then(win32::window_rect)
         .map(|r| (r.left, r.top))
@@ -249,7 +319,7 @@ pub(in crate::picker) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u3
             // 呼び出し元の名前ラベル (なりすまし防止。空なら myu)
             SetTextColor(hdc, *shared().callout_color.lock().unwrap());
             let mut lr = win32::Rect { left: px(10), top: px(6), right: rc.right - px(28), bottom: px(24) };
-            let (lbl, _) = CALLOUT_DATA.lock().unwrap().get(&hwnd).cloned().unwrap_or_default();
+            let (lbl, _, _) = CALLOUT_DATA.lock().unwrap().get(&hwnd).cloned().unwrap_or_default();
             let label = wide(if lbl.is_empty() { "agent" } else { &lbl });
             DrawTextW(hdc, label.as_ptr(), -1, &mut lr, 0);
             SetTextColor(hdc, *shared().callout_text.lock().unwrap());
@@ -281,14 +351,14 @@ pub(in crate::picker) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u3
                 let _ = GetCursorPos(&mut pt);
                 let mut wr = win32::Rect::default();
                 GetWindowRect(hwnd, &mut wr);
-                *CALLOUT_DRAG.lock().unwrap() = Some((hwnd, pt.x - wr.left, pt.y - wr.top));
+                *CALLOUT_DRAG.lock().unwrap() = Some((hwnd, pt.x - wr.left, pt.y - wr.top, pt.x, pt.y));
                 SetCapture(hwnd);
             }
             0
         }
         WM_MOUSEMOVE => {
             let drag = *CALLOUT_DRAG.lock().unwrap();
-            if let Some((h, dx, dy)) = drag {
+            if let Some((h, dx, dy, _, _)) = drag {
                 if h == hwnd {
                     // 手動ドラッグした吹き出しは以降追従させない
                     // (強調枠だけが窓に追従する)
@@ -304,11 +374,29 @@ pub(in crate::picker) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u3
             0
         }
         WM_LBUTTONUP => {
-            let mut drag = CALLOUT_DRAG.lock().unwrap();
-            if drag.map(|(h, _, _)| h) == Some(hwnd) {
-                *drag = None;
-                drop(drag);
+            let drag_info = {
+                let mut drag = CALLOUT_DRAG.lock().unwrap();
+                if drag.map(|d| d.0) == Some(hwnd) {
+                    drag.take()
+                } else {
+                    None
+                }
+            };
+            if let Some((_, _, _, sx, sy)) = drag_info {
                 ReleaseCapture();
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                if (pt.x - sx).abs() < 5 && (pt.y - sy).abs() < 5 {
+                    let ask_caller = CALLOUT_DATA
+                        .lock()
+                        .unwrap()
+                        .get(&hwnd)
+                        .and_then(|d| d.2.clone());
+                    if let Some(caller) = ask_caller {
+                        let main = *MAIN_HWND.lock().unwrap();
+                        open_ask_dialog(main, Some(&caller));
+                    }
+                }
             }
             0
         }
@@ -316,7 +404,7 @@ pub(in crate::picker) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u3
             // キャプチャは既に移っているので ReleaseCapture は
             // 呼ばず状態だけ落とす (移った先を奪わないため)
             let mut drag = CALLOUT_DRAG.lock().unwrap();
-            if drag.map(|(h, _, _)| h) == Some(hwnd) {
+            if drag.map(|d| d.0) == Some(hwnd) {
                 *drag = None;
             }
             0
@@ -327,7 +415,7 @@ pub(in crate::picker) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u3
         }
         WM_DESTROY => {
             let mut drag = CALLOUT_DRAG.lock().unwrap();
-            if drag.map(|(h, _, _)| h) == Some(hwnd) {
+            if drag.map(|d| d.0) == Some(hwnd) {
                 *drag = None;
             }
             drop(drag);
@@ -344,7 +432,7 @@ pub(in crate::picker) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u3
 /// 平行移動・最小化・終了だけ (リサイズやスクロールは追わない)。
 /// 消去対象は Vec に集めてロック解放後に DestroyWindow する
 pub(in crate::picker) unsafe fn sync_callout_anchors() {
-    let dragging = CALLOUT_DRAG.lock().unwrap().map(|(h, _, _)| h);
+    let dragging = CALLOUT_DRAG.lock().unwrap().map(|d| d.0);
     let mut destroy: Vec<(Hwnd, Hwnd)> = Vec::new();
     let mut moves: Vec<(Hwnd, i32, i32)> = Vec::new();
     let mut visibility: Vec<(Hwnd, bool)> = Vec::new();

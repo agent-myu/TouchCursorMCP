@@ -33,6 +33,7 @@ pub(super) const WM_APP_PAIRING: u32 = 0x8000 + 10;
 pub(super) const WM_APP_REGION: u32 = 0x8000 + 11;
 pub(super) const WM_PAINT: u32 = 0x000F;
 pub(super) const WM_KEYDOWN: u32 = 0x0100;
+pub(super) const WM_CHAR: u32 = 0x0102;
 pub(super) const WM_SYSKEYDOWN: u32 = 0x0104;
 pub(super) const WM_MOUSEMOVE: u32 = 0x0200;
 pub(super) const WM_LBUTTONDOWN: u32 = 0x0201;
@@ -164,6 +165,16 @@ pub(super) const ID_PIN_ADD_SHARE: i32 = 323;
 pub(super) const ID_COLOR_WIDTH_LABEL: i32 = 324;
 pub(super) const ID_COLOR_WIDTH_EDIT: i32 = 325;
 pub(super) const ID_COLOR_WIDTH_SPIN: i32 = 326;
+/// F18: 持ち主入力ウィンドウ (TouchCursorMCPAskDlg) のコントロール ID
+pub(super) const ID_ASK_TARGET_LABEL: i32 = 340;
+pub(super) const ID_ASK_TARGET_COMBO: i32 = 341;
+pub(super) const ID_ASK_CALLER_TITLE: i32 = 342;
+pub(super) const ID_ASK_QUESTION_EDIT: i32 = 343;
+pub(super) const ID_ASK_REPLY_LABEL: i32 = 344;
+pub(super) const ID_ASK_REPLY_EDIT: i32 = 345;
+pub(super) const ID_ASK_SEND: i32 = 346;
+pub(super) const ID_ASK_DECLINE: i32 = 347;
+pub(super) const ID_ASK_DECLINE_ALL: i32 = 348;
 /// 設定タブ「×で閉じたらトレイに常駐する」チェック
 pub(super) const ID_CLOSE_TO_TRAY: i32 = 327;
 /// ホットキー入力待ち中の案内バナー (タブ非依存、入力待ちの
@@ -464,6 +475,8 @@ extern "system" {
     pub(super) fn KillTimer(hwnd: Hwnd, id: usize) -> i32;
     pub(super) fn RegisterHotKey(hwnd: Hwnd, id: i32, modifiers: u32, vk: u32) -> i32;
     pub(super) fn GetKeyState(vk: i32) -> i16;
+    pub(super) fn SetWindowLongPtrW(hwnd: Hwnd, index: i32, new_long: isize) -> isize;
+    pub(super) fn CallWindowProcW(prev: isize, hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize;
     pub(super) fn UnregisterHotKey(hwnd: Hwnd, id: i32) -> i32;
     pub(super) fn SetWindowPos(hwnd: Hwnd, after: Hwnd, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
     pub(super) fn SetLayeredWindowAttributes(hwnd: Hwnd, key: u32, alpha: u8, flags: u32) -> i32;

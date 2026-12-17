@@ -72,6 +72,10 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     if sh_dlg != 0 {
                         picker_apply_theme(sh_dlg);
                     }
+                    let ask_dlg = *ASK_HWND.lock().unwrap();
+                    if ask_dlg != 0 {
+                        picker_apply_theme(ask_dlg);
+                    }
                     return 0;
                 }
             }
@@ -140,6 +144,14 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             for req in take_callouts() {
                 show_callout(req);
             }
+            0
+        }
+        WM_APP_ASK_SYNC => {
+            handle_ask_sync(hwnd);
+            0
+        }
+        WM_APP_ASK_OPEN => {
+            open_ask_dialog(hwnd, None);
             0
         }
         WM_APP_PIN_CLEAR => {
@@ -995,6 +1007,10 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             let _ = shared().release_pressed_buttons();
             // 稼働中の mcp-shell ワーカーも終了時に確実に停止する
             shared().shell_manager.kill_all();
+            // F18: 終了時も待機中の ask ポーリングを解放し、入力窓を閉じる
+            let _ = shared().ask_queue.cancel_all_on_stop();
+            close_ask_dialog();
+            close_all_ask_callouts();
             // トレイ起動等で独立表示中のコマンド設定窓も終了時に確実に破棄する
             let sh_dlg = *SHELL_HWND.lock().unwrap();
             if sh_dlg != 0 {

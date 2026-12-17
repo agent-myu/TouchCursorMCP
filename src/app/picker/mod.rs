@@ -16,7 +16,7 @@ use crate::auth::pairing::begin_pairing_cooldown;
 use crate::state::{
     drain_log_queue, log_line, register_log_edit, register_log_wake, trim_log_edit,
     unregister_log_targets, PairStatus, Shared, UiaSnapshot, FLASH_REFUSAL,
-    take_callouts, CalloutRequest, UserPin, MAX_PINS, LOG_EDIT_HWND, WM_APP_CALLOUT, WM_APP_FLASH, WM_APP_LOG, WM_APP_PIN_CLEAR,
+    take_ask_ui_events, take_callouts, AskUiEvent, CalloutRequest, UserPin, MAX_PINS, LOG_EDIT_HWND, WM_APP_ASK_OPEN, WM_APP_ASK_SYNC, WM_APP_CALLOUT, WM_APP_FLASH, WM_APP_LOG, WM_APP_PIN_CLEAR,
 };
 use crate::trayicon;
 use crate::updater;
@@ -47,6 +47,7 @@ type Hwnd = isize;
 // 機能単位のサブモジュールへ分割 (振る舞い変更なし)。
 // 共有状態 (static 群) と共通ヘルパはこの mod.rs に置き、
 // サブモジュールは super::* で参照する
+mod ask_ui;
 mod layout;
 mod overlay;
 mod pairing_ui;
@@ -58,6 +59,7 @@ mod update_check;
 mod win_defs;
 mod wnd_proc;
 
+use ask_ui::*;
 use layout::*;
 use overlay::*;
 use pairing_ui::*;

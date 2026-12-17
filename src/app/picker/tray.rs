@@ -871,8 +871,11 @@ pub(super) const ID_TRAY_SHELL_SETTINGS: i32 = 9191;
 pub(super) unsafe fn stop_sharing(hwnd: Hwnd) {
     flash_reset(hwnd);
     close_callout();
+    close_all_ask_callouts();
     clear_all_pins();
     let s = shared();
+    let _ = s.ask_queue.cancel_all_on_stop();
+    close_ask_dialog();
     s.sharing.store(false, std::sync::atomic::Ordering::SeqCst);
     s.scope_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let released = s.release_pressed_buttons();
