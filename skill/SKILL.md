@@ -187,6 +187,19 @@ ready for click {hwnd, x: rel_x, y: rel_y}) and follow the
 window when it moves. Pins vanish when sharing stops or the
 scope changes, or when the owner clicks the pin badge;
 dragging the badge moves the pin and re-captures it),
+`ask {"question": "...", "timeout_ms": 55000}` (long-poll for owner
+text input — exposed in tools/list and callable only while sharing.
+`question` is optional, max 1000 chars; omit or leave empty to wait
+for owner-initiated text. `timeout_ms` defaults to 55000 and is capped
+at 120000; because MCP clients may time out sooner, use a shorter
+timeout_ms and re-poll when `status` is `"timeout"`. Returns
+`{"status": "answered" | "timeout" | "declined", "text", "waited_ms"}`
+— timeout is a normal response, not an error. One pending ask per
+caller; re-calling replaces the previous wait. Declining enforces a
+60-second cooldown for the same caller; stopping sharing interrupts
+pending asks immediately. The input window is excluded from
+screenshots and always blocked by the self-window guard even with F15
+on; the action log records only character counts, never content),
 `ui_text {"name": "..."}` (read one element's text via Text/Value
 pattern; password fields refused; read permission only)
 and `ui_invoke {"name": "...", "action": "invoke"}` (UI Automation —

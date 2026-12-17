@@ -41,7 +41,10 @@ Beyond the tools themselves, the owner and the agent can point at
 things for each other: the agent shows a **callout** (speech bubble +
 highlight frame) on the owner's screen, and the owner drops **pins**
 (point or rectangle) that the agent fetches with `get_pins`. Both
-follow their anchor window when it moves. UI Automation and
+follow their anchor window when it moves. The agent can also call **`ask`**
+(long-polling tool, exposed only while sharing) to prompt the owner
+for free-form text input via a dedicated screenshot-excluded dialog,
+paired with a Windows toast notification and a bottom-right callout. UI Automation and
 clipboard access sit behind separate owner checkboxes, off by
 default.
 
