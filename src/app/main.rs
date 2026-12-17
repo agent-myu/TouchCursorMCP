@@ -179,6 +179,7 @@ fn main() {
         region_overlay_hwnd: Mutex::new(0),
         autostart: Mutex::new(actual_autostart),
         shell_manager,
+        ask_queue: Arc::new(touchcursor_mcp::ask::AskQueue::new()),
         uia_view: Mutex::new(UiaViewState {
             seq: 0,
             snapshot: None,

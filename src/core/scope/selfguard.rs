@@ -249,6 +249,8 @@ mod tests {
         assert!(own_foreground_blocked(true, 1042, &[1042], false));
         // 承認ダイアログが前景 → 許可オンでも拒否
         assert!(own_foreground_blocked(true, 2000, &[1042], true));
+        // ask 入力窓も許可対象に入らないので F15 オンでも常時拒否
+        assert!(own_foreground_blocked(true, 2001, &[1042], true));
         // 他アプリが前景 → 拒否しない
         assert!(!own_foreground_blocked(false, 3000, &[1042], false));
     }

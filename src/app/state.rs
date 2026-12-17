@@ -214,6 +214,8 @@ pub struct Shared {
     pub autostart: Mutex<touchcursor_mcp::autostart::Autostart>,
     /// mcp-shell のワーカー・結果リングバッファ管理
     pub shell_manager: std::sync::Arc<crate::shell_jobs::ShellManager>,
+    /// F18: 持ち主入力ロングポーリング (`ask`) の待機キュー・クールダウン管理
+    pub ask_queue: std::sync::Arc<touchcursor_mcp::ask::AskQueue>,
 }
 
 /// ピンの上限。これを超えたら追加せず状態行で通知する
@@ -448,6 +450,62 @@ pub fn request_pin_clear() {
     let wake = *LOG_WAKE_HWND.lock().unwrap();
     if wake != 0 {
         let _ = win32::post_message(wake, WM_APP_PIN_CLEAR, 0, 0);
+    }
+}
+
+/// F18: ask 待機状態の変化を GUI へ知らせる通知 (WM_APP + 27)
+pub const WM_APP_ASK_SYNC: u32 = 0x8000 + 27;
+/// F18: トースト通知や callout のクリックで入力欄を前面化するための通知 (WM_APP + 28)
+pub const WM_APP_ASK_OPEN: u32 = 0x8000 + 28;
+
+#[allow(dead_code)]
+#[derive(Clone)]
+pub enum AskUiEvent {
+    Arrived { caller: String, question: String },
+    Finished { caller: String },
+    Sync,
+}
+
+static ASK_UI_EVENTS: Mutex<Vec<AskUiEvent>> = Mutex::new(Vec::new());
+
+fn post_ask_sync() {
+    let wake = *LOG_WAKE_HWND.lock().unwrap();
+    if wake != 0 {
+        let _ = win32::post_message(wake, WM_APP_ASK_SYNC, 0, 0);
+    }
+}
+
+pub fn request_ask_arrived(caller: String, question: String) {
+    ASK_UI_EVENTS
+        .lock()
+        .unwrap()
+        .push(AskUiEvent::Arrived { caller, question });
+    post_ask_sync();
+}
+
+pub fn request_ask_finished(caller: String) {
+    ASK_UI_EVENTS
+        .lock()
+        .unwrap()
+        .push(AskUiEvent::Finished { caller });
+    post_ask_sync();
+}
+
+pub fn request_ask_sync() {
+    ASK_UI_EVENTS.lock().unwrap().push(AskUiEvent::Sync);
+    post_ask_sync();
+}
+
+#[allow(dead_code)]
+pub fn take_ask_ui_events() -> Vec<AskUiEvent> {
+    std::mem::take(&mut *ASK_UI_EVENTS.lock().unwrap())
+}
+
+#[allow(dead_code)]
+pub fn request_ask_open() {
+    let wake = *LOG_WAKE_HWND.lock().unwrap();
+    if wake != 0 {
+        let _ = win32::post_message(wake, WM_APP_ASK_OPEN, 0, 0);
     }
 }
 

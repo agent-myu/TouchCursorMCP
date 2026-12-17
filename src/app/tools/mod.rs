@@ -2,6 +2,7 @@
 //! ツール本体はカテゴリ別モジュールに分け、ここは薄い
 //! ディスパッチャと共通ヘルパーだけを持つ。
 
+mod ask_tools;
 mod capture;
 mod keyboard;
 mod misc;
@@ -228,6 +229,7 @@ if name == "mouse_up" {
         "ui_text" => uia_tools::tool_ui_text(shared, &scope, name, args),
         "callout" => overlay_tools::tool_callout(shared, &scope, name, args),
         "get_pins" => overlay_tools::tool_get_pins(shared, &scope, name, args),
+        "ask" => ask_tools::tool_ask(shared, &scope, name, args),
         "clipboard_read" => misc::tool_clipboard_read(shared, &scope, name, args),
         "clipboard_write" => misc::tool_clipboard_write(shared, &scope, name, args),
         "batch" => misc::tool_batch(shared, &scope, name, args),
@@ -289,6 +291,19 @@ pub fn tools_list(shared: &Shared, caller: &crate::server::Caller) -> serde_json
              "inputSchema": s(serde_json::json!({"ops": {"type": "array", "items": {"type": "object", "properties": {"tool": {"type": "string"}, "args": {"type": "object"}}, "required": ["tool"]}}}), serde_json::json!(["ops"]))}
         ]
     });
+    // F18: ask は共有中のときだけ tools/list に出す (使えないツールの説明を毎ターン送らない)
+    if shared.sharing.load(std::sync::atomic::Ordering::SeqCst) {
+        if let Some(arr) = val.get_mut("tools").and_then(|v| v.as_array_mut()) {
+            arr.push(serde_json::json!({
+                "name": "ask",
+                "description": "Ask the owner a question or wait for owner input via long polling (available only while sharing). Optional question (max 1000 chars; omit or leave empty to simply wait for owner input). timeout_ms defaults to 55000 (55s) and is capped at 120000 (120s). Note: your MCP client's own request timeout may expire sooner, so use a shorter timeout_ms and re-poll on timeout. Returns {status: \"answered\" | \"timeout\" | \"declined\", text, waited_ms} (timeout is a normal response, not an error). Each caller has at most one pending ask (calling again replaces the previous wait). After being declined, further asks from the same caller are rejected for 60 seconds. Stopping sharing interrupts any pending ask immediately.",
+                "inputSchema": s(serde_json::json!({
+                    "question": {"type": "string"},
+                    "timeout_ms": {"type": "integer"}
+                }), serde_json::json!([]))
+            }));
+        }
+    }
     if let crate::server::Caller::Bearer { shell_user: Some(target), .. } = caller {
             shared.shell_manager.reload_config_if_changed();
             let cfg = shared.shell_manager.get_config();
