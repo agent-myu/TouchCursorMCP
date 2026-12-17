@@ -7,11 +7,13 @@
 mod capture;
 mod input;
 mod process;
+mod toast;
 mod window;
 
 pub use capture::*;
 pub use input::*;
 pub use process::*;
+pub use toast::*;
 pub use window::*;
 
 use std::ffi::c_void;

@@ -110,6 +110,7 @@ pub(super) unsafe fn handle_ask_sync(main_hwnd: Hwnd) {
             AskUiEvent::Arrived { caller, question } => {
                 newly_arrived = true;
                 show_ask_callout(&caller, &question);
+                win32::show_ask_toast(&caller, &question);
             }
             AskUiEvent::Finished { caller } => {
                 close_ask_callout(&caller);

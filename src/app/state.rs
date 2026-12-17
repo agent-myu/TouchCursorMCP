@@ -499,7 +499,6 @@ pub fn take_ask_ui_events() -> Vec<AskUiEvent> {
     std::mem::take(&mut *ASK_UI_EVENTS.lock().unwrap())
 }
 
-#[allow(dead_code)]
 pub fn request_ask_open() {
     let wake = *LOG_WAKE_HWND.lock().unwrap();
     if wake != 0 {
