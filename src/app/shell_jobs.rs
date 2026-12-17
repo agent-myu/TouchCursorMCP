@@ -327,11 +327,6 @@ impl ShellManager {
         q.iter().cloned().collect::<Vec<_>>().join("\r\n")
     }
 
-    #[allow(dead_code)]
-    pub fn active_count(&self) -> usize {
-        self.active_children.lock().unwrap().len()
-    }
-
     pub fn start_exec(
         self: &Arc<Self>,
         owner_key_id: &str,

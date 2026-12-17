@@ -16,7 +16,7 @@ use super::super::*;
 use super::sys::{
     apply_strict_key_acl, find_system_exe, invalidate_kh_cache,
     read_known_hosts_fingerprint_for_host_uncached, read_known_hosts_fingerprint_uncached,
-    run_hidden_cmd, run_hidden_cmd_timeout,
+    replace_file_with_backup, replace_key_pair_with_backup, run_hidden_cmd, run_hidden_cmd_timeout,
 };
 use super::{
     format_bound_target, get_edit_text, lv_selected_index, refresh_shell_window,
@@ -215,40 +215,13 @@ pub(super) unsafe fn handle_keygen(hwnd: Hwnd) {
 
     let bak_key = resolve_exe_relative(&format!("{}.bak", entry.key_file));
     let bak_pub = resolve_exe_relative(&format!("{}.pub.bak", entry.key_file));
-    let _ = std::fs::remove_file(&bak_key);
-    let _ = std::fs::remove_file(&bak_pub);
-    let had_old_key = key_path.exists();
-    let had_old_pub = pub_path.exists();
-    if had_old_key {
-        if let Err(e) = std::fs::rename(&key_path, &bak_key) {
-            let _ = std::fs::remove_file(&tmp_key);
-            let _ = std::fs::remove_file(&tmp_pub);
-            let msg = format!("旧秘密鍵の退避失敗: {}", e);
-            mgr.push_shell_log(&msg);
-            win32::error_box(hwnd, &msg, "TouchCursorMCP");
-            return;
-        }
-    }
-    if had_old_pub {
-        let _ = std::fs::rename(&pub_path, &bak_pub);
-    }
-    if let Err(e) = std::fs::rename(&tmp_key, &key_path) {
-        if had_old_key {
-            let _ = std::fs::rename(&bak_key, &key_path);
-        }
-        if had_old_pub {
-            let _ = std::fs::rename(&bak_pub, &pub_path);
-        }
-        let _ = std::fs::remove_file(&tmp_key);
-        let _ = std::fs::remove_file(&tmp_pub);
-        let msg = format!("秘密鍵の反映失敗: {}", e);
+    if let Err(msg) = replace_key_pair_with_backup(
+        &tmp_key, &tmp_pub, &key_path, &pub_path, &bak_key, &bak_pub,
+    ) {
         mgr.push_shell_log(&msg);
         win32::error_box(hwnd, &msg, "TouchCursorMCP");
         return;
     }
-    let _ = std::fs::rename(&tmp_pub, &pub_path);
-    let _ = std::fs::remove_file(&bak_key);
-    let _ = std::fs::remove_file(&bak_pub);
 
     let msg = format!("[リモート] 接続用の鍵を生成しました ({}): {}", tid, entry.key_file);
     log_line(&msg);
@@ -756,28 +729,11 @@ pub(super) unsafe fn handle_fetch_known_hosts(hwnd: Hwnd) {
         return;
     }
     let bak_kh = kh_path.with_extension("bak");
-    let _ = std::fs::remove_file(&bak_kh);
-    let had_old_kh = kh_path.exists();
-    if had_old_kh {
-        if let Err(e) = std::fs::rename(&kh_path, &bak_kh) {
-            let _ = std::fs::remove_file(&save_tmp);
-            let msg = format!("既存 known_hosts の退避失敗: {}", e);
-            mgr.push_shell_log(&msg);
-            win32::error_box(hwnd, &msg, "TouchCursorMCP");
-            return;
-        }
-    }
-    if let Err(e) = std::fs::rename(&save_tmp, &kh_path) {
-        if had_old_kh {
-            let _ = std::fs::rename(&bak_kh, &kh_path);
-        }
-        let _ = std::fs::remove_file(&save_tmp);
-        let msg = format!("known_hosts 反映失敗: {}", e);
+    if let Err(msg) = replace_file_with_backup(&save_tmp, &kh_path, &bak_kh, "known_hosts") {
         mgr.push_shell_log(&msg);
         win32::error_box(hwnd, &msg, "TouchCursorMCP");
         return;
     }
-    let _ = std::fs::remove_file(&bak_kh);
     invalidate_kh_cache();
     let msg = format!(
         "[リモート] ホスト鍵を固定しました ({}:{}): {}",

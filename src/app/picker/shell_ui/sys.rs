@@ -255,3 +255,69 @@ pub(super) fn apply_strict_key_acl(
     mgr.push_shell_log(&format!("ACL 設定・検証OK ({} + SYSTEM のみ): {}", sid, target_str));
     Ok(())
 }
+
+/// 一時ファイル (`tmp`) をバックアップ退避・ロールバック付きで `target` へ差し替える。
+pub(super) fn replace_file_with_backup(
+    tmp: &Path,
+    target: &Path,
+    bak: &Path,
+    label: &str,
+) -> Result<(), String> {
+    let _ = std::fs::remove_file(bak);
+    let had_old = target.exists();
+    if had_old {
+        if let Err(e) = std::fs::rename(target, bak) {
+            let _ = std::fs::remove_file(tmp);
+            return Err(format!("既存 {} の退避失敗: {}", label, e));
+        }
+    }
+    if let Err(e) = std::fs::rename(tmp, target) {
+        if had_old {
+            let _ = std::fs::rename(bak, target);
+        }
+        let _ = std::fs::remove_file(tmp);
+        return Err(format!("{} の反映失敗: {}", label, e));
+    }
+    let _ = std::fs::remove_file(bak);
+    Ok(())
+}
+
+/// 秘密鍵・公開鍵ペアをバックアップ退避・ロールバック付きで差し替える。
+pub(super) fn replace_key_pair_with_backup(
+    tmp_key: &Path,
+    tmp_pub: &Path,
+    key_path: &Path,
+    pub_path: &Path,
+    bak_key: &Path,
+    bak_pub: &Path,
+) -> Result<(), String> {
+    let _ = std::fs::remove_file(bak_key);
+    let _ = std::fs::remove_file(bak_pub);
+    let had_old_key = key_path.exists();
+    let had_old_pub = pub_path.exists();
+    if had_old_key {
+        if let Err(e) = std::fs::rename(key_path, bak_key) {
+            let _ = std::fs::remove_file(tmp_key);
+            let _ = std::fs::remove_file(tmp_pub);
+            return Err(format!("旧秘密鍵の退避失敗: {}", e));
+        }
+    }
+    if had_old_pub {
+        let _ = std::fs::rename(pub_path, bak_pub);
+    }
+    if let Err(e) = std::fs::rename(tmp_key, key_path) {
+        if had_old_key {
+            let _ = std::fs::rename(bak_key, key_path);
+        }
+        if had_old_pub {
+            let _ = std::fs::rename(bak_pub, pub_path);
+        }
+        let _ = std::fs::remove_file(tmp_key);
+        let _ = std::fs::remove_file(tmp_pub);
+        return Err(format!("秘密鍵の反映失敗: {}", e));
+    }
+    let _ = std::fs::rename(tmp_pub, pub_path);
+    let _ = std::fs::remove_file(bak_key);
+    let _ = std::fs::remove_file(bak_pub);
+    Ok(())
+}
