@@ -79,6 +79,17 @@ port could be exposed unintentionally.
 - Pairing is never accepted on the public port (`pair_request` /
   `pair_status` return JSON-RPC error -32000). Register keys via
   the tailnet (standard) port only.
+- Command execution (`exec` / `exec_result` / `exec_cancel`) exists
+  only on the public port, and only for a named token the owner
+  has bound to an execution target (`local` direct execution, or a
+  remote SSH target `user@host:port`); remote commands run as that
+  account (whose ACL is the ceiling) and local commands inherit
+  the app process's user privileges. The signed standard port
+  (8377) cannot run commands, so this skill's client never sees
+  the exec tools. If you are connected through the public port
+  with a bound token, `exec` takes only `command` — you cannot
+  choose the target — and returns either the finished result or
+  `running` + `job_id` to poll with `exec_result`.
 
 ## Pairing when command output is delayed: read the code from a log file
 

@@ -11,7 +11,7 @@ use touchcursor_mcp::uia;
 
 use touchcursor_mcp::update;
 
-use crate::config::{persist_auth, persist_bool_flag, persist_bind_port, persist_callout_colors, persist_frame_settings, persist_hotkey, persist_public_settings, persist_scope_settings};
+use crate::config::{persist_auth, persist_autostart, persist_bool_flag, persist_bind_port, persist_callout_colors, persist_frame_settings, persist_hotkey, persist_public_settings, persist_scope_settings};
 use crate::auth::pairing::begin_pairing_cooldown;
 use crate::state::{
     drain_log_queue, log_line, register_log_edit, register_log_wake, trim_log_edit,
@@ -50,6 +50,7 @@ type Hwnd = isize;
 mod overlay;
 mod pairing_ui;
 mod scope_ui;
+mod shell_ui;
 mod tray;
 mod update_check;
 mod wnd_proc;
@@ -57,7 +58,9 @@ mod wnd_proc;
 use overlay::*;
 use pairing_ui::*;
 use scope_ui::*;
+use shell_ui::*;
 use tray::*;
+pub use tray::{detect_autostart_actual, run_autostart_schtasks};
 use update_check::*;
 use wnd_proc::*;
 
@@ -171,6 +174,9 @@ const ID_SET_UPDATE: i32 = 251;
 const ID_SET_UPDATE_STATUS: i32 = 252;
 /// 「設定」タブの「Windows の起動時に自動で立ち上げる」チェック
 const ID_SET_AUTOSTART: i32 = 253;
+const ID_SET_AUTOSTART_USER: i32 = 335;
+const ID_SET_AUTOSTART_ADMIN: i32 = 336;
+const ID_SET_AUTOSTART_NOTE: i32 = 337;
 /// クリップボード読み取り / 書き込みの許可 (F4、設定タブ)
 const ID_CLIP_READ: i32 = 254;
 const ID_CLIP_WRITE: i32 = 255;
@@ -289,6 +295,10 @@ const ID_HK_EXEC_OPEN: i32 = 631;
 const ID_HK_EXEC_EXIT: i32 = 632;
 const ID_OPEN_LABEL: i32 = 633;
 const ID_OPEN_CHANGE: i32 = 634;
+/// 固定行 (コマンド設定...) の操作盤コントロール
+const ID_HK_ROW_SHELL_SETTINGS: i32 = 663;
+const ID_HK_EXEC_SHELL_SETTINGS: i32 = 664;
+const ID_HK_TRAY_SHELL_SETTINGS: i32 = 665;
 /// 操作タブの全コントロール (apply_tab の表示切替用)
 const HK_ALL_IDS: &[i32] = &[
     ID_HK_LEGEND_TRAY,
@@ -306,6 +316,7 @@ const HK_ALL_IDS: &[i32] = &[
     ID_HK_ROW_UIA_INVOKE, ID_HK_EXEC_UIA_INVOKE, ID_HK_TRAY_UIA_INVOKE,
     ID_HK_ROW_UIA_MIN, ID_HK_EXEC_UIA_MIN, ID_HK_TRAY_UIA_MIN,
     ID_HK_ROW_LOG, ID_HK_EXEC_LOG, ID_HK_TRAY_LOG,
+    ID_HK_ROW_SHELL_SETTINGS, ID_HK_EXEC_SHELL_SETTINGS, ID_HK_TRAY_SHELL_SETTINGS,
     ID_HK_ROW_OPEN, ID_HK_EXEC_OPEN, ID_HK_TRAY_OPEN, ID_OPEN_LABEL, ID_OPEN_CHANGE,
     ID_HK_ROW_EXIT, ID_HK_EXEC_EXIT, ID_HK_TRAY_EXIT,
 ];
@@ -329,6 +340,8 @@ const ID_KEY_MANUAL_ADD: i32 = 273;
 /// 公開タブ: 現在状態表示と再起動ボタン
 const ID_PUB_STATE: i32 = 274;
 const ID_PUB_RESTART: i32 = 275;
+const ID_PUB_SHELL_SETTINGS: i32 = 391;
+const ID_PUB_SHELL_ENABLED: i32 = 392;
 /// トレイメニューの項目 ID (WM_COMMAND ではなく TrackPopupMenu の
 /// 戻り値で受けるので、コントロール ID とは別枠でよい)
 const ID_TRAY_OPEN: i32 = 401;
@@ -771,54 +784,146 @@ unsafe extern "system" fn theme_collect_child(hwnd: Hwnd, lparam: isize) -> i32 
 /// テーマをまとめて差し替える、TC の settings_apply_theme と
 /// 同じ手順。TC はコントロールの HWND 一覧を保持しているが、
 /// ピッカーは ID で引く作りなので、対象は子窓の列挙で集める
+/// uxtheme.dll の非公開ダークモード API (Windows 10 1903+ / Windows 11) を
+/// 動的ロードして安全に呼ぶ。見つからない環境では何もしない (#30)。
+unsafe fn uxtheme_apply_dark_mode(hwnd: Hwnd, dark: bool, set_app_mode: bool) {
+    extern "system" {
+        fn LoadLibraryW(lp_lib_file_name: *const u16) -> isize;
+        fn GetProcAddress(h_module: isize, lp_proc_name: *const u8) -> *const std::ffi::c_void;
+    }
+    static UXTHEME_MOD: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+    let hmod = *UXTHEME_MOD.get_or_init(|| {
+        let name = wide("uxtheme.dll");
+        let h = GetModuleHandleW(name.as_ptr());
+        if h != 0 { h } else { LoadLibraryW(name.as_ptr()) }
+    });
+    if hmod == 0 {
+        return;
+    }
+    if set_app_mode {
+        // ordinal 135: SetPreferredAppMode(AllowDark = 1, Default = 0)
+        let p = GetProcAddress(hmod, 135usize as *const u8);
+        if !p.is_null() {
+            let f: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(p);
+            let _ = f(if dark { 1 } else { 0 });
+        }
+        // ordinal 136: FlushMenuThemes()
+        let p_flush = GetProcAddress(hmod, 136usize as *const u8);
+        if !p_flush.is_null() {
+            let f: unsafe extern "system" fn() = std::mem::transmute(p_flush);
+            f();
+        }
+    }
+    // ordinal 133: AllowDarkModeForWindow(HWND, BOOL)
+    let p = GetProcAddress(hmod, 133usize as *const u8);
+    if !p.is_null() {
+        let f: unsafe extern "system" fn(Hwnd, i32) -> i32 = std::mem::transmute(p);
+        let _ = f(hwnd, if dark { 1 } else { 0 });
+    }
+}
+
+unsafe fn window_class_name(hwnd: Hwnd) -> String {
+    extern "system" {
+        fn GetClassNameW(hwnd: Hwnd, lp_class_name: *mut u16, n_max_count: i32) -> i32;
+    }
+    let mut buf = [0u16; 64];
+    let n = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    if n <= 0 {
+        String::new()
+    } else {
+        String::from_utf16_lossy(&buf[..n as usize])
+    }
+}
+
 unsafe fn picker_apply_theme(hwnd: Hwnd) {
     let dark = system_dark_mode();
     let (bg, text) = theme_colors(dark);
+    uxtheme_apply_dark_mode(hwnd, dark, true);
     set_dark_titlebar(hwnd, dark);
-    let new_brush = CreateSolidBrush(bg);
     {
+        let mut colors = THEME_COLORS.lock().unwrap();
         let mut b = THEME_BRUSH.lock().unwrap();
-        if *b != 0 {
-            DeleteObject(*b);
+        if *b == 0 || *colors != (bg, text) {
+            let new_brush = CreateSolidBrush(bg);
+            if *b != 0 {
+                DeleteObject(*b);
+            }
+            *b = new_brush;
+            *colors = (bg, text);
         }
-        *b = new_brush;
     }
-    *THEME_COLORS.lock().unwrap() = (bg, text);
     // バナーは地より一段明るい (ライトでは薄黄) 色で目立たせる
     let (banner_bg, banner_text) = if dark {
         (0x0038_3838, 0x00FF_FFFF)
     } else {
         (0x00CC_F2FF, 0x0000_0000) // #FFF2CC / 黒
     };
-    let banner_brush = CreateSolidBrush(banner_bg);
     {
+        let mut colors = BANNER_COLORS.lock().unwrap();
         let mut b = BANNER_BRUSH.lock().unwrap();
-        if *b != 0 {
-            DeleteObject(*b);
+        if *b == 0 || *colors != (banner_bg, banner_text) {
+            let banner_brush = CreateSolidBrush(banner_bg);
+            if *b != 0 {
+                DeleteObject(*b);
+            }
+            *b = banner_brush;
+            *colors = (banner_bg, banner_text);
         }
-        *b = banner_brush;
     }
-    *BANNER_COLORS.lock().unwrap() = (banner_bg, banner_text);
-    let theme_name = if dark { wide("DarkMode_Explorer") } else { wide("") };
+    let theme_explorer = if dark { wide("DarkMode_Explorer") } else { wide("") };
+    let theme_cfd = if dark { wide("DarkMode_CFD") } else { wide("") };
+    let theme_items = if dark { wide("DarkMode_ItemsView") } else { wide("") };
     let mut all: Vec<Hwnd> = Vec::new();
     EnumChildWindows(hwnd, theme_collect_child as *const () as usize, &mut all as *mut Vec<Hwnd> as isize);
     for h in all {
-        // ラジオボタンは DarkMode_Explorer で文字が黒くなるため除外
         let id = GetDlgCtrlID(h);
-        if dark && [ID_RADIO_SCREEN, ID_RADIO_WINDOW, ID_RADIO_REGION, ID_RADIO_MONITOR].contains(&id) {
+        let cls = window_class_name(h);
+        // ラジオボタンは DarkMode_Explorer で文字が黒くなるため除外 (#31)
+        if dark
+            && [
+                ID_RADIO_SCREEN,
+                ID_RADIO_WINDOW,
+                ID_RADIO_REGION,
+                ID_RADIO_MONITOR,
+                ID_SET_AUTOSTART_USER,
+                ID_SET_AUTOSTART_ADMIN,
+            ]
+            .contains(&id)
+        {
             let empty = wide("");
             let _ = SetWindowTheme(hwnd_of(h), PCWSTR(empty.as_ptr()), PCWSTR(empty.as_ptr()));
+        } else if cls.eq_ignore_ascii_case("ComboBox") {
+            // ComboBox 本体は DarkMode_CFD、ドロップダウン (ComboLBox) は DarkMode_Explorer (#30)
+            uxtheme_apply_dark_mode(h, dark, false);
+            let _ = SetWindowTheme(hwnd_of(h), PCWSTR(theme_cfd.as_ptr()), PCWSTR::null());
+            let mut cbi = windows::Win32::UI::Controls::COMBOBOXINFO {
+                cbSize: std::mem::size_of::<windows::Win32::UI::Controls::COMBOBOXINFO>() as u32,
+                ..Default::default()
+            };
+            if windows::Win32::UI::Controls::GetComboBoxInfo(hwnd_of(h), &mut cbi).is_ok() {
+                let lb = cbi.hwndList.0 as Hwnd;
+                if lb != 0 {
+                    uxtheme_apply_dark_mode(lb, dark, false);
+                    let _ = SetWindowTheme(hwnd_of(lb), PCWSTR(theme_explorer.as_ptr()), PCWSTR::null());
+                }
+            }
+        } else if cls.eq_ignore_ascii_case("SysListView32") {
+            // ListView は WM_CTLCOLOR* を見ないので色とヘッダーテーマを直接送る (#30, #33)
+            uxtheme_apply_dark_mode(h, dark, false);
+            let _ = SetWindowTheme(hwnd_of(h), PCWSTR(theme_explorer.as_ptr()), PCWSTR::null());
+            SendMessageW(h, 0x1001, 0, bg as isize); // LVM_SETBKCOLOR
+            SendMessageW(h, 0x1026, 0, bg as isize); // LVM_SETTEXTBKCOLOR
+            SendMessageW(h, 0x1024, 0, text as isize); // LVM_SETTEXTCOLOR
+            let hdr = SendMessageW(h, 0x101F, 0, 0); // LVM_GETHEADER
+            if hdr != 0 {
+                uxtheme_apply_dark_mode(hdr, dark, false);
+                let _ = SetWindowTheme(hwnd_of(hdr), PCWSTR(theme_items.as_ptr()), PCWSTR::null());
+            }
         } else {
-            let _ = SetWindowTheme(hwnd_of(h), PCWSTR(theme_name.as_ptr()), PCWSTR::null());
+            uxtheme_apply_dark_mode(h, dark, false);
+            let _ = SetWindowTheme(hwnd_of(h), PCWSTR(theme_explorer.as_ptr()), PCWSTR::null());
         }
         InvalidateRect(h, std::ptr::null(), 1);
-    }
-    // ListView は WM_CTLCOLOR* を見ないので色を直接送る。
-    let lv = GetDlgItem(hwnd, ID_UIA_TABLE);
-    if lv != 0 {
-        SendMessageW(lv, 0x1001, 0, bg as isize); // LVM_SETBKCOLOR
-        SendMessageW(lv, 0x1026, 0, bg as isize); // LVM_SETTEXTBKCOLOR
-        SendMessageW(lv, 0x1024, 0, text as isize); // LVM_SETTEXTCOLOR
     }
     for id in [ID_NAMED_TOKEN_COPY] { let h = GetDlgItem(hwnd, id); if h != 0 { let f = CreateFontW(-px(16), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, wide("Segoe Fluent Icons").as_ptr()); SendMessageW(h, WM_SETFONT, f as usize, 1); } }
     InvalidateRect(hwnd, std::ptr::null(), 1);
@@ -877,6 +982,20 @@ pub fn run(shared: Arc<Shared>) {
             class_name: color_class_name.as_ptr(),
         };
         RegisterClassW(&color_cls);
+        let shell_class_name = wide("TouchCursorMCPShellDlg");
+        let shell_cls = WndClassW {
+            style: 0,
+            wnd_proc: shell_dialog_proc as *const () as usize,
+            cls_extra: 0,
+            wnd_extra: 0,
+            instance: GetModuleHandleW(std::ptr::null()),
+            icon: trayicon::window_icon(32),
+            cursor: LoadCursorW(0, 32512 as *const u16),
+            background: 0,
+            menu_name: std::ptr::null(),
+            class_name: shell_class_name.as_ptr(),
+        };
+        RegisterClassW(&shell_cls);
         let region_class_name = wide("TouchCursorMCPRegion");
         let region_cls = WndClassW {
             style: 0,
@@ -1214,6 +1333,9 @@ pub fn run(shared: Arc<Shared>) {
         let named_copy = child(hwnd, "BUTTON", "\u{e8c8}", 0, 340, 403, 44, 24, ID_NAMED_TOKEN_COPY);
         let icon_font2 = CreateFontW(-px(16), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, wide("Segoe Fluent Icons").as_ptr());
         SendMessageW(named_copy, WM_SETFONT, icon_font2 as usize, 1); EnableWindow(named_copy, 0);
+        // コマンド実行の全体スイッチ (#42) と別窓入口を公開タブ下段に置く
+        child(hwnd, "BUTTON", "コマンド実行を許可する", 0x00000003, 16, 442, 210, 22, ID_PUB_SHELL_ENABLED); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "コマンド設定...", 0, 234, 439, 150, 28, ID_PUB_SHELL_SETTINGS);
         // --- 「UIA」タブ ---
         // UIA の見出し。要素ツリーは画面に見えていない要素も
         // 対象になることを、見出しの注記で伝える。下の 2 つの
@@ -1341,12 +1463,12 @@ pub fn run(shared: Arc<Shared>) {
             // 行定義は tray.rs の OP_SECTIONS / OP_FIXED_ROWS
             // が単一ソース (トレイメニューも同じ定義から作る)
             // 凡例 (y=44、高さ15) と最初の節見出しが被らないよう
-            // 間隔を空ける (最下行の下端は 432 で状態行 y=486
+            // 間隔を空ける (最下行の下端は 452 で状態行 y=486
             // まで十分空く)
-            let mut y = 66;
+            let mut y = 62;
             for (sec_id, sec_name, rows) in OP_SECTIONS {
-                child(hwnd, "STATIC", sec_name, 0, 16, y, 368, 20, *sec_id);
-                y += 20;
+                child(hwnd, "STATIC", sec_name, 0, 16, y, 368, 18, *sec_id);
+                y += 18;
                 for (i, row) in rows.iter().enumerate() {
                     // 節の下の行はツリー記号でぶら下げる (操作盤の
                     // 表示だけ。トレイメニューの文言には付けない)
@@ -1363,7 +1485,7 @@ pub fn run(shared: Arc<Shared>) {
                         child(hwnd, "STATIC", &touchcursor_mcp::hotkey::display_hotkey(&hotkey_spec(row.hotkey_id)), 0, 239, y + 2, 95, 17, def.3);
                         child(hwnd, "BUTTON", "変更", 0, 338, y, 46, 20, def.4);
                     }
-                    y += 26;
+                    y += 24;
                 }
             }
             // 固定行 (ツリー記号なしでチェック＋行名を節の行に
@@ -1379,7 +1501,7 @@ pub fn run(shared: Arc<Shared>) {
                     child(hwnd, "STATIC", &touchcursor_mcp::hotkey::display_hotkey(&hotkey_spec(row.hotkey_id)), 0, 239, y + 2, 95, 17, def.3);
                     child(hwnd, "BUTTON", "変更", 0, 338, y, 46, 20, def.4);
                 }
-                y += 26;
+                y += 24;
             }
         }
         // --- 「設定」タブ ---
@@ -1408,17 +1530,18 @@ pub fn run(shared: Arc<Shared>) {
         // (TC の設定画面の行の並びに合わせる)
         child(hwnd, "STATIC", "", 0, 16, 98, 196, 42, ID_SET_UPDATE_STATUS);
         child(hwnd, "BUTTON", "更新を確認", 0, 220, 100, 164, 28, ID_SET_UPDATE);
-        child(hwnd, "BUTTON", "Windows の起動時に自動で立ち上げる", 0x00000003, 16, 152, 330, 22, ID_SET_AUTOSTART); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "Windows の起動時に自動で立ち上げる", 0x00000003, 16, 152, 368, 22, ID_SET_AUTOSTART); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "ユーザー権限で起動する", 0x00000009 | 0x00020000, 36, 178, 348, 22, ID_SET_AUTOSTART_USER); // BS_AUTORADIOBUTTON | WS_GROUP
+        child(hwnd, "BUTTON", "管理者権限で起動する", 0x00000009, 36, 202, 348, 22, ID_SET_AUTOSTART_ADMIN); // BS_AUTORADIOBUTTON
+        child(hwnd, "STATIC", "※管理者はタスクスケジューラ登録（登録・解除時に UAC）。\r\n　管理者起動時はローカルコマンド実行も管理者権限になります。", 0, 36, 226, 348, 40, ID_SET_AUTOSTART_NOTE);
         // ×でトレイ常駐 (単独モードのみ効く。お供モードでは
         // トレイが無いので現行どおり終了)
-        child(hwnd, "BUTTON", "×で閉じたらトレイに常駐する", 0x00000003, 16, 178, 330, 22, ID_CLOSE_TO_TRAY); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "×で閉じたらトレイに常駐する", 0x00000003, 16, 274, 330, 22, ID_CLOSE_TO_TRAY); // BS_AUTOCHECKBOX
         // 設定画面のエージェント操作を許す (F15、既定オフ)。
         // オン中は自窓ガードを設定窓等に対して解除するが、
         // 承認ダイアログは常時拒否、資格情報ボタンは無効化
-        child(hwnd, "BUTTON", "設定画面のエージェント操作を許す", 0x00000003, 16, 204, 368, 22, ID_ALLOW_SETTINGS_OP); // BS_AUTOCHECKBOX
-        if autostart_enabled() {
-            SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_SETCHECK as u32, 1, 0);
-        }
+        child(hwnd, "BUTTON", "設定画面のエージェント操作を許す", 0x00000003, 16, 300, 368, 22, ID_ALLOW_SETTINGS_OP); // BS_AUTOCHECKBOX
+        sync_autostart_ui(hwnd, *shared.autostart.lock().unwrap());
         // --- 状態行はタブの外 (窓の下部に固定) ---
         // 共有の状態も鍵操作のフィードバックもここ1か所に出す。
         // どちらのタブを見ていても常に読めるよう、apply_tab の
@@ -1471,6 +1594,9 @@ pub fn run(shared: Arc<Shared>) {
         if shared.public_enabled {
             SendMessageW(GetDlgItem(hwnd, ID_PUB_ENABLE), BM_SETCHECK as u32, 1, 0);
         }
+        if shared.shell_manager.is_enabled() {
+            SendMessageW(GetDlgItem(hwnd, ID_PUB_SHELL_ENABLED), BM_SETCHECK as u32, 1, 0);
+        }
         SetWindowTextW(
             GetDlgItem(hwnd, ID_PUB_PORT_EDIT),
             wide(&shared.public_port.to_string()).as_ptr(),
@@ -1522,8 +1648,8 @@ pub fn run(shared: Arc<Shared>) {
         }
         refresh_pair_button(hwnd);
         refresh_key_list(hwnd);
+        preselect_last_scope(hwnd); // 前回範囲を初期選択にする (apply_tab より先に済ませる: B1)
         apply_tab(hwnd); // 初期タブは「操作」(タブ番号0が既定選択)
-        preselect_last_scope(hwnd); // 前回範囲を初期選択にする
         picker_apply_theme(hwnd); // OS テーマを地・タイトルバー・全コントロールへ
         SetTimer(hwnd, 1, 1000, 0);
         SetTimer(hwnd, 2, 250, 0); // 赤枠とプレビュー枠の追随用
@@ -1551,4 +1677,14 @@ pub fn run(shared: Arc<Shared>) {
             DispatchMessageW(&msg);
         }
     }
+}
+
+pub(super) unsafe fn sync_autostart_ui(hwnd: Hwnd, mode: touchcursor_mcp::autostart::Autostart) {
+    use touchcursor_mcp::autostart::Autostart;
+    let on = mode != Autostart::Off;
+    set_check(hwnd, ID_SET_AUTOSTART, on);
+    set_check(hwnd, ID_SET_AUTOSTART_USER, mode != Autostart::Admin);
+    set_check(hwnd, ID_SET_AUTOSTART_ADMIN, mode == Autostart::Admin);
+    EnableWindow(GetDlgItem(hwnd, ID_SET_AUTOSTART_USER), if on { 1 } else { 0 });
+    EnableWindow(GetDlgItem(hwnd, ID_SET_AUTOSTART_ADMIN), if on { 1 } else { 0 });
 }

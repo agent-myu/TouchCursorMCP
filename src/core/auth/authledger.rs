@@ -23,6 +23,11 @@ pub struct TokenEntry {
     pub name: String,
     pub token_hash: String,
     pub added_at: String,
+    /// "manual" / "oauth" (旧台帳で省略された場合は "manual" 扱い)
+    pub source: String,
+    /// シェル実行時に SSH 接続する OS ユーザー名。
+    /// 省略・None はシェル実行不可
+    pub shell_user: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -83,10 +88,23 @@ pub fn parse(text: &str) -> Result<Ledger, String> {
         for t in tokens {
             let hash = t.get("token_hash").and_then(Value::as_str).unwrap_or("");
             if hash.is_empty() { continue; }
+            let src = t
+                .get("source")
+                .and_then(Value::as_str)
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("manual")
+                .to_string();
             ledger.tokens.push(TokenEntry {
                 name: t.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
                 token_hash: hash.to_string(),
                 added_at: t.get("added_at").and_then(Value::as_str).unwrap_or("").to_string(),
+                source: src,
+                shell_user: t
+                    .get("shell_user")
+                    .and_then(Value::as_str)
+                    .map(|x| x.trim().to_string())
+                    .filter(|x| crate::shell::is_valid_shell_target(x)),
             });
         }
     }
@@ -106,12 +124,26 @@ pub fn serialize(ledger: &Ledger) -> String {
             })
         })
         .collect();
+    let tokens: Vec<Value> = ledger
+        .tokens
+        .iter()
+        .map(|t| {
+            let mut obj = serde_json::Map::new();
+            obj.insert("name".into(), json!(t.name));
+            obj.insert("token_hash".into(), json!(t.token_hash));
+            obj.insert("added_at".into(), json!(t.added_at));
+            let src = if t.source.trim().is_empty() { "manual" } else { t.source.trim() };
+            obj.insert("source".into(), json!(src));
+            if let Some(u) = &t.shell_user {
+                obj.insert("shell_user".into(), json!(u));
+            }
+            Value::Object(obj)
+        })
+        .collect();
     let v = json!({
         "version": 1,
         "keys": keys,
-        "tokens": ledger.tokens.iter().map(|t| json!({
-            "name": t.name, "token_hash": t.token_hash, "added_at": t.added_at,
-        })).collect::<Vec<_>>(),
+        "tokens": tokens,
     });
     serde_json::to_string_pretty(&v).unwrap() + "\n"
 }
@@ -167,7 +199,22 @@ mod tests {
                 added_at: "2026-12-12T08:40:00+09:00".into(),
                 source: "manual".into(),
             }],
-            tokens: vec![TokenEntry { name: "agy".into(), token_hash: "def".into(), added_at: "".into() }],
+            tokens: vec![
+                TokenEntry {
+                    name: "agy".into(),
+                    token_hash: "def".into(),
+                    added_at: "".into(),
+                    source: "manual".into(),
+                    shell_user: Some("myu".into()),
+                },
+                TokenEntry {
+                    name: "claude".into(),
+                    token_hash: "abc".into(),
+                    added_at: "".into(),
+                    source: "oauth".into(),
+                    shell_user: None,
+                },
+            ],
         };
         assert_eq!(parse(&serialize(&l)).unwrap(), l);
     }
@@ -186,5 +233,38 @@ mod tests {
             format_added_at(1765584000),
             "2025-12-13T09:00:00+09:00"
         );
+    }
+
+    #[test]
+    fn shell_user_roundtrips_remote_local_and_legacy_targets() {
+        let mut ledger = Ledger::default();
+        for (name, target) in [
+            ("remote-v4", Some("myu@127.0.0.1:22")),
+            ("remote-v6", Some("myu@[::1]:2222")),
+            ("local-tok", Some("local")),
+            ("legacy-tok", Some("myu")),
+            ("none-tok", None),
+        ] {
+            ledger.tokens.push(TokenEntry {
+                name: name.into(),
+                token_hash: format!("hash-{}", name),
+                added_at: "2026-12-16T00:00:00Z".into(),
+                source: "manual".into(),
+                shell_user: target.map(str::to_string),
+            });
+        }
+        let raw = serialize(&ledger);
+        let parsed = parse(&raw).unwrap();
+        assert_eq!(parsed.tokens.len(), 5);
+        assert_eq!(parsed.tokens[0].shell_user.as_deref(), Some("myu@127.0.0.1:22"));
+        assert_eq!(parsed.tokens[1].shell_user.as_deref(), Some("myu@[::1]:2222"));
+        assert_eq!(parsed.tokens[2].shell_user.as_deref(), Some("local"));
+        assert_eq!(parsed.tokens[3].shell_user.as_deref(), Some("myu"));
+        assert_eq!(parsed.tokens[4].shell_user.as_deref(), None);
+
+        // 不正なターゲット文字列は読み込み時に落とされる
+        let tampered = raw.replace("myu@127.0.0.1:22", "-oProxyCommand=evil");
+        let parsed2 = parse(&tampered).unwrap();
+        assert_eq!(parsed2.tokens[0].shell_user, None);
     }
 }

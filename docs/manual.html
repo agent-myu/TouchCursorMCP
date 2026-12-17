@@ -161,6 +161,7 @@
     <a href="#operation">操作盤とホットキー</a>
     <a href="#auth">標準口とペアリング</a>
     <a href="#public">公開口・トークン・OAuth</a>
+    <a href="#shell">シェル実行（SSH）</a>
     <a href="#permissions">UIAとクリップボード</a>
     <a href="#callout-pin">吹き出しとピン</a>
     <a href="#log-settings">ログ・設定・トレイ</a>
@@ -173,7 +174,7 @@
       <div class="eyebrow">TouchCursorMCP manual</div>
       <h1>見せる範囲と、触れる範囲を<br>持ち主が決める</h1>
       <p class="lead">TouchCursorMCP は、AIエージェントが Windows PC の画面を取得し、キーボードとマウスを操作するための MCP サーバーです。エージェントが取得・操作できるのは、持ち主が選んだ共有範囲の中だけです。共有していない間は、画面取得も入力注入もできません。</p>
-      <p class="muted">対象は TouchCursorMCP v0.25 系です。画面例のチェック状態やホットキーは設定例で、実際の表示は持ち主の設定によって変わります。エージェント向けの運用メモは <a href="FOR-AI.md">FOR-AI.md</a> を参照してください。</p>
+      <p class="muted">対象は TouchCursorMCP v0.26 系です。画面例のチェック状態やホットキーは設定例で、実際の表示は持ち主の設定によって変わります。エージェント向けの運用メモは <a href="FOR-AI.md">FOR-AI.md</a> を参照してください。</p>
       <div class="cards">
         <div class="card"><strong>共有範囲で制限</strong>画面全体、1つの窓、矩形、モニタ1面から選びます。範囲外の窓の題名は返しません。</div>
         <div class="card"><strong>入口は2つ</strong>署名で入る標準口 8377 と、Bearer／OAuth で入る公開口 8378。どちらにも同じ共有範囲と許可設定が適用されます。</div>
@@ -300,6 +301,25 @@
       </figure>
     </section>
 
+    <section id="shell">
+      <h2>コマンド実行（ローカル／リモート SSH）</h2>
+      <p>コマンド実行は、公開口の名前付きトークンに実行先（ローカル、またはリモート SSH 接続先 <code>user@host:port</code>）を割り当てた場合だけ使える非対話コマンド実行です。実行には公開タブの「コマンド実行を許可する」（既定オフ）をオンにし、かつ対象トークンへ実行先を割り当てる必要があります。全体スイッチをオフにすると割り当てを残したまま即座に全実行を停止できます。画面共有とは独立しており、標準口（8377）の署名鍵からは実行できません。</p>
+      <ul>
+        <li><strong>リモート（SSH）</strong>：接続先（同一 PC の別アカウント・WSL2・別 PC）ごとに鍵とシェル種別（<code>powershell</code> / <code>pwsh</code> / <code>cmd</code> / <code>bash</code> / <code>sh</code>）を持てます。権限上限は接続先アカウントの ACL で決まります。</li>
+        <li><strong>ローカル</strong>：SSH や鍵なしで直接 <code>powershell</code> / <code>pwsh</code> / <code>cmd</code> を起動します。権限は TouchCursorMCP 本体プロセスと同一（管理者起動時は管理者権限）になるため、紐付け時に明示確認が出ます。</li>
+        <li>エージェント側が実行先を選ぶことはできません。トークンに割り当てた実行先だけがそのまま使われます。</li>
+        <li>実行はコマンド設定窓の「ログ」タブ（<code>[ローカル]</code> / <code>[リモート]</code> タグ付き）と監査ログ（<code>shell_audit.log</code>）に記録されます。失敗時は stderr の先頭も残ります。</li>
+      </ul>
+      <h3>セットアップ手順</h3>
+      <ol class="steps">
+        <li><strong>公開</strong> タブ・<strong>操作</strong> タブ、またはトレイメニューから「コマンド設定...」を開きます（設定窓は「ローカル」「リモート」「トークン」「ログ」の 4 タブ構成で、未割り当て時は「トークン」タブ、設定後は「ログ」タブが開きます）。</li>
+        <li><strong>ローカルを使う場合</strong>：「ローカル」タブでシェル（<code>powershell</code> / <code>pwsh</code> / <code>cmd</code>）を選び、「ローカルテスト (whoami)」で実行ユーザーと動作を確認します。</li>
+        <li><strong>リモート（SSH）を使う場合</strong>：「リモート」タブで <code>user@host:port</code>（ホスト省略時は <code>127.0.0.1:22</code>）とシェル種別を選んで追加し、①「鍵を生成」または「既存の鍵を選ぶ」→②「エージェント向け文面」（<code>restrict</code> 形式、<code>.pub</code> が無い場合は秘密鍵から自動再生成）→③「ホスト鍵を取得」（<code>ed25519</code> 限定）→④「接続テスト」の順に設定します。</li>
+        <li><strong>公開</strong> タブで名前付きトークンを発行してエージェント側へ渡し、「トークン」タブで対象トークンに実行先を割り当てたうえで、<strong>公開</strong> タブの「コマンド実行を許可する」をオンにすると即座に有効になります。<code>mcp-shell.ini</code> の手編集も再起動なしで自動反映されます。</li>
+      </ol>
+      <div class="warning"><strong>コマンド設定窓は持ち主だけが操作します。</strong>「設定画面のエージェント操作を許す」がオンでも、コマンド設定窓の中は操作できません。使わないトークンは割り当てを「なし」に戻してください。</div>
+    </section>
+
     <section id="permissions">
       <h2>UI Automation とクリップボード</h2>
       <h3>UI Automation</h3>
@@ -360,7 +380,7 @@
       <ul>
         <li>現在のバージョンとモードを確認できます。</li>
         <li>「更新を確認」で新しい版へ更新できます。RC版も対象にするかどうかを選べます。</li>
-        <li>Windows 起動時の自動起動、×で閉じたらトレイに常駐するかどうかを設定できます。</li>
+        <li>Windows 起動時の自動起動（オフ／ユーザー権限／管理者権限［タスクスケジューラ＋UAC］。管理者権限で起動するとコマンド実行のローカル権限も管理者になります）や、×で閉じたらトレイに常駐するかどうかを設定できます。</li>
         <li>「設定画面のエージェント操作を許す」をオンにすると、エージェントが設定窓自体を操作できるようになります。共有範囲の変更なども任せられますが、ペアリング／OAuth の承認ダイアログは常時拒否のままで、オン中は鍵・トークンまわりのボタンが無効化されます。既定はオフです。</li>
       </ul>
       <figure class="narrow">
@@ -379,7 +399,7 @@
 
     <section id="tools">
       <h2>エージェント側のツール</h2>
-      <p>エージェントが使えるツールは23個です。次の表は、共有範囲と許可を設定するときに、可能な操作を確認するための一覧です。</p>
+      <p>エージェントが使えるツールは23個で、シェル実行を有効にしトークンへ OS ユーザーを紐付けた場合だけ、追加で3個が現れます。次の表は、共有範囲と許可を設定するときに、可能な操作を確認するための一覧です。</p>
       <div class="table-wrap">
         <table>
           <thead><tr><th>分類</th><th>ツール</th><th>できること</th></tr></thead>
@@ -390,6 +410,7 @@
             <tr><td>要素</td><td><code>ui_list</code>、<code>ui_detail</code>、<code>ui_text</code>、<code>ui_invoke</code></td><td>UI Automation による要素の読み取りと直接操作。許可が必要</td></tr>
             <tr><td>指し示す</td><td><code>callout</code>、<code>get_pins</code></td><td>吹き出し表示と、持ち主が置いたピンの取得</td></tr>
             <tr><td>受け渡す</td><td><code>clipboard_read</code>、<code>clipboard_write</code></td><td>クリップボードの読み書き。許可が必要</td></tr>
+            <tr><td>実行する</td><td><code>exec</code>、<code>exec_result</code>、<code>exec_cancel</code></td><td>非対話コマンド実行（ローカル／リモート SSH）。公開口の割り当て済みトークンのみ</td></tr>
             <tr><td>まとめる</td><td><code>batch</code></td><td>入力系ツールだけを順に実行。失敗したらそこで停止</td></tr>
           </tbody>
         </table>
@@ -407,6 +428,7 @@
             <tr><td>ペアリングが受け付けられない</td><td>初回でなければ、認証タブで受け付けを開いてから120秒以内かを確認します。拒否・期限切れの直後は60秒待ってください。</td></tr>
             <tr><td>公開口につながらない</td><td>公開タブで有効化して再起動したか、名前付きトークンまたはOAuthのトークンが削除されていないか、転送設定が有効かを確認します。</td></tr>
             <tr><td>キャプチャがエラーになる</td><td>共有している窓が最小化されていないか確認してください。復元すると、再びキャプチャできます。</td></tr>
+            <tr><td>コマンド実行が拒否される／失敗する</td><td>トークンへの実行先割り当て、リモート接続時の公開鍵（authorized_keys）登録とホスト鍵の固定を確認します。コマンド設定窓の接続テストとログタブで、どこで止まっているかを確認できます。</td></tr>
             <tr><td>UIAやクリップボードが拒否される</td><td>対応する許可チェックがオフになっていないか確認します。UIA操作には読取の許可も必要です。</td></tr>
             <tr><td>ポート使用中と表示される</td><td>別の TouchCursorMCP が既に待ち受けている可能性があります。自動的に別のポートでは待ち受けないため、既存のプロセスを確認してください。</td></tr>
             <tr><td>文字入力が変換されてしまう</td><td>対象アプリのIME状態が影響します。長文を正確に入力する場合は、クリップボード書き込みを許可し、貼り付けてください。</td></tr>

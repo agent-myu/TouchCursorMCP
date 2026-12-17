@@ -30,14 +30,14 @@ pub(super) fn handle_preflight_and_discovery(
 // CORS プリフライト: ブラウザ上のクライアントが /oauth/* と
 // Discovery を叩く前の OPTIONS。認証は要らない (実リクエスト
 // 側で Bearer / 承認ダイアログが守る)
-if profile.bearer_required && req.method == "OPTIONS"
+if profile.is_public && req.method == "OPTIONS"
     && (req.path_only.starts_with("/oauth/") || req.path_only.starts_with("/.well-known/"))
 {
     respond_extra(stream, "204 No Content", b"", "text/plain",
         &format!("{}Access-Control-Max-Age: 600\r\n", CORS_HEADERS));
     return true;
 }
-if profile.bearer_required && req.method == "GET" && (req.path_only == "/.well-known/oauth-protected-resource" || req.path_only == "/.well-known/oauth-authorization-server") {
+if profile.is_public && req.method == "GET" && (req.path_only == "/.well-known/oauth-protected-resource" || req.path_only == "/.well-known/oauth-authorization-server") {
     // Host は base URL へそのまま埋め込むので、形を絞る
     let host = find_header(req.headers, "host").trim().to_string();
     if !touchcursor_mcp::netprofile::valid_host_header(&host) {
@@ -166,10 +166,11 @@ pub(super) fn handle_oauth(
         let digest = Sha256::digest(verifier.as_bytes());
         let calc = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest);
         if calc != entry.challenge { respond_cors(stream, "400 Bad Request", b"{\"error\":\"invalid_verifier\"}", "application/json"); return; }
-        let client_name = CLIENTS.lock().unwrap().as_ref().and_then(|m| m.get(&entry.client_id)).map(|c| c.name.clone()).unwrap_or_else(|| "oauth".into());
+        let raw_client_name = CLIENTS.lock().unwrap().as_ref().and_then(|m| m.get(&entry.client_id)).map(|c| c.name.clone()).unwrap_or_else(|| "oauth".into());
+        let client_name = touchcursor_mcp::shell::sanitize_token_name_brackets(&raw_client_name);
         let Some(token) = touchcursor_mcp::netprofile::generate_token() else { respond_cors(stream, "500 Internal Server Error", b"error", "text/plain"); return; };
         let hash = touchcursor_mcp::netprofile::hash_token(&token);
-        shared.tokens.lock().unwrap().push(touchcursor_mcp::authledger::TokenEntry { name: client_name, token_hash: hash, added_at: touchcursor_mcp::authledger::format_added_at(now() as i64) });
+        shared.tokens.lock().unwrap().push(touchcursor_mcp::authledger::TokenEntry { name: client_name, token_hash: hash, added_at: touchcursor_mcp::authledger::format_added_at(now() as i64), source: "oauth".into(), shell_user: None });
         let keys = shared.keys.lock().unwrap().clone();
         let toks = shared.tokens.lock().unwrap().clone();
         crate::config::persist_auth(&keys, &toks);

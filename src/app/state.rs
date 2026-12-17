@@ -210,6 +210,10 @@ pub struct Shared {
     /// 範囲選択オーバーレイの HWND (出ている間だけ)。F15 の
     /// 許可対象照合用 (範囲の囲い直しまで任せるため)
     pub region_overlay_hwnd: Mutex<i64>,
+    /// Windows 自動起動の現在状態 (オフ / ユーザー / 管理者、OS 実態を優先)
+    pub autostart: Mutex<touchcursor_mcp::autostart::Autostart>,
+    /// mcp-shell のワーカー・結果リングバッファ管理
+    pub shell_manager: std::sync::Arc<crate::shell_jobs::ShellManager>,
 }
 
 /// ピンの上限。これを超えたら追加せず状態行で通知する

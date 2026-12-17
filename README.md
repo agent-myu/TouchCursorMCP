@@ -23,6 +23,20 @@ checks, same 23 tools):
 
 ![8377 (standard port) and 8378 (public port)](docs/ports-8377-8378-en.webp)
 
+![Authentication and token overview](docs/auth-tokens-en.webp)
+
+Optionally, the owner can bind a named token on the public port
+to a **command execution** target — either **local** direct
+execution (`powershell` / `pwsh` / `cmd`, inheriting the app's
+own OS user privileges) or a **remote SSH** target
+(`user@host:port` with per-target key, shell, and `known_hosts`
+pinning). Only tokens with an assigned target expose
+`exec` / `exec_result` / `exec_cancel`; there are no permission
+profiles and the caller cannot choose the target. The standard
+port (8377, signed keys) cannot run commands. Setup lives in the
+Command Settings window (Local / Remote / Token / Log tabs);
+every run is recorded in the Log tab and `shell_audit.log`.
+
 Beyond the tools themselves, the owner and the agent can point at
 things for each other: the agent shows a **callout** (speech bubble +
 highlight frame) on the owner's screen, and the owner drops **pins**

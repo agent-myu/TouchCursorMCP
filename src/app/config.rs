@@ -28,6 +28,8 @@ pub struct Config {
     pub last_scope: Option<scope::SavedScope>,
     /// 起動時に前回の範囲で共有を自動開始するか (既定オフ)
     pub auto_start_scope: bool,
+    /// Windows ログオン時の自動起動 (off / user / admin)
+    pub autostart: touchcursor_mcp::autostart::Autostart,
     /// UI Automation の読み取り (ui_list / ui_detail) を有効にするか
     /// (既定オフ。ピッカーのチェックボックスで持ち主が切り替える)
     pub uia_enabled: bool,
@@ -143,6 +145,8 @@ last_scope_window_title=
 last_scope_rect=
 last_scope_monitor_index=
 auto_start_scope=0
+# Windows logon autostart: off / user (HKCU Run) / admin (Task Scheduler).
+autostart=off
 # uia_enabled=1 lets operators read UI Automation element trees
 # (ui_list / ui_detail). The trees include elements that are not
 # visible on screen (covered or scrolled out). Default 0; toggled
@@ -274,6 +278,7 @@ pub fn load_config() -> Config {
         frame_width: frame::DEFAULT_FRAME_WIDTH,
         last_scope: None,
         auto_start_scope: false,
+        autostart: touchcursor_mcp::autostart::Autostart::Off,
         uia_enabled: false,
         uia_invoke_enabled: false,
         uia_include_minimized: false,
@@ -363,6 +368,7 @@ pub fn load_config() -> Config {
             "last_scope_rect" => last_rect = Some(v.trim().to_string()),
             "last_scope_monitor_index" => last_monitor = Some(v.trim().to_string()),
             "auto_start_scope" => cfg.auto_start_scope = scope::parse_auto_start(v),
+            "autostart" => cfg.autostart = touchcursor_mcp::autostart::parse_autostart(v),
             "uia_enabled" => cfg.uia_enabled = uia::parse_uia_flag(v),
             "uia_invoke_enabled" => cfg.uia_invoke_enabled = uia::parse_uia_flag(v),
             "uia_include_minimized" => cfg.uia_include_minimized = uia::parse_uia_flag(v),
@@ -427,7 +433,7 @@ static INI_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// std::fs::rename は Windows では MoveFileEx の
 /// REPLACE_EXISTING に当たる。失敗したら一時ファイルを消す
 /// (呼び出し側は従来どおり結果を見ない)
-fn write_atomic(path: &std::path::Path, content: &str, tmp_ext: &str) -> std::io::Result<()> {
+pub fn write_atomic(path: &std::path::Path, content: &str, tmp_ext: &str) -> std::io::Result<()> {
     use std::io::Write;
     let tmp = path.with_extension(tmp_ext);
     let result = (|| -> std::io::Result<()> {
@@ -582,4 +588,67 @@ pub fn persist_hotkey(key: &str, spec: &str) {
 /// 変更時。uia_enabled / uia_invoke_enabled / show_console が共用)
 pub fn persist_bool_flag(key: &str, on: bool) {
     persist_ini_updates(&[(key, if on { "1".to_string() } else { "0".to_string() })]);
+}
+
+static SHELL_INI_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// mcp-shell.ini のファイルパス
+pub fn shell_ini_path() -> std::path::PathBuf {
+    exe_dir().join("mcp-shell.ini")
+}
+
+/// mcp-shell.ini を読み込む。無ければ既定内容で作成する。
+pub fn load_shell_config() -> touchcursor_mcp::shell::ShellConfig {
+    let _guard = SHELL_INI_LOCK.lock().unwrap();
+    let path = shell_ini_path();
+    if !path.exists() {
+        let _ = std::fs::write(&path, touchcursor_mcp::shell::DEFAULT_SHELL_INI);
+        crate::state::log_line(&format!("wrote default shell ini: {}", path.display()));
+    }
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    touchcursor_mcp::shell::parse_shell_ini(&text)
+}
+
+/// mcp-shell.ini を再読込し、読み込み時点のメタデータスタンプと組で返す (#46)。
+/// SHELL_INI_LOCK 下で stat + read を行うため、読込直後の外部編集を取りこぼさない。
+pub fn reload_shell_config_if_present(
+) -> Option<(touchcursor_mcp::shell::ShellConfig, Option<(Option<std::time::SystemTime>, u64)>)> {
+    let _guard = SHELL_INI_LOCK.lock().unwrap();
+    let path = shell_ini_path();
+    let stamp = std::fs::metadata(&path)
+        .ok()
+        .map(|m| (m.modified().ok(), m.len()));
+    let text = std::fs::read_to_string(&path).ok()?;
+    Some((touchcursor_mcp::shell::parse_shell_ini(&text), stamp))
+}
+
+/// コマンド実行の全体スイッチ (`shell_enabled`) を mcp-shell.ini に書き戻す (#42)。
+pub fn persist_shell_enabled(enabled: bool) {
+    let _guard = SHELL_INI_LOCK.lock().unwrap();
+    let path = shell_ini_path();
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|_| touchcursor_mcp::shell::DEFAULT_SHELL_INI.to_string());
+    let val = if enabled { "1".to_string() } else { "0".to_string() };
+    write_ini(&path, &ini::apply_updates(&text, &[("shell_enabled", val)]));
+}
+
+pub fn persist_autostart(mode: touchcursor_mcp::autostart::Autostart) {
+    persist_ini_updates(&[("autostart", mode.as_str().to_string())]);
+}
+
+pub fn persist_shell_local_shell(shell: &str) {
+    let _guard = SHELL_INI_LOCK.lock().unwrap();
+    let path = exe_dir().join("mcp-shell.ini");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|_| touchcursor_mcp::shell::DEFAULT_SHELL_INI.to_string());
+    write_ini(&path, &ini::apply_updates(&text, &[("local_shell", shell.to_string())]));
+}
+
+pub fn persist_shell_users(users: &[touchcursor_mcp::shell::ShellUserEntry]) {
+    let _guard = SHELL_INI_LOCK.lock().unwrap();
+    let path = exe_dir().join("mcp-shell.ini");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|_| touchcursor_mcp::shell::DEFAULT_SHELL_INI.to_string());
+    let updated = touchcursor_mcp::shell::apply_shell_users_to_ini(&text, users);
+    write_ini(&path, &updated);
 }

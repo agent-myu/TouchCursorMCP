@@ -130,3 +130,58 @@ pub fn local_datetime() -> String {
     }
 }
 
+
+/// 外部コマンド (`ssh-keyscan` / `ssh` / `icacls` / `cmd` 等) の stdout/stderr を
+/// 文字化けせずに String へ変換する (#28)。
+/// 1) OpenSSH が出す 8 進数エスケープ (`\202\273...`) を生バイトへ復元
+/// 2) 妥当な UTF-8 ならそのまま返す
+/// 3) UTF-8 でない場合は Windows の ANSI コードページ (CP_ACP: 日本語環境なら CP932) で変換する
+pub fn decode_console_bytes(raw: &[u8]) -> String {
+    let unescaped = touchcursor_mcp::shell::unescape_octal_bytes(raw);
+    if let Ok(s) = std::str::from_utf8(&unescaped) {
+        return s.to_string();
+    }
+    #[cfg(windows)]
+    {
+        extern "system" {
+            fn MultiByteToWideChar(
+                code_page: u32,
+                dw_flags: u32,
+                lp_multi_byte_str: *const u8,
+                cb_multi_byte: i32,
+                lp_wide_char_str: *mut u16,
+                cch_wide_char: i32,
+            ) -> i32;
+        }
+        const CP_ACP: u32 = 0;
+        if let Ok(len) = i32::try_from(unescaped.len()) {
+            if len > 0 {
+                unsafe {
+                    let needed = MultiByteToWideChar(
+                        CP_ACP,
+                        0,
+                        unescaped.as_ptr(),
+                        len,
+                        std::ptr::null_mut(),
+                        0,
+                    );
+                    if needed > 0 {
+                        let mut wide = vec![0u16; needed as usize];
+                        let written = MultiByteToWideChar(
+                            CP_ACP,
+                            0,
+                            unescaped.as_ptr(),
+                            len,
+                            wide.as_mut_ptr(),
+                            needed,
+                        );
+                        if written > 0 {
+                            return String::from_utf16_lossy(&wide[..written as usize]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&unescaped).into_owned()
+}

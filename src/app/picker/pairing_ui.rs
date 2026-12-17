@@ -171,7 +171,8 @@ pub(super) unsafe fn refresh_named_list(hwnd: Hwnd) {
     *NAMED_LIST_COUNT.lock().unwrap() = shared().tokens.lock().unwrap().len();
     SendMessageW(list, LB_RESETCONTENT as u32, 0, 0);
     for t in shared().tokens.lock().unwrap().iter() {
-        SendMessageW(list, LB_ADDSTRING as u32, 0, wide(&t.name).as_ptr() as isize);
+        let disp = touchcursor_mcp::shell::format_token_display_name(&t.name, t.shell_user.as_deref());
+        SendMessageW(list, LB_ADDSTRING as u32, 0, wide(&disp).as_ptr() as isize);
     }
 }
 

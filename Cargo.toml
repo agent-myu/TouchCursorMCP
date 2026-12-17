@@ -1,6 +1,6 @@
 [package]
 name = "touchcursor-mcp"
-version = "0.25.1"
+version = "0.26.0"
 edition = "2021"
 description = "MCP server that lets an agent see and operate this PC (screenshots, window capture, input injection) over an authenticated local HTTP endpoint."
 license = "MIT"
@@ -47,6 +47,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
+    "Win32_System_JobObjects",
     "Win32_System_Threading",
     "Win32_UI_Accessibility",
     "Win32_UI_Controls",

@@ -3,21 +3,31 @@
 
 use super::*;
 
-// ---------- 自動起動 (HKCU Run キー) ----------
+// ---------- 自動起動 (TC 同形: オフ / ユーザー=HKCU Run / 管理者=タスクスケジューラ) ----------
 
 const RUN_KEY_PATH: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const RUN_VALUE_NAME: &str = "TouchCursorMCP";
+const AUTOSTART_NAME: &str = "TouchCursorMCP";
+const CREATE_NO_WINDOW_FLAG: u32 = 0x0800_0000;
 
-/// 自動起動が登録されているか (Run キーに自分の値があるか)。
-/// 値の中身までは見ない (登録の有無がチェックの意味なので)
-pub(super) fn autostart_enabled() -> bool {
+fn schtasks_exe() -> std::path::PathBuf {
+    if let Ok(root) = std::env::var("SystemRoot") {
+        let p = std::path::PathBuf::from(root).join("System32").join("schtasks.exe");
+        if p.exists() {
+            return p;
+        }
+    }
+    std::path::PathBuf::from("schtasks.exe")
+}
+
+/// HKCU Run キーに TouchCursorMCP が登録されているか
+fn autostart_user_registered() -> bool {
     unsafe {
         let mut key = HKEY::default();
         let sub = wide(RUN_KEY_PATH);
         if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(sub.as_ptr()), None, KEY_QUERY_VALUE, &mut key) != ERROR_SUCCESS {
             return false;
         }
-        let name = wide(RUN_VALUE_NAME);
+        let name = wide(AUTOSTART_NAME);
         let mut len: u32 = 0;
         let rc = RegQueryValueExW(key, PCWSTR(name.as_ptr()), None, None, None, Some(&mut len));
         let _ = RegCloseKey(key);
@@ -25,12 +35,27 @@ pub(super) fn autostart_enabled() -> bool {
     }
 }
 
-/// 自動起動の登録/解除。登録値は自分の exe パス (空白を含む
-/// パスでも壊れないよう引用符で囲む)。管理者権限は不要
-/// (HKCU のため)。タスクスケジューラは使わない
-pub(super) fn set_autostart(on: bool) -> Result<(), String> {
-    // exe パスはキーを開く前に解決する (途中で ? で抜けると
-    // キーのハンドルを閉じ損ねるため)
+/// タスクスケジューラに TouchCursorMCP のログオンタスクが登録されているか
+fn autostart_admin_registered() -> bool {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new(schtasks_exe());
+    cmd.args(["/Query", "/TN", AUTOSTART_NAME])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW_FLAG);
+    cmd.status().map(|s| s.success()).unwrap_or(false)
+}
+
+/// OS の実態 (HKCU Run キー / タスクスケジューラ) から現在の自動起動状態を検出する
+pub fn detect_autostart_actual() -> touchcursor_mcp::autostart::Autostart {
+    touchcursor_mcp::autostart::resolve_autostart(
+        autostart_user_registered(),
+        autostart_admin_registered(),
+    )
+}
+
+fn set_user_run(on: bool) -> Result<(), String> {
     let exe_value = if on {
         let exe = std::env::current_exe()
             .map_err(|e| format!("実行ファイルのパスを取得できませんでした: {}", e))?;
@@ -55,20 +80,130 @@ pub(super) fn set_autostart(on: bool) -> Result<(), String> {
         if rc != ERROR_SUCCESS {
             return Err(format!("自動起動の設定（レジストリ）を開けませんでした（{}）", rc.0));
         }
-        let name = wide(RUN_VALUE_NAME);
+        let name = wide(AUTOSTART_NAME);
         let result = if let Some(value) = &exe_value {
             let bytes = std::slice::from_raw_parts(value.as_ptr() as *const u8, value.len() * 2);
             let rc = RegSetValueExW(key, PCWSTR(name.as_ptr()), None, REG_SZ, Some(bytes));
             if rc == ERROR_SUCCESS { Ok(()) } else { Err(format!("登録に失敗しました（{}）", rc.0)) }
         } else {
             let rc = RegDeleteValueW(key, PCWSTR(name.as_ptr()));
-            // 値が無い (ERROR_FILE_NOT_FOUND = 2) のは解除済み
-            // ということなので成功扱い
             if rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND { Ok(()) } else { Err(format!("解除に失敗しました（{}）", rc.0)) }
         };
         let _ = RegCloseKey(key);
         result
     }
+}
+
+/// schtasks を実行する (--autostart-admin 昇格ヘルパー本体)。
+/// 任意バイナリの特権タスク登録踏み台を防ぐため、外部引数は受けず常に自分自身の current_exe() を登録する。
+pub fn run_autostart_schtasks(on: bool) -> i32 {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new(schtasks_exe());
+    if on {
+        let Ok(exe_path) = std::env::current_exe() else {
+            return 2;
+        };
+        let exe = exe_path.to_string_lossy();
+        if !touchcursor_mcp::autostart::is_safe_autostart_exe_path(&exe) {
+            return 2;
+        }
+        let tr = format!("\"{}\"", exe.trim());
+        cmd.args(["/Create", "/SC", "ONLOGON", "/TN", AUTOSTART_NAME, "/TR", &tr, "/RL", "HIGHEST", "/F"]);
+    } else {
+        cmd.args(["/Delete", "/TN", AUTOSTART_NAME, "/F"]);
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW_FLAG);
+    match cmd.status() {
+        Ok(s) => s.code().unwrap_or(1),
+        Err(_) => 1,
+    }
+}
+
+/// 自分自身を UAC 昇格で起動し、タスクスケジューラ登録/解除を行って待つ
+fn elevate_autostart(on: bool) -> Result<(), String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+
+    let exe_path = std::env::current_exe()
+        .map_err(|e| format!("実行ファイルのパスを取得できませんでした: {}", e))?;
+    let exe = exe_path.to_string_lossy().into_owned();
+    if !touchcursor_mcp::autostart::is_safe_autostart_exe_path(&exe) {
+        return Err("実行ファイルのパスに使用できない文字が含まれています".into());
+    }
+    let file = wide(&exe);
+    let verb = wide("runas");
+    let params = wide(&format!(
+        "--autostart-admin {}",
+        if on { "on" } else { "off" }
+    ));
+    let mut sei = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(params.as_ptr()),
+        nShow: 0, // SW_HIDE
+        ..Default::default()
+    };
+    unsafe {
+        if ShellExecuteExW(&mut sei).is_err() || sei.hProcess.is_invalid() {
+            return Err("UAC 昇格がキャンセルされたか起動に失敗しました".into());
+        }
+        let waited = WaitForSingleObject(sei.hProcess, 30_000);
+        if waited != WAIT_OBJECT_0 {
+            let _ = CloseHandle(sei.hProcess);
+            return Err("タスクスケジューラの変更がタイムアウトしました".into());
+        }
+        let mut code: u32 = 1;
+        let _ = GetExitCodeProcess(sei.hProcess, &mut code);
+        let _ = CloseHandle(sei.hProcess);
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(format!("タスクスケジューラの変更に失敗しました（終了コード {}）", code))
+        }
+    }
+}
+
+/// 自動起動の登録状態を old から new へ移す (TC と同形の先作り→旧削除→失敗時復旧)。
+pub(super) fn apply_autostart(
+    old: touchcursor_mcp::autostart::Autostart,
+    new: touchcursor_mcp::autostart::Autostart,
+) -> Result<(), String> {
+    use touchcursor_mcp::autostart::Autostart;
+    if old == new {
+        return Ok(());
+    }
+    let added = match new {
+        Autostart::User => set_user_run(true),
+        Autostart::Admin => elevate_autostart(true),
+        Autostart::Off => Ok(()),
+    };
+    added?;
+    let removed = match old {
+        Autostart::User => set_user_run(false),
+        Autostart::Admin => elevate_autostart(false),
+        Autostart::Off => Ok(()),
+    };
+    if let Err(e) = removed {
+        // 新旧の二重登録を避けるため、新しい登録だけ戻す
+        match new {
+            Autostart::User => {
+                let _ = set_user_run(false);
+            }
+            Autostart::Admin => {
+                let _ = elevate_autostart(false);
+            }
+            Autostart::Off => {}
+        }
+        return Err(e);
+    }
+    Ok(())
 }
 
 // ---------- トレイ (単独モードのみ) ----------
@@ -230,6 +365,7 @@ pub(super) const OP_SECTIONS: &[(i32, &str, &[OpRow])] = &[
 
 /// トレイ固定表示の行 (操作盤では実行ボタンも押せる)
 pub(super) const OP_FIXED_ROWS: &[OpRow] = &[
+    OpRow { name: "コマンド設定...", mark_id: 0, row_id: ID_HK_ROW_SHELL_SETTINGS, exec_id: ID_HK_EXEC_SHELL_SETTINGS, tray_id: ID_HK_TRAY_SHELL_SETTINGS, tray_key: "", hotkey_id: 0, tray_cmd: ID_TRAY_SHELL_SETTINGS },
     OpRow { name: "共有の設定を開く", mark_id: 0, row_id: ID_HK_ROW_OPEN, exec_id: ID_HK_EXEC_OPEN, tray_id: ID_HK_TRAY_OPEN, tray_key: "", hotkey_id: HOTKEY_ID_OPEN, tray_cmd: ID_TRAY_OPEN },
     OpRow { name: "終了", mark_id: 0, row_id: ID_HK_ROW_EXIT, exec_id: ID_HK_EXEC_EXIT, tray_id: ID_HK_TRAY_EXIT, tray_key: "", hotkey_id: 0, tray_cmd: ID_TRAY_EXIT },
 ];
@@ -253,6 +389,7 @@ pub(super) fn op_exec_text(exec_id: i32) -> String {
         return if on { "オン".into() } else { "オフ".into() };
     }
     match exec_id {
+        ID_HK_EXEC_SHELL_SETTINGS => "開く".into(),
         ID_HK_EXEC_OPEN => "開く".into(),
         ID_HK_EXEC_EXIT => "終了".into(),
         _ => "実行".into(),
@@ -526,6 +663,11 @@ pub(super) unsafe fn sync_operation_ui(hwnd: Hwnd) {
             }
         }
     }
+    for row in OP_FIXED_ROWS {
+        if op_toggle_value(row.exec_id).is_some() {
+            SetWindowTextW(GetDlgItem(hwnd, row.exec_id), wide(&op_exec_text(row.exec_id)).as_ptr());
+        }
+    }
     // 共有中限定の行は共有外ではグレーアウト (トレイと一致)
     EnableWindow(GetDlgItem(hwnd, ID_HK_EXEC_START), if sharing { 0 } else { 1 });
     EnableWindow(GetDlgItem(hwnd, ID_HK_EXEC_STOP), if sharing { 1 } else { 0 });
@@ -536,7 +678,7 @@ pub(super) unsafe fn sync_operation_ui(hwnd: Hwnd) {
     EnableWindow(GetDlgItem(hwnd, ID_HK_EXEC_UIA_MIN), if uia_on { 1 } else { 0 });
 }
 
-unsafe fn set_check(hwnd: Hwnd, id: i32, on: bool) {
+pub(super) unsafe fn set_check(hwnd: Hwnd, id: i32, on: bool) {
     SendMessageW(GetDlgItem(hwnd, id), BM_SETCHECK as u32, if on { 1 } else { 0 }, 0);
 }
 
@@ -646,7 +788,9 @@ pub(super) unsafe fn set_close_to_tray(hwnd: Hwnd, on: bool) {
 /// ペアリング受付は、承認ダイアログ自体は常時拒否でも、
 /// 受付を開くこと自体が資格情報発行の入口になるため含める。
 /// トークンのコピーは、発行済み平文をクリップボードへ
-/// 出す経路になるため含める
+/// 出す経路になるため含める。コマンド設定ボタンは含めない:
+/// 設定窓自体が F15 対象外で中は操作できず、開いて見る
+/// だけなら持ち主の不便の方が大きい (トレイからも開ける)
 pub(super) const CREDENTIAL_BUTTON_IDS: &[i32] = &[
     ID_PAIR,
     ID_KEY_DELETE,
@@ -654,6 +798,7 @@ pub(super) const CREDENTIAL_BUTTON_IDS: &[i32] = &[
     ID_NAMED_ADD,
     ID_NAMED_DELETE,
     ID_NAMED_TOKEN_COPY,
+    ID_PUB_SHELL_ENABLED,
 ];
 
 /// F15 の現在値を UI へ反映する: 設定タブのチェック、
@@ -686,6 +831,7 @@ pub(super) unsafe fn apply_settings_operation_ui(hwnd: Hwnd) {
     let tab = current_tab(hwnd);
     ShowWindow(GetDlgItem(hwnd, ID_AUTH_NOTICE), if on && tab == TAB_AUTH as isize { 5 } else { 0 });
     ShowWindow(GetDlgItem(hwnd, ID_PUB_NOTICE), if on && tab == TAB_PUBLIC as isize { 5 } else { 0 });
+    refresh_shell_window_if_open();
 }
 
 pub(super) unsafe fn set_allow_settings_operation(hwnd: Hwnd, on: bool) {
@@ -720,6 +866,8 @@ pub(super) unsafe fn region_select_action() {
 
 /// 共有を止める (ボタン・トレイ・キルスイッチで共用)。
 /// ホットキーは常時登録なのでここでは外さない
+pub(super) const ID_TRAY_SHELL_SETTINGS: i32 = 9191;
+
 pub(super) unsafe fn stop_sharing(hwnd: Hwnd) {
     flash_reset(hwnd);
     close_callout();
@@ -809,14 +957,26 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
     }
 
     // 固定行も行定義から文言とホットキー表記を作る
-    let open_row = &OP_FIXED_ROWS[0];
+    let open_row = OP_FIXED_ROWS
+        .iter()
+        .find(|r| r.tray_cmd == ID_TRAY_OPEN)
+        .unwrap();
     let mut open_label = open_row.name.to_string();
     let open_spec = hotkey_spec(open_row.hotkey_id);
     if !open_spec.trim().is_empty() {
         open_label = format!("{} ({})", open_label, touchcursor_mcp::hotkey::display_hotkey(&open_spec));
     }
+    let shell_settings_row = OP_FIXED_ROWS
+        .iter()
+        .find(|r| r.tray_cmd == ID_TRAY_SHELL_SETTINGS)
+        .unwrap();
+    let exit_row = OP_FIXED_ROWS
+        .iter()
+        .find(|r| r.tray_cmd == ID_TRAY_EXIT)
+        .unwrap();
+    AppendMenuW(menu, 0, ID_TRAY_SHELL_SETTINGS as usize, wide(shell_settings_row.name).as_ptr());
     AppendMenuW(menu, 0, ID_TRAY_OPEN as usize, wide(&open_label).as_ptr());
-    AppendMenuW(menu, 0, ID_TRAY_EXIT as usize, wide("終了").as_ptr());
+    AppendMenuW(menu, 0, ID_TRAY_EXIT as usize, wide(exit_row.name).as_ptr());
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
     SetForegroundWindow(hwnd);
@@ -853,8 +1013,12 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
             let on = !*shared().show_console.lock().unwrap();
             set_console_shown(hwnd, on);
         }
+        ID_TRAY_SHELL_SETTINGS => {
+            open_shell_settings_window(hwnd, false);
+        }
         ID_TRAY_EXIT => {
             shared().sharing.store(false, std::sync::atomic::Ordering::SeqCst);
+            shared().shell_manager.kill_all();
             tray_remove(hwnd);
             DestroyWindow(hwnd);
         }

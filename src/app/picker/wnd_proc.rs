@@ -68,6 +68,10 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 }
                 if String::from_utf16_lossy(&s) == "ImmersiveColorSet" {
                     picker_apply_theme(hwnd);
+                    let sh_dlg = *SHELL_HWND.lock().unwrap();
+                    if sh_dlg != 0 {
+                        picker_apply_theme(sh_dlg);
+                    }
                     return 0;
                 }
             }
@@ -106,7 +110,8 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             // 止める／ピンは何もしない
             match w as i32 {
                 HOTKEY_ID_KILL => {
-                    if shared().sharing.load(std::sync::atomic::Ordering::Relaxed) {
+                    let was_sharing = shared().sharing.load(std::sync::atomic::Ordering::Relaxed);
+                    if was_sharing {
                         log_line("kill hotkey pressed");
                         stop_sharing(hwnd);
                     }
@@ -295,6 +300,13 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 // UIA の取得状態 (RPC / 手動) が変わっていたら
                 // 「UIA」タブの表へ反映する
                 sync_uia_view(hwnd);
+                // 公開タブ表示中、mcp-shell.ini の手編集があれば全体スイッチへ追従する (#46)
+                if current_tab(hwnd) == TAB_PUBLIC as isize
+                    && shared().shell_manager.reload_config_if_changed()
+                {
+                    set_check(hwnd, ID_PUB_SHELL_ENABLED, shared().shell_manager.is_enabled());
+                    refresh_shell_window_if_open();
+                }
                 // 通知を取りこぼしても、保留中の要求があればダイアログを出す
                 let pending = {
                     let s = shared();
@@ -582,23 +594,44 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         std::thread::spawn(move || run_update_check(hwnd));
                     }
                 }
-                ID_SET_AUTOSTART => {
-                    // 自動起動 (HKCU Run) の切り替え。レジストリ
-                    // の状態そのものが設定なので ini には書かない。
-                    // 失敗したらチェックを実態へ戻す
+                ID_SET_AUTOSTART | ID_SET_AUTOSTART_USER | ID_SET_AUTOSTART_ADMIN => {
+                    use touchcursor_mcp::autostart::Autostart;
                     let on = SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_GETCHECK as u32, 0, 0) == 1;
-                    match set_autostart(on) {
-                        Ok(()) => {
-                            log_line(&format!(
-                                "autostart at logon: {}",
-                                if on { "enabled" } else { "disabled" }
-                            ));
-                        }
-                        Err(e) => {
-                            log_line(&format!("autostart change failed: {}", e));
-                            let actual = autostart_enabled();
-                            SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART), BM_SETCHECK as u32, if actual { 1 } else { 0 }, 0);
-                            set_status(hwnd, "自動起動の変更に失敗しました");
+                    let is_admin = SendMessageW(GetDlgItem(hwnd, ID_SET_AUTOSTART_ADMIN), BM_GETCHECK as u32, 0, 0) == 1;
+                    let target = if !on {
+                        Autostart::Off
+                    } else if is_admin {
+                        Autostart::Admin
+                    } else {
+                        Autostart::User
+                    };
+                    let cur = *shared().autostart.lock().unwrap();
+                    if target == cur {
+                        sync_autostart_ui(hwnd, cur);
+                    } else {
+                        match apply_autostart(cur, target) {
+                            Ok(()) => {
+                                *shared().autostart.lock().unwrap() = target;
+                                persist_autostart(target);
+                                sync_autostart_ui(hwnd, target);
+                                log_line(&format!("autostart at logon: {}", target.as_str()));
+                                set_status(
+                                    hwnd,
+                                    match target {
+                                        Autostart::Off => "自動起動をオフにしました",
+                                        Autostart::User => "自動起動をユーザー権限で登録しました",
+                                        Autostart::Admin => "自動起動を管理者権限で登録しました",
+                                    },
+                                );
+                            }
+                            Err(e) => {
+                                log_line(&format!("autostart change failed: {}", e));
+                                let actual = detect_autostart_actual();
+                                *shared().autostart.lock().unwrap() = actual;
+                                persist_autostart(actual);
+                                sync_autostart_ui(hwnd, actual);
+                                set_status(hwnd, "自動起動の変更に失敗しました");
+                            }
                         }
                     }
                 }
@@ -694,6 +727,9 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     let on = !*shared().show_console.lock().unwrap();
                     set_console_shown(hwnd, on);
                 }
+                ID_HK_EXEC_SHELL_SETTINGS => {
+                    open_shell_settings_window(hwnd, true);
+                }
                 ID_HK_EXEC_OPEN => {
                     open_picker_tab(hwnd, TAB_OPERATION);
                 }
@@ -757,11 +793,11 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     let mut buf = [0u16; 128];
                     let n = GetWindowTextW(GetDlgItem(hwnd, ID_NAMED_NAME), buf.as_mut_ptr(), 128);
                     let name = String::from_utf16_lossy(&buf[..n.max(0) as usize]).trim().to_string();
-                    if name.is_empty() { set_status(hwnd, "名前を入れてください"); return 0; }
+                    if let Err(msg) = touchcursor_mcp::shell::validate_token_name(&name) { set_status(hwnd, msg); return 0; }
                     if shared().tokens.lock().unwrap().iter().any(|t| t.name == name) { set_status(hwnd, "同じ名前があります"); return 0; }
                     if let Some(token) = netprofile::generate_token() {
                         let hash = netprofile::hash_token(&token);
-                        shared().tokens.lock().unwrap().push(touchcursor_mcp::authledger::TokenEntry { name, token_hash: hash, added_at: touchcursor_mcp::authledger::format_added_at(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)) });
+                        shared().tokens.lock().unwrap().push(touchcursor_mcp::authledger::TokenEntry { name, token_hash: hash, added_at: touchcursor_mcp::authledger::format_added_at(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)), source: "manual".into(), shell_user: None });
                         persist_current_auth();
                         SetWindowTextW(GetDlgItem(hwnd, ID_NAMED_TOKEN_EDIT), wide(&token).as_ptr()); EnableWindow(GetDlgItem(hwnd, ID_NAMED_TOKEN_COPY), 1);
                         refresh_named_list(hwnd); set_status(hwnd, "名前付きトークンを発行しました");
@@ -770,9 +806,18 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 ID_NAMED_DELETE => {
                     let sel = SendMessageW(GetDlgItem(hwnd, ID_NAMED_LIST), LB_GETCURSEL as u32, 0, 0);
                     if sel >= 0 {
-                        let sh = shared(); let mut toks = sh.tokens.lock().unwrap();
-                        if (sel as usize) < toks.len() { toks.remove(sel as usize); }
-                        drop(toks);
+                        let sh = shared();
+                        let removed_hash = {
+                            let mut toks = sh.tokens.lock().unwrap();
+                            if (sel as usize) < toks.len() {
+                                Some(toks.remove(sel as usize).token_hash)
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(h) = removed_hash {
+                            sh.shell_manager.kill_by_owner(&h);
+                        }
                         persist_current_auth();
                         refresh_named_list(hwnd); set_status(hwnd, "名前付きトークンを削除しました");
                     }
@@ -786,6 +831,31 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 ID_PUB_ENABLE => {
                     let on = SendMessageW(GetDlgItem(hwnd, ID_PUB_ENABLE), BM_GETCHECK as u32, 0, 0) == 1;
                     set_public_enabled_setting(hwnd, on);
+                }
+                ID_PUB_SHELL_ENABLED => {
+                    if *shared().allow_settings_operation.lock().unwrap() {
+                        set_check(hwnd, ID_PUB_SHELL_ENABLED, shared().shell_manager.is_enabled());
+                        return 0;
+                    }
+                    let on = SendMessageW(GetDlgItem(hwnd, ID_PUB_SHELL_ENABLED), BM_GETCHECK as u32, 0, 0) == 1;
+                    let mgr = &shared().shell_manager;
+                    mgr.set_enabled(on);
+                    crate::config::persist_shell_enabled(on);
+                    mgr.mark_ini_synced();
+                    if !on {
+                        mgr.kill_all();
+                    }
+                    let msg = format!(
+                        "コマンド実行を{}にしました",
+                        if on { "許可（オン）" } else { "停止（オフ）" }
+                    );
+                    log_line(&msg);
+                    mgr.push_shell_log(&msg);
+                    set_status(hwnd, &msg);
+                    refresh_shell_window_if_open();
+                }
+                ID_PUB_SHELL_SETTINGS => {
+                    open_shell_settings_window(hwnd, true);
                 }
                 ID_PUB_RESTART | ID_AUTH_RESTART => {
                     // 公開ポート設定の反映などに使う自己再起動。
@@ -910,6 +980,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 if color != 0 {
                     DestroyWindow(color);
                 }
+                close_shell_window_if_from_picker();
                 clear_named_token_edit(hwnd);
                 ShowWindow(hwnd, 0); // SW_HIDE
             } else {
@@ -922,6 +993,13 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             shared().sharing.store(false, std::sync::atomic::Ordering::SeqCst);
             // 終了時も押下中のボタンを残さない (M-3)
             let _ = shared().release_pressed_buttons();
+            // 稼働中の mcp-shell ワーカーも終了時に確実に停止する
+            shared().shell_manager.kill_all();
+            // トレイ起動等で独立表示中のコマンド設定窓も終了時に確実に破棄する
+            let sh_dlg = *SHELL_HWND.lock().unwrap();
+            if sh_dlg != 0 {
+                DestroyWindow(sh_dlg);
+            }
             // ログキューの通知先とログ欄の登録を外す (消えた
             // 窓への誤ポスト防止。以後の log_line はコンソール
             // と履歴だけに出る)

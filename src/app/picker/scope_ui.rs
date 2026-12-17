@@ -77,11 +77,12 @@ pub(super) unsafe fn sync_list_visibility(hwnd: Hwnd) {
     let window_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_WINDOW), BM_GETCHECK as u32, 0, 0) == 1;
     let monitor_mode = SendMessageW(GetDlgItem(hwnd, ID_RADIO_MONITOR), BM_GETCHECK as u32, 0, 0) == 1;
     let sharing = shared().sharing.load(std::sync::atomic::Ordering::Relaxed);
+    let share_tab = current_tab(hwnd) == TAB_SHARE as isize;
     let list = GetDlgItem(hwnd, ID_LIST);
-    ShowWindow(list, if window_mode { 5 } else { 0 });
+    ShowWindow(list, if share_tab && window_mode { 5 } else { 0 });
     EnableWindow(list, if window_mode && !sharing { 1 } else { 0 });
     let mlist = GetDlgItem(hwnd, ID_MONITOR_LIST);
-    ShowWindow(mlist, if monitor_mode { 5 } else { 0 });
+    ShowWindow(mlist, if share_tab && monitor_mode { 5 } else { 0 });
     EnableWindow(mlist, if monitor_mode && !sharing { 1 } else { 0 });
 }
 
@@ -377,6 +378,8 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         ID_NAMED_LABEL,
         ID_NAMED_TOKEN_COPY,
         ID_NAMED_TOKEN_EDIT,
+        ID_PUB_SHELL_ENABLED,
+        ID_PUB_SHELL_SETTINGS,
     ] {
         ShowWindow(GetDlgItem(hwnd, id), if pub_tab { 5 } else { 0 });
     }
@@ -384,6 +387,8 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         refresh_auth_state(hwnd);
     }
     if pub_tab {
+        shared().shell_manager.reload_config_if_changed();
+        set_check(hwnd, ID_PUB_SHELL_ENABLED, shared().shell_manager.is_enabled());
         refresh_pub_state(hwnd);
         refresh_named_list(hwnd);
     }
@@ -415,7 +420,7 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
     if operation_tab {
         sync_operation_ui(hwnd);
     }
-    for id in [ID_SET_VERSION, ID_SET_UPDATE, ID_SET_UPDATE_STATUS, ID_SET_AUTOSTART, ID_UPDATE_RC, ID_CLOSE_TO_TRAY, ID_ALLOW_SETTINGS_OP] {
+    for id in [ID_SET_VERSION, ID_SET_UPDATE, ID_SET_UPDATE_STATUS, ID_SET_AUTOSTART, ID_SET_AUTOSTART_USER, ID_SET_AUTOSTART_ADMIN, ID_SET_AUTOSTART_NOTE, ID_UPDATE_RC, ID_CLOSE_TO_TRAY, ID_ALLOW_SETTINGS_OP] {
         ShowWindow(GetDlgItem(hwnd, id), if settings_tab { 5 } else { 0 });
     }
     // F15 の注意書きはオンの間だけ出す (タブ切替で上の

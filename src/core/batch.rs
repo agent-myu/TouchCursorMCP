@@ -60,6 +60,9 @@ mod tests {
             "callout",
             "get_pins",
             "batch",
+            "exec",
+            "exec_result",
+            "exec_cancel",
         ] {
             assert!(!is_batchable(name), "{} must not be batchable", name);
         }
