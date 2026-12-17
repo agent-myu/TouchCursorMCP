@@ -5,10 +5,10 @@ use super::begin_region_select;
 
 /// 選択オーバーレイがピン配置モードかどうか
 pub(super) static PIN_MODE: Mutex<bool> = Mutex::new(false);
-/// ピン id → (バッジ窓, 強調枠窓, バッジの向き)。枠が無い
-/// 点ピンは 0。向きは (flip_x, flip_y) で、バッジのどの角が
+/// ピン id → (バッジ窓, 強調枠窓, バッジの向き, anchor 最小化で非表示中か)。
+/// 枠が無い点ピンは frame=0。向きは (flip_x, flip_y) で、バッジのどの角が
 /// ピン座標に接するか (通常は左上、画面右端/下端では反転)
-static PIN_WINDOWS: std::sync::LazyLock<Mutex<std::collections::HashMap<u32, (Hwnd, Hwnd, (bool, bool))>>> =
+static PIN_WINDOWS: std::sync::LazyLock<Mutex<std::collections::HashMap<u32, (Hwnd, Hwnd, (bool, bool), bool)>>> =
     std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
 /// バッジの配置と向きを決める。バッジの角 (通常は左上) が
@@ -50,8 +50,6 @@ struct PinDrag {
     moved: bool,
 }
 static PIN_DRAG: Mutex<Option<PinDrag>> = Mutex::new(None);
-/// anchor 窓の最小化でピンバッジ/枠を隠しているか
-static PIN_ANCHOR_HIDDEN: Mutex<bool> = Mutex::new(false);
 
 /// 窓共有のときだけ、共有窓への anchor と相対座標を返す
 fn pin_anchor(s: &Shared, x: i32, y: i32) -> (Option<i64>, i32, i32) {
@@ -92,10 +90,9 @@ pub(in crate::picker) unsafe fn begin_pin_select(hwnd: Hwnd) {
 /// ピン窓を全部閉じ、データも空にする (id 連番は継続)
 /// (共有停止・範囲変更・全消し・get_pins clear で共用)
 pub(in crate::picker) unsafe fn clear_all_pins() {
-    *PIN_ANCHOR_HIDDEN.lock().unwrap() = false;
-    let all: Vec<(Hwnd, Hwnd, (bool, bool))> = PIN_WINDOWS.lock().unwrap().drain().map(|(_, v)| v).collect();
+    let all: Vec<(Hwnd, Hwnd)> = PIN_WINDOWS.lock().unwrap().drain().map(|(_, v)| (v.0, v.1)).collect();
     shared().clear_pins_data();
-    for (badge, frame, _) in all {
+    for (badge, frame) in all {
         if badge != 0 { DestroyWindow(badge); }
         if frame != 0 { DestroyWindow(frame); }
     }
@@ -105,7 +102,7 @@ pub(in crate::picker) unsafe fn clear_all_pins() {
 unsafe fn remove_pin(id: u32) {
     let pair = PIN_WINDOWS.lock().unwrap().remove(&id);
     shared().pins.lock().unwrap().retain(|pin| pin.id != id);
-    if let Some((badge, frame, _)) = pair {
+    if let Some((badge, frame, _, _)) = pair {
         if badge != 0 { DestroyWindow(badge); }
         if frame != 0 { DestroyWindow(frame); }
     }
@@ -237,7 +234,7 @@ unsafe fn show_pin_windows(id: u32, x: i32, y: i32, w: i32, h: i32) {
         if frame != 0 { DestroyWindow(frame); }
         return;
     }
-    PIN_WINDOWS.lock().unwrap().insert(id, (badge, frame, (flip_x, flip_y)));
+    PIN_WINDOWS.lock().unwrap().insert(id, (badge, frame, (flip_x, flip_y), false));
     if exclude {
         SetWindowDisplayAffinity(badge, 0x00000011);
     }
@@ -521,68 +518,93 @@ unsafe fn finish_pin_drag(d: PinDrag, dx: i32, dy: i32) {
     }
 }
 
-/// ピンの anchor 追従 (250ms タイマから)。窓共有のピンだけが
-/// 対象で、追うのは共有窓左上の平行移動・最小化・終了だけ。
+/// ピンの anchor 追従 (250ms タイマから)。F17 で共有中に別窓へ切り替えて
+/// 複数窓のピンが混在し得るため、ピン個別の `anchor_hwnd` ごとに追従・
+/// 最小化による非表示・窓消滅時の個別削除を行う。
 /// 画像の再撮影はしない (crop_rect も同じ差分だけ平行移動)
 pub(in crate::picker) unsafe fn sync_pin_anchors() {
     let s = shared();
-    // anchor 付きピンの共有窓 (全ピン共通のはず)
-    let anchor = s.pins.lock().unwrap().iter()
-        .find_map(|pin| pin.anchor_hwnd);
-    let Some(ah) = anchor else {
-        *PIN_ANCHOR_HIDDEN.lock().unwrap() = false;
-        return;
-    };
-    // 1回だけ引いて使い回す (TOCTOU 回避)
-    let Some(wr) = win32::window_rect(ah) else {
-        // 共有窓が消えたらピンも全部消す
-        clear_all_pins();
-        return;
-    };
-    let windows: Vec<(u32, Hwnd, Hwnd)> = PIN_WINDOWS.lock().unwrap().iter()
-        .map(|(id, e)| (*id, e.0, e.1)).collect();
-    if win32::is_iconic(ah) {
-        if !*PIN_ANCHOR_HIDDEN.lock().unwrap() {
-            *PIN_ANCHOR_HIDDEN.lock().unwrap() = true;
-            for (_, badge, frame) in &windows {
-                if *badge != 0 { ShowWindow(*badge, 0); } // SW_HIDE
-                if *frame != 0 { ShowWindow(*frame, 0); }
-            }
-        }
-        return;
-    }
-    if *PIN_ANCHOR_HIDDEN.lock().unwrap() {
-        *PIN_ANCHOR_HIDDEN.lock().unwrap() = false;
-        for (_, badge, frame) in &windows {
-            if *badge != 0 { ShowWindow(*badge, 4); } // SW_SHOWNOACTIVATE
-            if *frame != 0 { ShowWindow(*frame, 4); }
-        }
-    }
     let dragging = PIN_DRAG.lock().unwrap().map(|d| d.id);
-    // データ側を先に平行移動し、窓移動の材料を集める
+    // anchor 窓ごとに矩形と最小化状態を 1 回ずつ引く (TOCTOU 回避)
+    let mut anchor_states: std::collections::HashMap<i64, Option<(win32::Rect, bool)>> =
+        std::collections::HashMap::new();
+    let mut gone_ids: Vec<u32> = Vec::new();
+    let mut hidden_changes: Vec<(u32, bool)> = Vec::new();
     let mut moves: Vec<(u32, i32, i32)> = Vec::new();
     {
         let mut pins = s.pins.lock().unwrap();
         for pin in pins.iter_mut() {
-            if pin.anchor_hwnd != Some(ah) || dragging == Some(pin.id) {
+            let Some(ah) = pin.anchor_hwnd else {
                 continue;
+            };
+            let state = *anchor_states.entry(ah).or_insert_with(|| {
+                win32::window_rect(ah).map(|wr| (wr, win32::is_iconic(ah)))
+            });
+            match state {
+                None => {
+                    // そのピンのアンカー窓が消えたら、そのピンだけ削除対象にする
+                    gone_ids.push(pin.id);
+                }
+                Some((_, true)) => {
+                    hidden_changes.push((pin.id, true));
+                }
+                Some((wr, false)) => {
+                    hidden_changes.push((pin.id, false));
+                    if dragging == Some(pin.id) {
+                        continue;
+                    }
+                    let (nx, ny) = (wr.left + pin.rel_x, wr.top + pin.rel_y);
+                    let (dx, dy) = (nx - pin.x, ny - pin.y);
+                    if dx != 0 || dy != 0 {
+                        pin.x = nx;
+                        pin.y = ny;
+                        pin.crop_rect.left += dx;
+                        pin.crop_rect.right += dx;
+                        pin.crop_rect.top += dy;
+                        pin.crop_rect.bottom += dy;
+                        moves.push((pin.id, nx, ny));
+                    }
+                }
             }
-            let (nx, ny) = (wr.left + pin.rel_x, wr.top + pin.rel_y);
-            let (dx, dy) = (nx - pin.x, ny - pin.y);
-            if dx != 0 || dy != 0 {
-                pin.x = nx;
-                pin.y = ny;
-                pin.crop_rect.left += dx;
-                pin.crop_rect.right += dx;
-                pin.crop_rect.top += dy;
-                pin.crop_rect.bottom += dy;
-                moves.push((pin.id, nx, ny));
+        }
+        if !gone_ids.is_empty() {
+            pins.retain(|pin| !gone_ids.contains(&pin.id));
+        }
+    }
+    // 窓が消えたピンだけ個別に破棄する (ロック解放後に DestroyWindow)
+    let mut destroy: Vec<(Hwnd, Hwnd)> = Vec::new();
+    let mut visibility: Vec<(Hwnd, bool)> = Vec::new();
+    {
+        let mut map = PIN_WINDOWS.lock().unwrap();
+        for id in &gone_ids {
+            if let Some((badge, frame, _, _)) = map.remove(id) {
+                destroy.push((badge, frame));
+            }
+        }
+        for (id, want_hidden) in hidden_changes {
+            if let Some(e) = map.get_mut(&id) {
+                if e.3 != want_hidden {
+                    e.3 = want_hidden;
+                    if e.0 != 0 {
+                        visibility.push((e.0, !want_hidden));
+                    }
+                    if e.1 != 0 {
+                        visibility.push((e.1, !want_hidden));
+                    }
+                }
             }
         }
     }
+    for (badge, frame) in destroy {
+        if badge != 0 { DestroyWindow(badge); }
+        if frame != 0 { DestroyWindow(frame); }
+    }
+    for (h, show) in visibility {
+        ShowWindow(h, if show { 4 } else { 0 }); // SW_SHOWNOACTIVATE / SW_HIDE
+    }
     for (id, nx, ny) in moves {
         let entry = PIN_WINDOWS.lock().unwrap().get(&id).copied();
-        if let Some((badge, frame, _)) = entry {
+        if let Some((badge, frame, _, _)) = entry {
             if frame != 0 {
                 // SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
                 SetWindowPos(frame, 0, nx, ny, 0, 0, 0x0001 | 0x0004 | 0x0010);
