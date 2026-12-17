@@ -22,6 +22,7 @@ const VK_RETURN: i32 = 0x0D;
 const VK_CONTROL: i32 = 0x11;
 const VK_ESCAPE: i32 = 0x1B;
 const SS_NOPREFIX: u32 = 0x0000_0080;
+const WM_NCDESTROY: u32 = 0x0082;
 
 /// Win32 EDIT 表示向けに改行を CRLF へ正規化する
 fn to_crlf(s: &str) -> String {
@@ -90,6 +91,16 @@ unsafe extern "system" fn ask_reply_edit_proc(
             if w == 0x0A || w == 0x1B {
                 return 0;
             }
+        }
+        WM_NCDESTROY => {
+            // 親窓の WM_DESTROY より後に届く子の最終破棄で orig を取り出して
+            // 元の EDIT プロシージャへ確実に渡し、内部バッファ解放のスキップを防ぐ
+            let orig = std::mem::replace(&mut *ASK_EDIT_ORIG_PROC.lock().unwrap(), 0);
+            return if orig != 0 {
+                CallWindowProcW(orig, hwnd, msg, w, l)
+            } else {
+                DefWindowProcW(hwnd, msg, w, l)
+            };
         }
         _ => {}
     }
@@ -265,6 +276,15 @@ pub(super) unsafe fn open_ask_dialog(_owner: Hwnd, focus_caller: Option<&str>) {
     SetFocus(reply_edit);
 }
 
+/// OS テーマ切替時に ask 入力窓へテーマを再適用し、相手名太字フォントを維持する
+pub(super) unsafe fn reapply_ask_dialog_theme(dlg: Hwnd) {
+    picker_apply_theme(dlg);
+    let title_h = GetDlgItem(dlg, ID_ASK_CALLER_TITLE);
+    if title_h != 0 {
+        SendMessageW(title_h, WM_SETFONT, ask_caller_font() as usize, 1);
+    }
+}
+
 /// 入力窓が開いていれば閉じる (共有停止・終了時)
 pub(super) unsafe fn close_ask_dialog() {
     let dlg = *ASK_HWND.lock().unwrap();
@@ -416,9 +436,9 @@ pub(super) unsafe extern "system" fn ask_dialog_proc(
                         }
                     }
                 }
-                ID_ASK_SEND => submit_ask_reply(hwnd),
-                ID_ASK_DECLINE => decline_selected_ask(hwnd),
-                ID_ASK_DECLINE_ALL => decline_all_asks_and_close(hwnd),
+                ID_ASK_SEND if code == BN_CLICKED as u32 => submit_ask_reply(hwnd),
+                ID_ASK_DECLINE if code == BN_CLICKED as u32 => decline_selected_ask(hwnd),
+                ID_ASK_DECLINE_ALL if code == BN_CLICKED as u32 => decline_all_asks_and_close(hwnd),
                 _ => {}
             }
             0
@@ -438,7 +458,7 @@ pub(super) unsafe extern "system" fn ask_dialog_proc(
             *ASK_HWND.lock().unwrap() = 0;
             *ASK_SELECTED_ID.lock().unwrap() = 0;
             ASK_COMBO_IDS.lock().unwrap().clear();
-            *ASK_EDIT_ORIG_PROC.lock().unwrap() = 0;
+            // ASK_EDIT_ORIG_PROC は子 EDIT の WM_NCDESTROY 側で解放する
             0
         }
         _ => DefWindowProcW(hwnd, msg, w, l),

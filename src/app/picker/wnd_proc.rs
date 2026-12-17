@@ -74,7 +74,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     }
                     let ask_dlg = *ASK_HWND.lock().unwrap();
                     if ask_dlg != 0 {
-                        picker_apply_theme(ask_dlg);
+                        reapply_ask_dialog_theme(ask_dlg);
                     }
                     return 0;
                 }
