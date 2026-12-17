@@ -11,9 +11,12 @@ use crate::shell_jobs::ExecOutcome;
 use crate::state::Shared;
 
 fn require_shell_caller(
+    shared: &Shared,
     caller: &Caller,
     tool_name: &str,
 ) -> Result<(String, String, String), serde_json::Value> {
+    shared.shell_manager.reload_config_if_changed();
+    let enabled = shared.shell_manager.is_enabled();
     let kind = match caller {
         Caller::Bearer {
             token_id,
@@ -26,7 +29,7 @@ fn require_shell_caller(
         },
         Caller::Key { .. } => ShellCallerKind::Key,
     };
-    authorize_shell_caller(kind).map_err(|msg| err_logged(tool_name, msg))
+    authorize_shell_caller(enabled, kind).map_err(|msg| err_logged(tool_name, msg))
 }
 
 pub(super) fn tool_exec(
@@ -35,7 +38,7 @@ pub(super) fn tool_exec(
     name: &str,
     args: &serde_json::Value,
 ) -> serde_json::Value {
-    let (key_id, key_name, shell_user) = match require_shell_caller(caller, name) {
+    let (key_id, key_name, shell_user) = match require_shell_caller(shared, caller, name) {
         Ok(v) => v,
         Err(e) => return e,
     };
@@ -111,7 +114,7 @@ pub(super) fn tool_exec_result(
     name: &str,
     args: &serde_json::Value,
 ) -> serde_json::Value {
-    let (key_id, _, _) = match require_shell_caller(caller, name) {
+    let (key_id, _, _) = match require_shell_caller(shared, caller, name) {
         Ok(v) => v,
         Err(e) => return e,
     };
@@ -134,7 +137,7 @@ pub(super) fn tool_exec_cancel(
     name: &str,
     args: &serde_json::Value,
 ) -> serde_json::Value {
-    let (key_id, _, _) = match require_shell_caller(caller, name) {
+    let (key_id, _, _) = match require_shell_caller(shared, caller, name) {
         Ok(v) => v,
         Err(e) => return e,
     };

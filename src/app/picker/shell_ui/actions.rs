@@ -3,17 +3,20 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use std::time::Duration;
+
 use touchcursor_mcp::shell::{
-    default_key_file_for_target, format_remote_target, format_test_failure_inline, is_local_target,
+    build_ssh_hostkey_fetch_args, default_key_file_for_target, extract_openssh_pubkey_line,
+    format_remote_target, format_test_failure_inline, is_local_target,
     known_hosts_line_matches_host, merge_known_hosts_for_host, parse_remote_target_input,
-    ShellUserEntry, LOCAL_TARGET,
+    validate_selected_private_key_path, ShellUserEntry, LOCAL_TARGET,
 };
 
 use super::super::*;
 use super::sys::{
     apply_strict_key_acl, find_system_exe, invalidate_kh_cache,
     read_known_hosts_fingerprint_for_host_uncached, read_known_hosts_fingerprint_uncached,
-    run_hidden_cmd,
+    run_hidden_cmd, run_hidden_cmd_timeout,
 };
 use super::{
     format_bound_target, get_edit_text, lv_selected_index, refresh_shell_window,
@@ -67,6 +70,7 @@ pub(super) unsafe fn handle_add_user(hwnd: Hwnd) {
     });
     mgr.set_config(cfg.clone());
     persist_shell_users(&cfg.users);
+    mgr.mark_ini_synced();
     SetWindowTextW(GetDlgItem(hwnd, ID_SH_USER_EDIT), wide("").as_ptr());
     let msg = format!("[リモート] 接続先を追加しました: {} ({})", tid, chosen_shell);
     log_line(&msg);
@@ -98,6 +102,7 @@ pub(super) unsafe fn handle_del_user(hwnd: Hwnd) {
     cfg.users.retain(|u| u.target_id() != tid);
     mgr.set_config(cfg.clone());
     persist_shell_users(&cfg.users);
+    mgr.mark_ini_synced();
     mgr.kill_by_user(&tid);
     mgr.kill_by_user(&entry.user);
 
@@ -251,6 +256,98 @@ pub(super) unsafe fn handle_keygen(hwnd: Hwnd) {
     refresh_shell_window(hwnd);
 }
 
+/// 既存の秘密鍵ファイルをダイアログで選び、選択中リモート接続先の key_file に設定する (#43)。
+/// ユーザーが所有する既存鍵の ACL は変更しない。
+pub(super) unsafe fn handle_browse_key(hwnd: Hwnd) {
+    if *shared().allow_settings_operation.lock().unwrap() {
+        return;
+    }
+    let Some(entry) = selected_remote_target(hwnd) else {
+        win32::info_box(hwnd, "先にリモート接続先を追加・選択してください。", "TouchCursorMCP");
+        return;
+    };
+    let tid = entry.target_id();
+
+    use windows::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
+        OPENFILENAMEW,
+    };
+
+    let mut file_buf = vec![0u16; 1024];
+    let filter: Vec<u16> = "すべてのファイル (*.*)\0*.*\0秘密鍵 (id_*;*.pem;*.key)\0id_*;*.pem;*.key\0\0"
+        .encode_utf16()
+        .collect();
+    let title = wide("既存の秘密鍵ファイルを選択");
+
+    // 初期フォルダ: %USERPROFILE%\.ssh があればそこ、無ければ shell_keys
+    let init_dir_path = std::env::var_os("USERPROFILE")
+        .map(|p| std::path::PathBuf::from(p).join(".ssh"))
+        .filter(|p| p.is_dir())
+        .or_else(|| {
+            let sk = resolve_exe_relative("shell_keys");
+            if sk.is_dir() { Some(sk) } else { None }
+        });
+    let init_dir_w = init_dir_path.as_ref().map(|p| wide(&p.to_string_lossy()));
+
+    let mut ofn = OPENFILENAMEW::default();
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = hwnd_of(hwnd);
+    ofn.lpstrFilter = PCWSTR(filter.as_ptr());
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = PWSTR(file_buf.as_mut_ptr());
+    ofn.nMaxFile = file_buf.len() as u32;
+    ofn.lpstrTitle = PCWSTR(title.as_ptr());
+    if let Some(ref dir_w) = init_dir_w {
+        ofn.lpstrInitialDir = PCWSTR(dir_w.as_ptr());
+    }
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+
+    if !GetOpenFileNameW(&mut ofn).as_bool() {
+        return;
+    }
+    // ダイアログ表示中に F15 がオンへ切り替わっていた場合は反映しない
+    if *shared().allow_settings_operation.lock().unwrap() {
+        return;
+    }
+    let nul_pos = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+    let chosen_raw = String::from_utf16_lossy(&file_buf[..nul_pos]).trim().to_string();
+    if chosen_raw.is_empty() {
+        return;
+    }
+    if let Err(reason) = validate_selected_private_key_path(&chosen_raw) {
+        win32::info_box(hwnd, reason, "TouchCursorMCP");
+        return;
+    }
+    let chosen_path = std::path::PathBuf::from(&chosen_raw);
+    if !chosen_path.is_file() {
+        win32::info_box(hwnd, "選択されたファイルが見つかりません。", "TouchCursorMCP");
+        return;
+    }
+
+    // exe フォルダ配下なら相対パスへ正規化（ポータブル性維持）、それ以外は絶対パスで保存
+    let exe_d = crate::config::exe_dir();
+    let stored_path = match chosen_path.strip_prefix(&exe_d) {
+        Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
+        Err(_) => chosen_raw.clone(),
+    };
+
+    let mgr = &shared().shell_manager;
+    let mut cfg = mgr.get_config();
+    let Some(u) = cfg.users.iter_mut().find(|u| u.target_id() == tid) else {
+        refresh_shell_window(hwnd);
+        return;
+    };
+    u.key_file = stored_path.clone();
+    mgr.set_config(cfg.clone());
+    persist_shell_users(&cfg.users);
+    mgr.mark_ini_synced();
+
+    let msg = format!("[リモート] 既存の秘密鍵を設定しました ({}): {}", tid, stored_path);
+    log_line(&msg);
+    mgr.push_shell_log(&msg);
+    refresh_shell_window(hwnd);
+}
+
 pub(super) unsafe fn handle_copy_pubkey(hwnd: Hwnd) {
     if *shared().allow_settings_operation.lock().unwrap() {
         return;
@@ -260,44 +357,88 @@ pub(super) unsafe fn handle_copy_pubkey(hwnd: Hwnd) {
         return;
     };
     let tid = entry.target_id();
+    let key_path = resolve_exe_relative(&entry.key_file);
     let pub_path = resolve_exe_relative(&format!("{}.pub", entry.key_file));
-    let pubkey_line = std::fs::read_to_string(&pub_path).ok().and_then(|s| {
-        s.lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .map(str::to_string)
-    });
-    match pubkey_line {
-        Some(pubkey) => {
-            let prompt = format!(
-                "TouchCursorMCP のリモートコマンド実行 (SSH) 用に、以下の公開鍵を接続先の authorized_keys へ登録したいです。\r\n\
-                \r\n\
-                接続先: {}（ユーザー: {} / ホスト: {}:{}）\r\n\
-                まず、この接続先がどの環境（このPCのWindows／WSL／別のマシン）で、そこで sshd が稼働しているかをユーザーに確認してください。\r\n\
-                稼働している場合は、その環境のログインユーザー「{}」の authorized_keys の登録先を案内し、以下の 1 行を登録する手順を教えてください。\r\n\
-                \r\n\
-                restrict {}",
-                tid, entry.user, entry.host, entry.port, entry.user, pubkey
+    let mut pubkey_line = std::fs::read_to_string(&pub_path)
+        .ok()
+        .and_then(|s| extract_openssh_pubkey_line(&s));
+
+    // .pub が無い・空でも秘密鍵があれば ssh-keygen -y で自動再生成を試みる (#44)
+    if pubkey_line.is_none() {
+        if !key_path.is_file() {
+            win32::info_box(
+                hwnd,
+                "秘密鍵が見つかりません。先に「鍵を生成」または「既存の鍵を選ぶ」を実行してください。",
+                "TouchCursorMCP",
             );
-            if set_clipboard_text(&prompt) {
-                SetWindowTextW(
-                    GetDlgItem(hwnd, ID_SH_COPY_STATUS),
-                    wide(&format!("コピーしました（{}）\r\n{}", tid, COPY_DESC_DEFAULT)).as_ptr(),
-                );
-                shared().shell_manager.push_shell_log(&format!(
-                    "[リモート] エージェント向け登録文面をコピーしました ({})",
-                    tid
+            return;
+        }
+        let keygen = find_system_exe("ssh-keygen.exe");
+        let key_str = key_path.to_string_lossy().to_string();
+        let mgr = &shared().shell_manager;
+        match run_hidden_cmd_timeout(&keygen, &["-y", "-f", &key_str], Duration::from_secs(5)) {
+            Ok(out) if out.status.success() => {
+                let stdout = crate::win32::decode_console_bytes(&out.stdout);
+                if let Some(derived) = extract_openssh_pubkey_line(&stdout) {
+                    let _ = std::fs::write(&pub_path, format!("{}\n", derived));
+                    mgr.push_shell_log(&format!(
+                        "[リモート] .pub が無いため秘密鍵から公開鍵を再生成しました ({})",
+                        tid
+                    ));
+                    pubkey_line = Some(derived);
+                }
+            }
+            Ok(out) => {
+                let err = crate::win32::decode_console_bytes(&out.stderr);
+                mgr.push_shell_log(&format!(
+                    "[リモート] 秘密鍵からの公開鍵再生成に失敗 ({}): {}",
+                    tid,
+                    err.trim()
                 ));
-            } else {
-                win32::error_box(
-                    hwnd,
-                    "クリップボードへのコピーに失敗しました。もう一度お試しください。",
-                    "TouchCursorMCP",
-                );
+            }
+            Err(e) => {
+                mgr.push_shell_log(&format!(
+                    "[リモート] 秘密鍵からの公開鍵再生成に失敗 ({}): {}",
+                    tid, e
+                ));
             }
         }
-        None => {
-            win32::info_box(hwnd, "先に「鍵を生成」を実行してください。", "TouchCursorMCP");
+        if pubkey_line.is_none() {
+            win32::error_box(
+                hwnd,
+                "公開鍵 (.pub) が見つからず、秘密鍵からの再生成にも失敗しました。\nパスフレーズ付きの秘密鍵や非対応形式の場合は、パスフレーズなしの鍵を「鍵を生成」で作り直すか、対応する .pub ファイルを同じ場所に配置してください。",
+                "TouchCursorMCP",
+            );
+            return;
+        }
+    }
+
+    if let Some(pubkey) = pubkey_line {
+        let prompt = format!(
+            "TouchCursorMCP のリモートコマンド実行 (SSH) 用に、以下の公開鍵を接続先の authorized_keys へ登録したいです。\r\n\
+            \r\n\
+            接続先: {}（ユーザー: {} / ホスト: {}:{}）\r\n\
+            まず、この接続先がどの環境（このPCのWindows／WSL／別のマシン）で、そこで sshd が稼働しているかをユーザーに確認してください。\r\n\
+            稼働している場合は、その環境のログインユーザー「{}」の authorized_keys の登録先を案内し、以下の 1 行を登録する手順を教えてください。\r\n\
+            \r\n\
+            restrict {}",
+            tid, entry.user, entry.host, entry.port, entry.user, pubkey
+        );
+        if set_clipboard_text(&prompt) {
+            SetWindowTextW(
+                GetDlgItem(hwnd, ID_SH_COPY_STATUS),
+                wide(&format!("コピーしました（{}）\r\n{}", tid, COPY_DESC_DEFAULT)).as_ptr(),
+            );
+            shared().shell_manager.push_shell_log(&format!(
+                "[リモート] エージェント向け登録文面をコピーしました ({})",
+                tid
+            ));
+        } else {
+            win32::error_box(
+                hwnd,
+                "クリップボードへのコピーに失敗しました。もう一度お試しください。",
+                "TouchCursorMCP",
+            );
         }
     }
 }
@@ -495,46 +636,86 @@ pub(super) unsafe fn handle_fetch_known_hosts(hwnd: Hwnd) {
     let kh_path = resolve_exe_relative(&cfg.known_hosts_file);
     let old_fp = read_known_hosts_fingerprint_for_host_uncached(&kh_path, &entry.host, entry.port);
 
+    if let Some(parent) = kh_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    let filter_ed25519_lines = |text: &str| -> Vec<String> {
+        text.lines()
+            .map(str::trim)
+            .filter(|t| {
+                !t.is_empty()
+                    && !t.starts_with('#')
+                    && t.split_whitespace().nth(1) == Some("ssh-ed25519")
+                    && known_hosts_line_matches_host(t, &entry.host, entry.port)
+            })
+            .map(str::to_string)
+            .collect()
+    };
+
     let keyscan = find_system_exe("ssh-keyscan.exe");
     let port_str = entry.port.to_string();
-    let out = match run_hidden_cmd(
+    let (mut valid_owned, keyscan_err): (Vec<String>, String) = match run_hidden_cmd_timeout(
         &keyscan,
         &["-T", "3", "-p", &port_str, "-t", "ed25519", &entry.host],
+        Duration::from_secs(6),
     ) {
-        Ok(o) => o,
-        Err(e) => {
-            mgr.push_shell_log(&e);
-            win32::error_box(hwnd, &e, "TouchCursorMCP");
-            return;
+        Ok(o) => {
+            let err = crate::win32::decode_console_bytes(&o.stderr).trim().to_string();
+            let scanned = crate::win32::decode_console_bytes(&o.stdout);
+            (filter_ed25519_lines(&scanned), err)
         }
+        Err(e) => (Vec::new(), e),
     };
-    let scanned = crate::win32::decode_console_bytes(&out.stdout);
-    let valid_lines: Vec<&str> = scanned
-        .lines()
-        .filter(|l| {
-            let t = l.trim();
-            !t.is_empty()
-                && !t.starts_with('#')
-                && t.split_whitespace().nth(1) == Some("ssh-ed25519")
-                && known_hosts_line_matches_host(t, &entry.host, entry.port)
-        })
-        .collect();
-    if valid_lines.is_empty() {
-        let err = crate::win32::decode_console_bytes(&out.stderr);
+
+    // 新しい sshd (OpenSSH 9.x 等) で Windows 付属 ssh-keyscan が KEX 非対応エラーになる場合は
+    // ssh.exe に互換 KexAlgorithms と StrictHostKeyChecking=accept-new を渡して取得する (#45)
+    let mut fallback_err = String::new();
+    if valid_owned.is_empty() {
+        mgr.push_shell_log(&format!(
+            "[リモート] ssh-keyscan で取得できなかったため ssh.exe (互換 KEX) で再試行します ({}:{})",
+            entry.host, entry.port
+        ));
+        let fetch_tmp = kh_path.with_extension("fetch.tmp");
+        let _ = std::fs::remove_file(&fetch_tmp);
+        let ssh_exe = find_system_exe("ssh.exe");
+        let fetch_args = build_ssh_hostkey_fetch_args(
+            &entry.host,
+            entry.port,
+            &entry.user,
+            &fetch_tmp.to_string_lossy(),
+        );
+        let fetch_arg_refs: Vec<&str> = fetch_args.iter().map(String::as_str).collect();
+        match run_hidden_cmd_timeout(&ssh_exe, &fetch_arg_refs, Duration::from_secs(10)) {
+            Ok(o) => {
+                fallback_err = crate::win32::decode_console_bytes(&o.stderr).trim().to_string();
+                if let Ok(content) = std::fs::read_to_string(&fetch_tmp) {
+                    valid_owned = filter_ed25519_lines(&content);
+                }
+            }
+            Err(e) => {
+                fallback_err = e;
+            }
+        }
+        let _ = std::fs::remove_file(&fetch_tmp);
+    }
+
+    if valid_owned.is_empty() {
+        let detail = match (keyscan_err.is_empty(), fallback_err.is_empty()) {
+            (false, false) => format!("ssh-keyscan: {} / ssh: {}", keyscan_err, fallback_err),
+            (false, true) => keyscan_err,
+            (true, false) => fallback_err,
+            (true, true) => "応答なし".to_string(),
+        };
         let msg = format!(
             "[リモート] ホスト鍵 (ed25519) の取得に失敗しました ({}:{}): {}",
-            entry.host,
-            entry.port,
-            err.trim()
+            entry.host, entry.port, detail
         );
         mgr.push_shell_log(&msg);
         win32::error_box(hwnd, &msg, "TouchCursorMCP");
         return;
     }
-
-    if let Some(parent) = kh_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
+    let valid_lines: Vec<&str> = valid_owned.iter().map(String::as_str).collect();
     let tmp_path = kh_path.with_extension("tmp");
     let scanned_content = valid_lines.join("\n") + "\n";
     if let Err(e) = std::fs::write(&tmp_path, &scanned_content) {
@@ -616,6 +797,7 @@ pub(super) unsafe fn apply_local_shell_choice(hwnd: Hwnd, choice: &str) {
     cfg.local_shell = choice.to_string();
     mgr.set_config(cfg);
     persist_shell_local_shell(choice);
+    mgr.mark_ini_synced();
     let msg = format!("[ローカル] ローカルシェルを変更しました: {}", choice);
     log_line(&msg);
     mgr.push_shell_log(&msg);

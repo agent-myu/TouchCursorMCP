@@ -202,11 +202,19 @@ pub fn default_key_file_for_target(user: &str, host: &str, port: u16) -> String 
 }
 
 /// シェル系ツール (`exec` / `exec_result` / `exec_cancel`) の呼び出し元認可。
-/// 画面共有ゲートとは独立し、名前付きトークンに有効な `shell_user` (実行先) が割り当てられているかで判定する。
+/// 画面共有ゲートとは独立し、公開タブの全体スイッチ (`shell_enabled`) がオンかつ
+/// 名前付きトークンに有効な `shell_user` (実行先) が割り当てられているかで判定する (#42)。
 pub fn authorize_shell_caller(
+    shell_enabled: bool,
     caller: ShellCallerKind<'_>,
 ) -> Result<(String, String, String), String> {
     match caller {
+        ShellCallerKind::Key => {
+            Err("shell tools are only available via named Bearer tokens on the public port".into())
+        }
+        ShellCallerKind::Bearer { .. } if !shell_enabled => {
+            Err("command execution is disabled (enable it on the Public tab)".into())
+        }
         ShellCallerKind::Bearer {
             token_id,
             name,
@@ -221,10 +229,46 @@ pub fn authorize_shell_caller(
         ShellCallerKind::Bearer {
             shell_user: None, ..
         } => Err("this token is not authorized for shell execution".into()),
-        ShellCallerKind::Key => {
-            Err("shell tools are only available via named Bearer tokens on the public port".into())
+    }
+}
+
+/// OpenSSH 公開鍵ファイル / `ssh-keygen -y` 出力から妥当な公開鍵 1 行を抽出する (#44)。
+pub fn extract_openssh_pubkey_line(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let mut parts = t.split_whitespace();
+        let key_type = parts.next()?;
+        let key_data = parts.next()?;
+        let valid_type = matches!(
+            key_type,
+            "ssh-ed25519"
+                | "ssh-rsa"
+                | "ecdsa-sha2-nistp256"
+                | "ecdsa-sha2-nistp384"
+                | "ecdsa-sha2-nistp521"
+                | "sk-ssh-ed25519@openssh.com"
+                | "sk-ecdsa-sha2-nistp256@openssh.com"
+        );
+        if valid_type && !key_data.is_empty() && !t.chars().any(|c| c.is_control()) {
+            return Some(t.to_string());
         }
     }
+    None
+}
+
+/// 既存秘密鍵ファイル選択ダイアログで選ばれたパスの妥当性検証 (#43)。
+pub fn validate_selected_private_key_path(path: &str) -> Result<(), &'static str> {
+    let trimmed = path.trim();
+    if !is_valid_ssh_path(trimmed) {
+        return Err("鍵パスに使用できない文字が含まれています（制御文字・\"・| は不可）。");
+    }
+    if trimmed.to_ascii_lowercase().ends_with(".pub") {
+        return Err("公開鍵 (.pub) ではなく、秘密鍵ファイルを選択してください。");
+    }
+    Ok(())
 }
 
 /// リモート SSH 接続先 (`user@host:port`) と秘密鍵・シェル種別の対応
@@ -278,7 +322,8 @@ impl ShellUserEntry {
 /// 既定の mcp-shell.ini 内容 (exe と同じフォルダに無ければ自動生成)
 pub const DEFAULT_SHELL_INI: &str = "\
 # mcp-shell settings - managed alongside TouchCursorMCP.
-# Command execution is authorized per named token (assigned target).
+# Master switch for command execution (0=off, 1=on; toggled from Public tab)
+shell_enabled=0
 
 # Default sshd host and port for shorthand entries
 ssh_host=127.0.0.1
@@ -1027,6 +1072,62 @@ pub fn build_ssh_args(req: &HelperRequest) -> Vec<String> {
     ]
 }
 
+/// 古い Windows 付属 OpenSSH と新しい sshd (OpenSSH 9.x 等) の間で
+/// `choose_kex: unsupported KEX method` を回避する互換 KEX 一覧 (#45)。
+pub const COMPAT_KEX_ALGORITHMS: &str = "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group14-sha256";
+
+/// `ssh-keyscan.exe` が新しい sshd の KEX 非対応で失敗した際のフォールバック用 `ssh.exe` 引数 (#45)。
+/// `PreferredAuthentications=none` でログイン試行せず、`StrictHostKeyChecking=accept-new` で
+/// 一時 known_hosts へ `ssh-ed25519` ホスト鍵だけを書き出させる。
+pub fn build_ssh_hostkey_fetch_args(
+    host: &str,
+    port: u16,
+    user: &str,
+    tmp_known_hosts: &str,
+) -> Vec<String> {
+    #[cfg(windows)]
+    let null_config = "NUL";
+    #[cfg(not(windows))]
+    let null_config = "none";
+
+    vec![
+        "-F".to_string(),
+        null_config.to_string(),
+        "-o".to_string(),
+        "BatchMode=yes".to_string(),
+        "-o".to_string(),
+        "ConnectTimeout=5".to_string(),
+        "-o".to_string(),
+        "StrictHostKeyChecking=accept-new".to_string(),
+        "-o".to_string(),
+        format!("UserKnownHostsFile=\"{}\"", tmp_known_hosts),
+        "-o".to_string(),
+        "GlobalKnownHostsFile=none".to_string(),
+        "-o".to_string(),
+        "HashKnownHosts=no".to_string(),
+        "-o".to_string(),
+        "HostKeyAlgorithms=ssh-ed25519".to_string(),
+        "-o".to_string(),
+        format!("KexAlgorithms={}", COMPAT_KEX_ALGORITHMS),
+        "-o".to_string(),
+        "PreferredAuthentications=none".to_string(),
+        "-o".to_string(),
+        "IdentitiesOnly=yes".to_string(),
+        "-o".to_string(),
+        "ClearAllForwardings=yes".to_string(),
+        "-o".to_string(),
+        "ForwardAgent=no".to_string(),
+        "-o".to_string(),
+        "ForwardX11=no".to_string(),
+        "-o".to_string(),
+        "PermitLocalCommand=no".to_string(),
+        "-p".to_string(),
+        port.to_string(),
+        "--".to_string(),
+        format!("{}@{}", user, host),
+    ]
+}
+
 /// UTF-8 境界を壊さず stdout / stderr を合計 max_bytes 以内に切り詰める
 pub fn truncate_output(stdout: &[u8], stderr: &[u8], max_bytes: usize) -> (String, String, bool) {
     let total = stdout.len().saturating_add(stderr.len());
@@ -1605,6 +1706,7 @@ mod tests {
     fn shell_caller_authorization_enforces_bearer_and_shell_user() {
         // 1. 鍵 + 有効な shell_user → 許可
         let ok = authorize_shell_caller(
+            true,
             ShellCallerKind::Bearer {
                 token_id: "t1",
                 name: "agy",
@@ -1615,6 +1717,7 @@ mod tests {
 
         // 2. Bearer + shell_user なし → 拒否
         let no_user = authorize_shell_caller(
+            true,
             ShellCallerKind::Bearer {
                 token_id: "t2",
                 name: "viewer",
@@ -1625,6 +1728,7 @@ mod tests {
 
         // 3. Bearer + 不正トークンの shell_user → 拒否
         let bad_user = authorize_shell_caller(
+            true,
             ShellCallerKind::Bearer {
                 token_id: "t3",
                 name: "bad",
@@ -1634,11 +1738,12 @@ mod tests {
         assert!(bad_user.is_err());
 
         // 4. 標準口 Key 認証 → 拒否
-        let key_caller = authorize_shell_caller(ShellCallerKind::Key);
+        let key_caller = authorize_shell_caller(true, ShellCallerKind::Key);
         assert!(key_caller.is_err());
 
         // 5. リモート形式 (user@host:port / IPv6) と local の割り当てが通る (#25 回帰テスト)
         let (_, _, t_remote) = authorize_shell_caller(
+            true,
             ShellCallerKind::Bearer {
                 token_id: "tok1",
                 name: "myu-rc4",
@@ -1648,6 +1753,7 @@ mod tests {
         .unwrap();
         assert_eq!(t_remote, "myu@127.0.0.1:22");
         let (_, _, t_v6) = authorize_shell_caller(
+            true,
             ShellCallerKind::Bearer {
                 token_id: "tok1",
                 name: "myu-rc4",
@@ -1657,6 +1763,7 @@ mod tests {
         .unwrap();
         assert_eq!(t_v6, "myu@[::1]:2222");
         let (_, _, t_local) = authorize_shell_caller(
+            true,
             ShellCallerKind::Bearer {
                 token_id: "tok1",
                 name: "myu-rc4",
@@ -1864,6 +1971,7 @@ mod tests {
     #[test]
     fn local_target_authorization_and_helper_request() {
         let ok = authorize_shell_caller(
+            true,
             ShellCallerKind::Bearer {
                 token_id: "t1",
                 name: "local-agent",
@@ -1873,6 +1981,7 @@ mod tests {
         assert_eq!(ok.unwrap().2, "local");
 
         let ok_remote = authorize_shell_caller(
+            true,
             ShellCallerKind::Bearer {
                 token_id: "t2",
                 name: "wsl-agent",
@@ -2000,5 +2109,73 @@ mod tests {
 
         let cmd = build_exec_tool_description(true, "cmd");
         assert!(cmd.contains("via cmd.exe"));
+    }
+
+    #[test]
+    fn master_switch_off_refuses_even_bound_bearer_token() {
+        let denied = authorize_shell_caller(
+            false,
+            ShellCallerKind::Bearer {
+                token_id: "t1",
+                name: "myu",
+                shell_user: Some("local"),
+            },
+        );
+        assert!(denied.is_err());
+        assert!(denied.unwrap_err().contains("disabled"));
+
+        let denied_remote = authorize_shell_caller(
+            false,
+            ShellCallerKind::Bearer {
+                token_id: "t2",
+                name: "myu",
+                shell_user: Some("myu@127.0.0.1:22"),
+            },
+        );
+        assert!(denied_remote.is_err());
+
+        // DEFAULT_SHELL_INI は fail-closed (shell_enabled=0)
+        let def_cfg = parse_shell_ini(DEFAULT_SHELL_INI);
+        assert!(!def_cfg.enabled);
+    }
+
+    #[test]
+    fn validate_selected_private_key_path_rejects_pub_and_bad_chars() {
+        assert!(validate_selected_private_key_path(r"C:\Users\myu\.ssh\id_ed25519").is_ok());
+        assert!(validate_selected_private_key_path("shell_keys/id_ed25519_myu").is_ok());
+        assert!(validate_selected_private_key_path(r"C:\Users\myu\.ssh\id_ed25519.pub").is_err());
+        assert!(validate_selected_private_key_path(r"C:\Users\myu\.ssh\ID_RSA.PUB").is_err());
+        assert!(validate_selected_private_key_path("bad|path").is_err());
+        assert!(validate_selected_private_key_path("bad\npath").is_err());
+        assert!(validate_selected_private_key_path("").is_err());
+    }
+
+    #[test]
+    fn extract_openssh_pubkey_line_parses_valid_and_rejects_noise() {
+        let sample = "# comment\n\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey user@host\n";
+        assert_eq!(
+            extract_openssh_pubkey_line(sample).as_deref(),
+            Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey user@host")
+        );
+        assert_eq!(
+            extract_openssh_pubkey_line("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey").as_deref(),
+            Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey")
+        );
+        assert!(extract_openssh_pubkey_line("Enter passphrase:").is_none());
+        assert!(extract_openssh_pubkey_line("ssh-ed25519").is_none());
+        assert!(extract_openssh_pubkey_line("").is_none());
+    }
+
+    #[test]
+    fn build_ssh_hostkey_fetch_args_sets_compat_kex_and_no_auth() {
+        let args = build_ssh_hostkey_fetch_args("192.168.1.50", 2222, "pi", r"C:\tmp\kh.tmp");
+        assert!(args.contains(&"StrictHostKeyChecking=accept-new".to_string()));
+        assert!(args.contains(&"HostKeyAlgorithms=ssh-ed25519".to_string()));
+        assert!(args.contains(&format!("KexAlgorithms={}", COMPAT_KEX_ALGORITHMS)));
+        assert!(args.contains(&"PreferredAuthentications=none".to_string()));
+        assert!(args.contains(&"GlobalKnownHostsFile=none".to_string()));
+        assert!(args.contains(&"BatchMode=yes".to_string()));
+        assert!(args.contains(&"2222".to_string()));
+        assert_eq!(args.last().map(String::as_str), Some("pi@192.168.1.50"));
     }
 }

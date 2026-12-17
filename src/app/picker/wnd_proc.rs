@@ -300,6 +300,13 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 // UIA の取得状態 (RPC / 手動) が変わっていたら
                 // 「UIA」タブの表へ反映する
                 sync_uia_view(hwnd);
+                // 公開タブ表示中、mcp-shell.ini の手編集があれば全体スイッチへ追従する (#46)
+                if current_tab(hwnd) == TAB_PUBLIC as isize
+                    && shared().shell_manager.reload_config_if_changed()
+                {
+                    set_check(hwnd, ID_PUB_SHELL_ENABLED, shared().shell_manager.is_enabled());
+                    refresh_shell_window_if_open();
+                }
                 // 通知を取りこぼしても、保留中の要求があればダイアログを出す
                 let pending = {
                     let s = shared();
@@ -824,6 +831,28 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 ID_PUB_ENABLE => {
                     let on = SendMessageW(GetDlgItem(hwnd, ID_PUB_ENABLE), BM_GETCHECK as u32, 0, 0) == 1;
                     set_public_enabled_setting(hwnd, on);
+                }
+                ID_PUB_SHELL_ENABLED => {
+                    if *shared().allow_settings_operation.lock().unwrap() {
+                        set_check(hwnd, ID_PUB_SHELL_ENABLED, shared().shell_manager.is_enabled());
+                        return 0;
+                    }
+                    let on = SendMessageW(GetDlgItem(hwnd, ID_PUB_SHELL_ENABLED), BM_GETCHECK as u32, 0, 0) == 1;
+                    let mgr = &shared().shell_manager;
+                    mgr.set_enabled(on);
+                    crate::config::persist_shell_enabled(on);
+                    mgr.mark_ini_synced();
+                    if !on {
+                        mgr.kill_all();
+                    }
+                    let msg = format!(
+                        "コマンド実行を{}にしました",
+                        if on { "許可（オン）" } else { "停止（オフ）" }
+                    );
+                    log_line(&msg);
+                    mgr.push_shell_log(&msg);
+                    set_status(hwnd, &msg);
+                    refresh_shell_window_if_open();
                 }
                 ID_PUB_SHELL_SETTINGS => {
                     open_shell_settings_window(hwnd, true);

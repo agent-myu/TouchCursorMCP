@@ -15,9 +15,9 @@ use std::sync::atomic::AtomicU64;
 use touchcursor_mcp::shell::{is_local_target, ShellUserEntry};
 
 use self::actions::{
-    apply_local_shell_choice, handle_add_user, handle_bind_save, handle_copy_pubkey,
-    handle_del_user, handle_fetch_known_hosts, handle_keygen, handle_local_test,
-    handle_open_keys_dir, handle_open_shell_ini, handle_remote_test,
+    apply_local_shell_choice, handle_add_user, handle_bind_save, handle_browse_key,
+    handle_copy_pubkey, handle_del_user, handle_fetch_known_hosts, handle_keygen,
+    handle_local_test, handle_open_keys_dir, handle_open_shell_ini, handle_remote_test,
 };
 use self::sys::{command_exists_in_path, read_known_hosts_fingerprint_for_host_cached};
 use super::*;
@@ -72,6 +72,7 @@ const ID_SH_TEST: i32 = 716;
 const ID_SH_TEST_STATUS: i32 = 732;
 const ID_SH_OPEN_KEYS: i32 = 767;
 const ID_SH_OPEN_INI: i32 = 768;
+const ID_SH_KEY_BROWSE: i32 = 769;
 
 // Tab 2: トークン
 const ID_SH_TOKEN_HEADING: i32 = 719;
@@ -102,6 +103,7 @@ const SH_REMOTE_TAB_IDS: &[i32] = &[
     ID_SH_USER_DEL,
     ID_SH_STEP1_NUM,
     ID_SH_KEYGEN,
+    ID_SH_KEY_BROWSE,
     ID_SH_STEP1_DESC,
     ID_SH_STEP2_NUM,
     ID_SH_COPY_PUB,
@@ -334,10 +336,12 @@ pub(super) unsafe fn close_shell_window_if_from_picker() {
 pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) {
     let existing = *SHELL_HWND.lock().unwrap();
     if existing != 0 {
+        shared().shell_manager.reload_config_if_changed();
         win32::bring_to_front(existing);
         refresh_shell_window(existing);
         return;
     }
+    shared().shell_manager.reload_config_if_changed();
     // クライアント領域 560x474 (全タブ中身は x=24..536 に収め、左右余白を確保)
     let mut want = win32::Rect {
         left: 0,
@@ -453,17 +457,18 @@ pub(super) unsafe fn open_shell_settings_window(owner: Hwnd, from_picker: bool) 
     child(dlg, "BUTTON", "追加", 0, 422, 176, 54, 26, ID_SH_USER_ADD);
     child(dlg, "BUTTON", "削除", 0, 482, 176, 54, 26, ID_SH_USER_DEL);
 
-    // ① 鍵を生成 (#38 ゆったり行間)
+    // ① 鍵を生成 / 既存の鍵を選ぶ (#38 ゆったり行間 / #43)
     child(dlg, "STATIC", "①", 0, 24, 224, 18, 20, ID_SH_STEP1_NUM);
-    child(dlg, "BUTTON", "鍵を生成", 0, 44, 219, 146, 28, ID_SH_KEYGEN);
+    child(dlg, "BUTTON", "鍵を生成", 0, 44, 219, 92, 28, ID_SH_KEYGEN);
+    child(dlg, "BUTTON", "既存の鍵を選ぶ", 0, 140, 219, 116, 28, ID_SH_KEY_BROWSE);
     child(
         dlg,
         "STATIC",
-        "shell_keys に生成されます。\r\nini 編集で鍵のパスを指定できます。",
+        "新規は shell_keys に生成します。\r\n自前の鍵を使う場合は「既存の鍵を選ぶ」で指定。",
         0,
-        198,
+        264,
         217,
-        338,
+        272,
         36,
         ID_SH_STEP1_DESC,
     );
@@ -781,6 +786,7 @@ pub(super) unsafe fn refresh_shell_window(hwnd: Hwnd) {
         ID_SH_USER_ADD,
         ID_SH_USER_DEL,
         ID_SH_KEYGEN,
+        ID_SH_KEY_BROWSE,
         ID_SH_COPY_PUB,
         ID_SH_KH_FETCH,
         ID_SH_TEST,
@@ -863,6 +869,12 @@ pub(super) unsafe fn refresh_shell_window(hwnd: Hwnd) {
         })
         .collect();
     refresh_bind_combo_selection(hwnd);
+    let token_note = if cfg.enabled {
+        "※実行先が割り当てられたトークンだけがコマンド実行 (exec) を利用できます。"
+    } else {
+        "※本体「公開」タブの「コマンド実行を許可する」がオフのため、現在は全実行が停止中です。"
+    };
+    SetWindowTextW(GetDlgItem(hwnd, ID_SH_TOKEN_NOTE), wide(token_note).as_ptr());
 
     refresh_shell_log_if_needed(hwnd, true);
     sync_test_status_label(hwnd, true);
@@ -934,6 +946,14 @@ pub(super) unsafe extern "system" fn shell_dialog_proc(
         }
         WM_TIMER => {
             if w == SHELL_TIMER_ID {
+                let ini_reloaded = shared().shell_manager.reload_config_if_changed();
+                if ini_reloaded {
+                    refresh_shell_window(hwnd);
+                    let main = *MAIN_HWND.lock().unwrap();
+                    if main != 0 {
+                        set_check(main, ID_PUB_SHELL_ENABLED, shared().shell_manager.is_enabled());
+                    }
+                }
                 refresh_shell_log_if_needed(hwnd, false);
                 sync_test_status_label(hwnd, false);
                 sync_local_status_label(hwnd, false);
@@ -988,6 +1008,7 @@ pub(super) unsafe extern "system" fn shell_dialog_proc(
                 ID_SH_USER_ADD => handle_add_user(hwnd),
                 ID_SH_USER_DEL => handle_del_user(hwnd),
                 ID_SH_KEYGEN => handle_keygen(hwnd),
+                ID_SH_KEY_BROWSE => handle_browse_key(hwnd),
                 ID_SH_COPY_PUB => handle_copy_pubkey(hwnd),
                 ID_SH_KH_FETCH => handle_fetch_known_hosts(hwnd),
                 ID_SH_TEST => handle_remote_test(hwnd),

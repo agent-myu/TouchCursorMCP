@@ -290,8 +290,9 @@ pub fn tools_list(shared: &Shared, caller: &crate::server::Caller) -> serde_json
         ]
     });
     if let crate::server::Caller::Bearer { shell_user: Some(target), .. } = caller {
-            if touchcursor_mcp::shell::is_valid_shell_target(target.trim()) {
-                let cfg = shared.shell_manager.get_config();
+            shared.shell_manager.reload_config_if_changed();
+            let cfg = shared.shell_manager.get_config();
+            if cfg.enabled && touchcursor_mcp::shell::is_valid_shell_target(target.trim()) {
                 let is_local = touchcursor_mcp::shell::is_local_target(target);
                 let shell_name = if is_local {
                     cfg.local_shell.as_str()

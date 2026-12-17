@@ -62,6 +62,76 @@ pub(super) fn run_hidden_cmd(exe: &Path, args: &[&str]) -> Result<std::process::
         .map_err(|e| format!("{} 実行失敗: {}", exe.display(), e))
 }
 
+/// 非対話・タイムアウト付きで外部コマンドを実行する (`ssh-keygen -y` や `ssh` フォールバック用)。
+/// パスフレーズ入力待ちや無応答ホストで UI スレッドが固まらないように保護する (#44, #45)。
+pub(super) fn run_hidden_cmd_timeout(
+    exe: &Path,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .env_remove("DISPLAY")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("{} 実行失敗: {}", exe.display(), e))?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_h = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(s) = stdout_pipe {
+            let _ = s.take(256 * 1024).read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_h = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(s) = stderr_pipe {
+            let _ = s.take(256 * 1024).read_to_end(&mut buf);
+        }
+        buf
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_h.join();
+                    let _ = err_h.join();
+                    return Err(format!("{} がタイムアウトしました ({}秒)", exe.display(), timeout.as_secs()));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = out_h.join();
+                let _ = err_h.join();
+                return Err(format!("{} 待機失敗: {}", exe.display(), e));
+            }
+        }
+    };
+    let stdout = out_h.join().unwrap_or_default();
+    let stderr = err_h.join().unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 /// 指定ファイルを `ssh-keygen -lf` で解析して指紋サマリを返す
 pub(super) fn read_known_hosts_fingerprint_uncached(kh_path: &Path) -> Option<String> {
     if !kh_path.exists() {

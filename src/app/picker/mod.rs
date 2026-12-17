@@ -341,6 +341,7 @@ const ID_KEY_MANUAL_ADD: i32 = 273;
 const ID_PUB_STATE: i32 = 274;
 const ID_PUB_RESTART: i32 = 275;
 const ID_PUB_SHELL_SETTINGS: i32 = 391;
+const ID_PUB_SHELL_ENABLED: i32 = 392;
 /// トレイメニューの項目 ID (WM_COMMAND ではなく TrackPopupMenu の
 /// 戻り値で受けるので、コントロール ID とは別枠でよい)
 const ID_TRAY_OPEN: i32 = 401;
@@ -1332,8 +1333,9 @@ pub fn run(shared: Arc<Shared>) {
         let named_copy = child(hwnd, "BUTTON", "\u{e8c8}", 0, 340, 403, 44, 24, ID_NAMED_TOKEN_COPY);
         let icon_font2 = CreateFontW(-px(16), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, wide("Segoe Fluent Icons").as_ptr());
         SendMessageW(named_copy, WM_SETFONT, icon_font2 as usize, 1); EnableWindow(named_copy, 0);
-        // SSH (mcp-shell) の有効チェックと別窓入口だけを公開タブ下段に置く
-        child(hwnd, "BUTTON", "コマンド設定...", 0, 16, 439, 150, 28, ID_PUB_SHELL_SETTINGS);
+        // コマンド実行の全体スイッチ (#42) と別窓入口を公開タブ下段に置く
+        child(hwnd, "BUTTON", "コマンド実行を許可する", 0x00000003, 16, 442, 210, 22, ID_PUB_SHELL_ENABLED); // BS_AUTOCHECKBOX
+        child(hwnd, "BUTTON", "コマンド設定...", 0, 234, 439, 150, 28, ID_PUB_SHELL_SETTINGS);
         // --- 「UIA」タブ ---
         // UIA の見出し。要素ツリーは画面に見えていない要素も
         // 対象になることを、見出しの注記で伝える。下の 2 つの
@@ -1591,6 +1593,9 @@ pub fn run(shared: Arc<Shared>) {
         // ここは表示と ini の現在値を合わせるだけ
         if shared.public_enabled {
             SendMessageW(GetDlgItem(hwnd, ID_PUB_ENABLE), BM_SETCHECK as u32, 1, 0);
+        }
+        if shared.shell_manager.is_enabled() {
+            SendMessageW(GetDlgItem(hwnd, ID_PUB_SHELL_ENABLED), BM_SETCHECK as u32, 1, 0);
         }
         SetWindowTextW(
             GetDlgItem(hwnd, ID_PUB_PORT_EDIT),

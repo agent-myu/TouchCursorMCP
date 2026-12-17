@@ -798,6 +798,7 @@ pub(super) const CREDENTIAL_BUTTON_IDS: &[i32] = &[
     ID_NAMED_ADD,
     ID_NAMED_DELETE,
     ID_NAMED_TOKEN_COPY,
+    ID_PUB_SHELL_ENABLED,
 ];
 
 /// F15 の現在値を UI へ反映する: 設定タブのチェック、

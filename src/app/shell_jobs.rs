@@ -222,8 +222,14 @@ pub enum ExecOutcome {
     },
 }
 
+fn current_shell_ini_stamp() -> Option<(Option<std::time::SystemTime>, u64)> {
+    let meta = std::fs::metadata(crate::config::shell_ini_path()).ok()?;
+    Some((meta.modified().ok(), meta.len()))
+}
+
 pub struct ShellManager {
     pub cfg: Mutex<ShellConfig>,
+    last_ini_stamp: Mutex<Option<(Option<std::time::SystemTime>, u64)>>,
     buffer: Mutex<JobBuffer>,
     active_children: Mutex<HashMap<String, Arc<WorkerHandle>>>,
     shell_log: Mutex<VecDeque<String>>,
@@ -236,6 +242,7 @@ impl ShellManager {
         let buffer = JobBuffer::new(cfg.max_jobs_retained, cfg.job_ttl_secs);
         Self {
             cfg: Mutex::new(cfg),
+            last_ini_stamp: Mutex::new(current_shell_ini_stamp()),
             buffer: Mutex::new(buffer),
             active_children: Mutex::new(HashMap::new()),
             shell_log: Mutex::new(VecDeque::new()),
@@ -250,6 +257,54 @@ impl ShellManager {
 
     pub fn set_config(&self, cfg: ShellConfig) {
         *self.cfg.lock().unwrap() = cfg;
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.cfg.lock().unwrap().enabled
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        self.cfg.lock().unwrap().enabled = enabled;
+    }
+
+    /// UI からの保存直後にスタンプを同期する (不要な再読込ログを防ぐ)
+    pub fn mark_ini_synced(&self) {
+        *self.last_ini_stamp.lock().unwrap() = current_shell_ini_stamp();
+    }
+
+    /// `mcp-shell.ini` の更新時刻・サイズが変わっていれば自動再読込する (#46)。
+    /// 設定内容が実際に変わった場合のみ `true` を返す。
+    pub fn reload_config_if_changed(&self) -> bool {
+        let stamp = current_shell_ini_stamp();
+        {
+            let last = self.last_ini_stamp.lock().unwrap();
+            if *last == stamp {
+                return false;
+            }
+        }
+        let Some((new_cfg, locked_stamp)) = crate::config::reload_shell_config_if_present() else {
+            return false;
+        };
+        *self.last_ini_stamp.lock().unwrap() = locked_stamp;
+        let (changed, disabled_now) = {
+            let mut guard = self.cfg.lock().unwrap();
+            if *guard == new_cfg {
+                (false, false)
+            } else {
+                let was_enabled = guard.enabled;
+                *guard = new_cfg;
+                (true, was_enabled && !guard.enabled)
+            }
+        };
+        if disabled_now {
+            self.kill_all();
+        }
+        if changed {
+            let msg = "[設定] mcp-shell.ini の変更を自動再読込しました";
+            log_line(msg);
+            self.push_shell_log(msg);
+        }
+        changed
     }
 
 
@@ -285,7 +340,11 @@ impl ShellManager {
         command: &str,
     ) -> Result<ExecOutcome, String> {
 
+        self.reload_config_if_changed();
         let cfg = self.get_config();
+        if !cfg.enabled {
+            return Err("command execution is disabled (enable it on the Public tab)".into());
+        }
         let (mode, target_label, req) = if is_local_target(shell_user) {
             let req = HelperRequest {
                 mode: "local".into(),
@@ -579,6 +638,7 @@ impl ShellManager {
         }
         let _test_guard = ResetFlag(&self.test_running);
 
+        self.reload_config_if_changed();
         let cfg = self.get_config();
         let req = if is_local_target(user) {
             HelperRequest {
@@ -600,7 +660,7 @@ impl ShellManager {
             let key_path = resolve_exe_relative(&entry.key_file);
             if !key_path.exists() {
                 return Err(format!(
-                    "接続用の秘密鍵がありません ({})。先に「鍵を生成」を実行してください",
+                    "接続用の秘密鍵がありません ({})。先に「鍵を生成」または「既存の鍵を選ぶ」を実行してください",
                     entry.key_file
                 ));
             }

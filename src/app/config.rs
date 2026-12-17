@@ -592,15 +592,44 @@ pub fn persist_bool_flag(key: &str, on: bool) {
 
 static SHELL_INI_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// mcp-shell.ini のファイルパス
+pub fn shell_ini_path() -> std::path::PathBuf {
+    exe_dir().join("mcp-shell.ini")
+}
+
 /// mcp-shell.ini を読み込む。無ければ既定内容で作成する。
 pub fn load_shell_config() -> touchcursor_mcp::shell::ShellConfig {
-    let path = exe_dir().join("mcp-shell.ini");
+    let _guard = SHELL_INI_LOCK.lock().unwrap();
+    let path = shell_ini_path();
     if !path.exists() {
         let _ = std::fs::write(&path, touchcursor_mcp::shell::DEFAULT_SHELL_INI);
         crate::state::log_line(&format!("wrote default shell ini: {}", path.display()));
     }
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     touchcursor_mcp::shell::parse_shell_ini(&text)
+}
+
+/// mcp-shell.ini を再読込し、読み込み時点のメタデータスタンプと組で返す (#46)。
+/// SHELL_INI_LOCK 下で stat + read を行うため、読込直後の外部編集を取りこぼさない。
+pub fn reload_shell_config_if_present(
+) -> Option<(touchcursor_mcp::shell::ShellConfig, Option<(Option<std::time::SystemTime>, u64)>)> {
+    let _guard = SHELL_INI_LOCK.lock().unwrap();
+    let path = shell_ini_path();
+    let stamp = std::fs::metadata(&path)
+        .ok()
+        .map(|m| (m.modified().ok(), m.len()));
+    let text = std::fs::read_to_string(&path).ok()?;
+    Some((touchcursor_mcp::shell::parse_shell_ini(&text), stamp))
+}
+
+/// コマンド実行の全体スイッチ (`shell_enabled`) を mcp-shell.ini に書き戻す (#42)。
+pub fn persist_shell_enabled(enabled: bool) {
+    let _guard = SHELL_INI_LOCK.lock().unwrap();
+    let path = shell_ini_path();
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|_| touchcursor_mcp::shell::DEFAULT_SHELL_INI.to_string());
+    let val = if enabled { "1".to_string() } else { "0".to_string() };
+    write_ini(&path, &ini::apply_updates(&text, &[("shell_enabled", val)]));
 }
 
 pub fn persist_autostart(mode: touchcursor_mcp::autostart::Autostart) {

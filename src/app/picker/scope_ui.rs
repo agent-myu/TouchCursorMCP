@@ -378,6 +378,7 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         ID_NAMED_LABEL,
         ID_NAMED_TOKEN_COPY,
         ID_NAMED_TOKEN_EDIT,
+        ID_PUB_SHELL_ENABLED,
         ID_PUB_SHELL_SETTINGS,
     ] {
         ShowWindow(GetDlgItem(hwnd, id), if pub_tab { 5 } else { 0 });
@@ -386,6 +387,8 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         refresh_auth_state(hwnd);
     }
     if pub_tab {
+        shared().shell_manager.reload_config_if_changed();
+        set_check(hwnd, ID_PUB_SHELL_ENABLED, shared().shell_manager.is_enabled());
         refresh_pub_state(hwnd);
         refresh_named_list(hwnd);
     }
