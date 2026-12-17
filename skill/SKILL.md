@@ -208,7 +208,10 @@ like any other tool).
 
 Every tool response carries structuredContent
 {sharing, scope_kind, scope_epoch}: scope_epoch increments on
-every sharing start/stop, so a changed value means the sharing
+every sharing start, stop, and live scope change by the owner
+(the owner can switch window/monitor/screen/region while sharing
+continues, without clearing existing callouts/pins or interrupting
+pending `ask` calls). A changed `scope_epoch` means the sharing
 scope boundary was switched since your last call — re-orient
 (list_windows / screenshot) before acting on old coordinates.
 The client prints it as a JSON line after the content.

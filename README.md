@@ -4,8 +4,10 @@ An MCP server (Streamable HTTP) that lets an AI agent see and operate
 a Windows PC — screenshots, per-window captures, input injection,
 callouts and pins — but only inside a **sharing scope the owner
 chooses** (whole screen, one window, a rectangle, or one monitor) and
-only while sharing is on. The owner watches the same screen, sees
-every action in the log, and can stop sharing at any moment.
+only while sharing is on. The owner watches the same screen, can switch
+the sharing scope live without stopping sharing (bumping `scope_epoch`
+so the agent detects the boundary change), sees every action in the log,
+and can stop sharing at any moment.
 
 Two entrances lead to the same core (same sharing gate, same scope
 checks, same 23 tools):
