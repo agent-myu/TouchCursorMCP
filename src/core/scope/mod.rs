@@ -124,6 +124,71 @@ pub fn build_saved_scope(
     Some(saved)
 }
 
+
+/// 共有中の実効範囲スナップショット (F17: ライブ範囲変更の差分判定用)。
+/// 同じ範囲を選び直したときに不要な `scope_epoch` 増加を避けるために使う
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiveScope {
+    Screen,
+    Window(i64),
+    Region((i32, i32, i32, i32)),
+    Monitor {
+        index: usize,
+        rect: (i32, i32, i32, i32),
+    },
+}
+
+impl LiveScope {
+    /// 共有状態フィールドから現在の実効範囲を組み立てる
+    pub fn from_state(
+        kind: &str,
+        shared_hwnd: Option<i64>,
+        shared_region: Option<(i32, i32, i32, i32)>,
+        shared_monitor: Option<(usize, (i32, i32, i32, i32))>,
+    ) -> Option<Self> {
+        match kind {
+            "screen" => Some(Self::Screen),
+            "window" => shared_hwnd.map(Self::Window),
+            "region" => shared_region.map(Self::Region),
+            "monitor" => shared_monitor.map(|(index, rect)| Self::Monitor { index, rect }),
+            _ => None,
+        }
+    }
+
+    /// 範囲が実質的に変化したか (`scope_epoch` を進めるべきか)。
+    /// 同一対象の再選択は false とし、不要な世代更新を防ぐ
+    pub fn should_bump_epoch(current: Option<&Self>, next: &Self) -> bool {
+        match current {
+            Some(prev) => prev != next,
+            None => true,
+        }
+    }
+}
+
+/// 窓リストを再構築したとき、対象の HWND が残っていればその行番号を返す
+pub fn find_window_index(hwnds: &[i64], target: Option<i64>) -> Option<usize> {
+    let t = target?;
+    hwnds.iter().position(|&h| h == t)
+}
+
+/// モニタリストを再構築したとき、優先モニタ番号が残っていればその行番号を、
+/// 見つからなければプライマリの行番号 (空なら None) を返す
+pub fn select_monitor_index(
+    monitor_indices: &[usize],
+    preferred_index: Option<usize>,
+    primary_pos: usize,
+) -> Option<usize> {
+    if monitor_indices.is_empty() {
+        return None;
+    }
+    if let Some(pref) = preferred_index {
+        if let Some(pos) = monitor_indices.iter().position(|&idx| idx == pref) {
+            return Some(pos);
+        }
+    }
+    Some(primary_pos.min(monitor_indices.len() - 1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,5 +308,86 @@ mod tests {
         assert_eq!(build_saved_scope(None, None, None, None), None);
         assert_eq!(build_saved_scope(Some(""), None, None, None), None);
         assert_eq!(build_saved_scope(Some("desktop"), None, None, None), None);
+    }
+
+    #[test]
+    fn live_scope_from_state_builds_all_kinds() {
+        assert_eq!(
+            LiveScope::from_state("screen", None, None, None),
+            Some(LiveScope::Screen)
+        );
+        assert_eq!(
+            LiveScope::from_state("window", Some(42), None, None),
+            Some(LiveScope::Window(42))
+        );
+        assert_eq!(LiveScope::from_state("window", None, None, None), None);
+        assert_eq!(
+            LiveScope::from_state("region", None, Some((10, 20, 300, 400)), None),
+            Some(LiveScope::Region((10, 20, 300, 400)))
+        );
+        assert_eq!(LiveScope::from_state("region", None, None, None), None);
+        assert_eq!(
+            LiveScope::from_state("monitor", None, None, Some((2, (1920, 0, 3840, 1080)))),
+            Some(LiveScope::Monitor {
+                index: 2,
+                rect: (1920, 0, 3840, 1080),
+            })
+        );
+        assert_eq!(LiveScope::from_state("monitor", None, None, None), None);
+        assert_eq!(LiveScope::from_state("unknown", None, None, None), None);
+    }
+
+    #[test]
+    fn live_scope_epoch_bumps_only_on_actual_change() {
+        let scr = LiveScope::Screen;
+        let w1 = LiveScope::Window(100);
+        let w2 = LiveScope::Window(200);
+        let r1 = LiveScope::Region((0, 0, 640, 480));
+        let r2 = LiveScope::Region((10, 10, 650, 490));
+        let m1 = LiveScope::Monitor {
+            index: 1,
+            rect: (0, 0, 1920, 1080),
+        };
+        let m2 = LiveScope::Monitor {
+            index: 2,
+            rect: (1920, 0, 3840, 1080),
+        };
+        let m1_resized = LiveScope::Monitor {
+            index: 1,
+            rect: (0, 0, 2560, 1440),
+        };
+
+        // 同一対象の再選択では epoch を進めない
+        assert!(!LiveScope::should_bump_epoch(Some(&scr), &scr));
+        assert!(!LiveScope::should_bump_epoch(Some(&w1), &w1));
+        assert!(!LiveScope::should_bump_epoch(Some(&r1), &r1));
+        assert!(!LiveScope::should_bump_epoch(Some(&m1), &m1));
+
+        // 対象やモードが変わったら epoch を進める
+        assert!(LiveScope::should_bump_epoch(Some(&scr), &w1));
+        assert!(LiveScope::should_bump_epoch(Some(&w1), &w2));
+        assert!(LiveScope::should_bump_epoch(Some(&w1), &m1));
+        assert!(LiveScope::should_bump_epoch(Some(&r1), &r2));
+        assert!(LiveScope::should_bump_epoch(Some(&m1), &m2));
+        assert!(LiveScope::should_bump_epoch(Some(&m1), &m1_resized));
+        assert!(LiveScope::should_bump_epoch(None, &scr));
+    }
+
+    #[test]
+    fn find_window_index_matches_or_returns_none() {
+        assert_eq!(find_window_index(&[10, 20, 30], Some(20)), Some(1));
+        assert_eq!(find_window_index(&[10, 20, 30], Some(99)), None);
+        assert_eq!(find_window_index(&[10, 20, 30], None), None);
+        assert_eq!(find_window_index(&[], Some(10)), None);
+    }
+
+    #[test]
+    fn select_monitor_index_prefers_current_then_falls_back_to_primary() {
+        assert_eq!(select_monitor_index(&[1, 2, 3], Some(2), 0), Some(1));
+        assert_eq!(select_monitor_index(&[1, 2, 3], Some(9), 2), Some(2));
+        assert_eq!(select_monitor_index(&[1, 2, 3], None, 1), Some(1));
+        // primary_pos が範囲外でも安全にクランプする
+        assert_eq!(select_monitor_index(&[1, 2], None, 5), Some(1));
+        assert_eq!(select_monitor_index(&[], Some(1), 0), None);
     }
 }
