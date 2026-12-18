@@ -113,14 +113,17 @@ trust level. Pairing is never accepted on 8378.
   only while sharing) registers a prompt (optional `question` up to
   1000 chars; `timeout_ms` default 30 min, range 1 s–4 hours) and
   returns immediately with `{job_id, status: "pending", timeout_ms,
-  expires_at}`. Poll `ask_result {job_id}` (available even after
-  sharing stops) to get `{job_id, status, text, acted_at, waited_ms}`
-  where `status` is `pending` / `answered` / `declined` / `expired` /
-  `cancelled`, and `acted_at` is an ISO 8601 timestamp with local TZ
-  offset on every terminal state so you can judge reply freshness.
-  One pending ask per caller (re-calling replaces the old job as
-  `cancelled`), 60-second cooldown after a decline, and 30-minute
-  result retention (up to 64 jobs, scoped to the creating caller).
+  expires_at}`. Call `ask_result {job_id, wait_ms?}` (available even
+  after sharing stops) to wait up to `wait_ms` ms (default `120000` =
+  120 s, clamped to `0..=120000`; `0` checks immediately) and receive
+  `{job_id, status, text, acted_at, waited_ms}` where `status` is
+  `pending` / `answered` / `declined` / `expired` / `cancelled`, and
+  `acted_at` is an ISO 8601 timestamp with local TZ offset on every
+  terminal state so you can judge reply freshness. Re-call on `pending`
+  or after a dropped connection. One pending ask per caller (re-calling
+  replaces the old job as `cancelled`), 60-second cooldown after a
+  decline, and 30-minute result retention (up to 64 jobs, scoped to
+  the creating caller).
   Neither `ask` nor `ask_result` can be used inside `batch`.
 
 ## Permission-gated tools

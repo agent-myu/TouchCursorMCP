@@ -189,7 +189,7 @@ the owner clicks the pin badge (they remain across live scope
 changes while sharing continues);
 dragging the badge moves the pin and re-captures it),
 `ask {"question": "...", "timeout_ms": 1800000}` and
-`ask_result {"job_id": "..."}` (asynchronous owner text input —
+`ask_result {"job_id": "...", "wait_ms": 120000}` (asynchronous owner text input —
 `ask` is exposed in tools/list and callable only while sharing, while
 `ask_result` stays exposed and callable even after sharing stops so
 you can observe `"cancelled"` / `"answered"` outcomes. `ask` registers
@@ -198,7 +198,14 @@ the prompt and returns immediately with
 (`expires_at` in ISO 8601 with local TZ offset). `question` is
 optional, max 1000 chars; omit or leave empty to simply wait for
 owner-initiated text. `timeout_ms` defaults to 1800000 (30 min), min
-1000 (1s), max 14400000 (4 hours). Poll `ask_result {job_id}` for
+1000 (1s), max 14400000 (4 hours). Call `ask_result {job_id}` to wait
+for the outcome: while `"pending"`, it long-polls up to `wait_ms`
+milliseconds (default `120000` = 120s, clamped to `0..=120000`; pass
+`wait_ms: 0` for an immediate non-blocking check) and returns
+immediately on any terminal state. If `"pending"` is returned after
+waiting, call `ask_result` again in a loop; if the connection drops,
+the job remains on the server and you can simply call `ask_result`
+again. Returns
 `{"job_id", "status": "pending" | "answered" | "declined" | "expired" | "cancelled", "text", "acted_at", "waited_ms"}`
 (`text` is present only on `"answered"`, null otherwise; `acted_at` is
 ISO 8601 with local TZ offset on all terminal states, null while

@@ -409,7 +409,7 @@
             <tr><td>打つ</td><td><code>type_text</code>、<code>key</code>、<code>ime_status</code></td><td>文字入力、キー入力、IME状態の読み取り</td></tr>
             <tr><td>要素</td><td><code>ui_list</code>、<code>ui_detail</code>、<code>ui_text</code>、<code>ui_invoke</code></td><td>UI Automation による要素の読み取りと直接操作。許可が必要</td></tr>
             <tr><td>指し示す</td><td><code>callout</code>、<code>get_pins</code></td><td>吹き出し表示と、持ち主が置いたピンの取得</td></tr>
-            <tr><td>尋ねる</td><td><code>ask</code>、<code>ask_result</code></td><td>持ち主へ質問または入力待ち（非同期ジョブ方式、既定30分・最大4時間）。<code>ask</code> は共有中のみ利用可で即座に <code>job_id</code> を返し、<code>ask_result</code> は共有停止後も結果・アクション時刻を取得可。到着時はトースト通知＋右下吹き出しを表示し、クリックで専用入力窓を開く（Enter 改行 / Ctrl+Enter 送信 / Esc・「断る」で選択中を断る / × は閉じるだけ・通知から再開可／期限切れ時は送信不可を明示）</td></tr>
+            <tr><td>尋ねる</td><td><code>ask</code>、<code>ask_result</code></td><td>持ち主へ質問または入力待ち（非同期ジョブ方式、既定30分・最大4時間）。<code>ask</code> は共有中のみ利用可で即座に <code>job_id</code> を返し、<code>ask_result</code> は共有停止後も結果・アクション時刻を取得可（既定120秒まで待機、<code>wait_ms: 0</code> で即時確認）。到着時はトースト通知＋右下吹き出しを表示し、クリックで専用入力窓を開く（相手の待機状況「相手は待機中／最終確認／まだ確認なし」を表示／Enter 改行 / Ctrl+Enter 送信 / Esc・「断る」で選択中を断る / × は閉じるだけ・通知から再開可／期限切れ時は送信不可を明示）</td></tr>
             <tr><td>受け渡す</td><td><code>clipboard_read</code>、<code>clipboard_write</code></td><td>クリップボードの読み書き。許可が必要</td></tr>
             <tr><td>実行する</td><td><code>exec</code>、<code>exec_result</code>、<code>exec_cancel</code></td><td>非対話コマンド実行（ローカル／リモート SSH）。公開口の割り当て済みトークンのみ</td></tr>
             <tr><td>まとめる</td><td><code>batch</code></td><td>入力系ツールだけを順に実行。失敗したらそこで停止</td></tr>

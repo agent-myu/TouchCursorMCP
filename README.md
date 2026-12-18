@@ -47,11 +47,13 @@ follow their anchor window when it moves. The agent can also call **`ask`** / **
 (asynchronous job pair; `ask` is exposed only while sharing, while
 `ask_result` remains available after sharing stops) to prompt the
 owner for free-form text input: `ask` returns a `job_id` immediately
-(default 30 min timeout, up to 4 hours) and `ask_result` fetches the
-outcome with an ISO 8601 timestamp (`acted_at`). Arrival shows a
-bottom-right callout and a Windows toast notification, and clicking
-either opens a dedicated reply dialog (excluded from screenshots by
-default, configurable in the Sharing tab). UI Automation and
+(default 30 min timeout, up to 4 hours) and `ask_result` long-polls
+for the outcome (default 120 s, `wait_ms: 0` for immediate check) with
+an ISO 8601 timestamp (`acted_at`). Arrival shows a bottom-right
+callout and a Windows toast notification, and clicking either opens a
+dedicated reply dialog that shows whether the caller is currently
+waiting (excluded from screenshots by default, configurable in the
+Sharing tab). UI Automation and
 clipboard access sit behind separate owner checkboxes, off by
 default.
 
