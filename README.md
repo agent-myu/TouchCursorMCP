@@ -43,12 +43,15 @@ Beyond the tools themselves, the owner and the agent can point at
 things for each other: the agent shows a **callout** (speech bubble +
 highlight frame) on the owner's screen, and the owner drops **pins**
 (point or rectangle) that the agent fetches with `get_pins`. Both
-follow their anchor window when it moves. The agent can also call **`ask`**
-(long-polling tool, exposed only while sharing) to prompt the owner
-for free-form text input: arrival shows a bottom-right callout and a
-Windows toast notification, and clicking either opens a dedicated
-reply dialog (excluded from screenshots by default, configurable in
-the Sharing tab). UI Automation and
+follow their anchor window when it moves. The agent can also call **`ask`** / **`ask_result`**
+(asynchronous job pair; `ask` is exposed only while sharing, while
+`ask_result` remains available after sharing stops) to prompt the
+owner for free-form text input: `ask` returns a `job_id` immediately
+(default 30 min timeout, up to 4 hours) and `ask_result` fetches the
+outcome with an ISO 8601 timestamp (`acted_at`). Arrival shows a
+bottom-right callout and a Windows toast notification, and clicking
+either opens a dedicated reply dialog (excluded from screenshots by
+default, configurable in the Sharing tab). UI Automation and
 clipboard access sit behind separate owner checkboxes, off by
 default.
 

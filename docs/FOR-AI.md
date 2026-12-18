@@ -92,7 +92,7 @@ trust level. Pairing is never accepted on 8378.
    `activate_window`) in one round trip; the first failure stops it
    and the rest are reported `skipped`. Verify with a capture after.
 
-## Talking to the owner: callout and pins
+## Talking to the owner: callout, pins, and ask
 
 - `callout` shows a speech bubble (and optional highlight frame) on
   the owner's screen — pointing without injecting input. One per
@@ -108,6 +108,20 @@ trust level. Pairing is never accepted on 8378.
   when sharing stops (they remain across live scope changes while
   sharing continues). Check for pins when the
   owner says "here" or "this one".
+- `ask` / `ask_result` is an asynchronous job pair for owner text
+  input (mirroring `exec` / `exec_result`). Calling `ask` (available
+  only while sharing) registers a prompt (optional `question` up to
+  1000 chars; `timeout_ms` default 30 min, range 1 s–4 hours) and
+  returns immediately with `{job_id, status: "pending", timeout_ms,
+  expires_at}`. Poll `ask_result {job_id}` (available even after
+  sharing stops) to get `{job_id, status, text, acted_at, waited_ms}`
+  where `status` is `pending` / `answered` / `declined` / `expired` /
+  `cancelled`, and `acted_at` is an ISO 8601 timestamp with local TZ
+  offset on every terminal state so you can judge reply freshness.
+  One pending ask per caller (re-calling replaces the old job as
+  `cancelled`), 60-second cooldown after a decline, and 30-minute
+  result retention (up to 64 jobs, scoped to the creating caller).
+  Neither `ask` nor `ask_result` can be used inside `batch`.
 
 ## Permission-gated tools
 
