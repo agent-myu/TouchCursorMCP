@@ -235,7 +235,8 @@ pub(super) unsafe fn handle_ask_sync() {
     }
     // 選択中ジョブが期限切れ／キャンセル（再 ask 置き換えや共有停止）で消えていた場合、
     // 入力途中があれば読み取り専用ロックへ移行し、別ジョブへの誤送信や文面消失を防ぐ
-    if let Some(sid) = ASK_SELECTED_JOB_ID.lock().unwrap().clone() {
+    let selected_id = ASK_SELECTED_JOB_ID.lock().unwrap().clone();
+    if let Some(sid) = selected_id {
         if !pending.iter().any(|p| p.job_id == sid) {
             if let AskJobState::Terminal {
                 caller,
@@ -580,7 +581,8 @@ unsafe fn submit_ask_reply(dlg: Hwnd) {
     if *ASK_EXPIRED_READONLY.lock().unwrap() {
         return;
     }
-    let Some(selected_job_id) = ASK_SELECTED_JOB_ID.lock().unwrap().clone() else {
+    let selected_job_id = ASK_SELECTED_JOB_ID.lock().unwrap().clone();
+    let Some(selected_job_id) = selected_job_id else {
         return;
     };
     let edit = GetDlgItem(dlg, ID_ASK_REPLY_EDIT);
@@ -634,7 +636,8 @@ unsafe fn decline_selected_ask(dlg: Hwnd) {
         DestroyWindow(dlg);
         return;
     }
-    let Some(selected_job_id) = ASK_SELECTED_JOB_ID.lock().unwrap().clone() else {
+    let selected_job_id = ASK_SELECTED_JOB_ID.lock().unwrap().clone();
+    let Some(selected_job_id) = selected_job_id else {
         DestroyWindow(dlg);
         return;
     };
