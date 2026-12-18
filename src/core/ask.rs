@@ -51,9 +51,8 @@ pub fn generate_job_id() -> String {
     }
 }
 
-/// UNIX 秒と UTC オフセット (分、東向き正: JST = +540, EST = -300) から
-/// ISO 8601 文字列 (例: `2026-12-18T21:30:00+09:00`) を生成する。
-pub fn format_iso8601_with_offset(unix_secs: i64, offset_minutes: i32) -> String {
+/// UNIX 秒と UTC オフセット (分) からローカル暦日・時刻 `(year, month, day, hour, min, sec)` を返す。
+fn unix_to_local_parts(unix_secs: i64, offset_minutes: i32) -> (i64, i64, i64, i64, i64, i64) {
     let local_secs = unix_secs.saturating_add((offset_minutes as i64).saturating_mul(60));
     let days = local_secs.div_euclid(86_400);
     let secs = local_secs.rem_euclid(86_400);
@@ -68,7 +67,13 @@ pub fn format_iso8601_with_offset(unix_secs: i64, offset_minutes: i32) -> String
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
+    (y, m, d, secs / 3_600, (secs % 3_600) / 60, secs % 60)
+}
 
+/// UNIX 秒と UTC オフセット (分、東向き正: JST = +540, EST = -300) から
+/// ISO 8601 文字列 (例: `2026-12-18T21:30:00+09:00`) を生成する。
+pub fn format_iso8601_with_offset(unix_secs: i64, offset_minutes: i32) -> String {
+    let (y, m, d, hh, mm, ss) = unix_to_local_parts(unix_secs, offset_minutes);
     let sign = if offset_minutes >= 0 { '+' } else { '-' };
     let abs_off = offset_minutes.unsigned_abs();
     let off_h = abs_off / 60;
@@ -76,16 +81,76 @@ pub fn format_iso8601_with_offset(unix_secs: i64, offset_minutes: i32) -> String
 
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}{:02}:{:02}",
-        y,
-        m,
-        d,
-        secs / 3_600,
-        (secs % 3_600) / 60,
-        secs % 60,
-        sign,
-        off_h,
-        off_m
+        y, m, d, hh, mm, ss, sign, off_h, off_m
     )
+}
+
+/// 問いかけの受信・期限時刻をローカル `HH:MM` または `MM/DD HH:MM` に整形する。
+pub fn format_ask_time(unix_secs: i64, offset_minutes: i32, include_date: bool) -> String {
+    let (_, m, d, hh, mm, _) = unix_to_local_parts(unix_secs, offset_minutes);
+    if include_date {
+        format!("{:02}/{:02} {:02}:{:02}", m, d, hh, mm)
+    } else {
+        format!("{:02}:{:02}", hh, mm)
+    }
+}
+
+fn needs_date_prefix(
+    created_at_unix: i64,
+    expires_at_unix: i64,
+    now_unix: i64,
+    offset_minutes: i32,
+) -> bool {
+    let (cy, cm, cd, _, _, _) = unix_to_local_parts(created_at_unix, offset_minutes);
+    let (ey, em, ed, _, _, _) = unix_to_local_parts(expires_at_unix, offset_minutes);
+    let (ny, nm, nd, _, _, _) = unix_to_local_parts(now_unix, offset_minutes);
+    (cy, cm, cd) != (ny, nm, nd) || (ey, em, ed) != (ny, nm, nd) || (cy, cm, cd) != (ey, em, ed)
+}
+
+/// `ask` ダイアログのコンボボックス 1 行を整形する。
+/// 当日内に収まる場合は `HH:MM`、日付跨ぎ・当日以外は誤解防止のため `MM/DD HH:MM` を付ける。
+pub fn format_ask_combo_item(
+    index: usize,
+    total: usize,
+    caller: &str,
+    created_at_unix: i64,
+    expires_at_unix: i64,
+    now_unix: i64,
+    offset_minutes: i32,
+) -> String {
+    let show_date = needs_date_prefix(created_at_unix, expires_at_unix, now_unix, offset_minutes);
+    let recv = format_ask_time(created_at_unix, offset_minutes, show_date);
+    let exp = format_ask_time(expires_at_unix, offset_minutes, show_date);
+    if total > 1 {
+        format!("#{} {} {} 受信 / {} 期限", index + 1, caller, recv, exp)
+    } else {
+        format!("{} {} 受信 / {} 期限", caller, recv, exp)
+    }
+}
+
+/// `ask` ダイアログ上部の相手名見出し（受信時刻・期限付き）を整形する。
+pub fn format_ask_title(
+    caller: &str,
+    created_at_unix: i64,
+    expires_at_unix: i64,
+    now_unix: i64,
+    offset_minutes: i32,
+    total_waiting: usize,
+) -> String {
+    let show_date = needs_date_prefix(created_at_unix, expires_at_unix, now_unix, offset_minutes);
+    let recv = format_ask_time(created_at_unix, offset_minutes, show_date);
+    let exp = format_ask_time(expires_at_unix, offset_minutes, show_date);
+    if total_waiting > 1 {
+        format!(
+            "{}（{} 受信、{} まで / 他 {} 件待機中）",
+            caller,
+            recv,
+            exp,
+            total_waiting - 1
+        )
+    } else {
+        format!("{}（{} 受信、{} まで）", caller, recv, exp)
+    }
 }
 
 /// `ask` ジョブの状態
@@ -146,6 +211,7 @@ pub struct PendingAskSummary {
     pub caller: String,
     pub question: String,
     pub created_at: Instant,
+    pub created_at_unix: i64,
     pub deadline: Instant,
     pub expires_at_unix: i64,
 }
@@ -186,6 +252,7 @@ struct AskJobRecord {
     status: AskStatus,
     text: Option<String>,
     created_at: Instant,
+    created_at_unix: i64,
     deadline: Instant,
     expires_at_unix: i64,
     acted_at_instant: Option<Instant>,
@@ -403,6 +470,7 @@ impl AskQueue {
                 status: AskStatus::Pending,
                 text: None,
                 created_at: now,
+                created_at_unix: now_unix,
                 deadline,
                 expires_at_unix,
                 acted_at_instant: None,
@@ -460,6 +528,7 @@ impl AskQueue {
                     caller: rec.caller.clone(),
                     question: rec.question.clone(),
                     created_at: rec.created_at,
+                    created_at_unix: rec.created_at_unix,
                     deadline: rec.deadline,
                     expires_at_unix: rec.expires_at_unix,
                 })
@@ -490,6 +559,7 @@ impl AskQueue {
                         caller: rec.caller.clone(),
                         question: rec.question.clone(),
                         created_at: rec.created_at,
+                        created_at_unix: rec.created_at_unix,
                         deadline: rec.deadline,
                         expires_at_unix: rec.expires_at_unix,
                     },
@@ -1062,6 +1132,7 @@ mod tests {
                 caller: "alpha".into(),
                 question: "time?".into(),
                 created_at: t0,
+                created_at_unix: BASE_UNIX,
                 deadline: t0 + Duration::from_secs(5),
                 expires_at_unix: BASE_UNIX + 5,
             })
@@ -1250,5 +1321,78 @@ mod tests {
     fn ask_display_affinity_switches_between_exclude_and_none() {
         assert_eq!(ask_display_affinity(false), WDA_EXCLUDEFROMCAPTURE);
         assert_eq!(ask_display_affinity(true), WDA_NONE);
+    }
+    #[test]
+    fn ask_time_display_formats_same_day_without_date_and_rollover_with_date() {
+        // 2026-12-18T22:13:00+09:00 = BASE_UNIX + 43*60
+        let recv_same = BASE_UNIX + 43 * 60;
+        let exp_same = recv_same + 30 * 60; // 22:43
+        let now_same = recv_same + 60;
+        assert_eq!(
+            format_ask_combo_item(0, 1, "agent", recv_same, exp_same, now_same, 540),
+            "agent 22:13 受信 / 22:43 期限"
+        );
+        assert_eq!(
+            format_ask_combo_item(1, 2, "agent", recv_same, exp_same, now_same, 540),
+            "#2 agent 22:13 受信 / 22:43 期限"
+        );
+        assert_eq!(
+            format_ask_title("agent", recv_same, exp_same, now_same, 540, 1),
+            "agent（22:13 受信、22:43 まで）"
+        );
+        assert_eq!(
+            format_ask_title("agent", recv_same, exp_same, now_same, 540, 3),
+            "agent（22:13 受信、22:43 まで / 他 2 件待機中）"
+        );
+
+        // Midnight rollover: 12/18 23:30 -> 12/19 00:00 (JST)
+        let recv_late = BASE_UNIX + 2 * 3600;
+        let exp_midnight = recv_late + 30 * 60;
+        assert_eq!(
+            format_ask_combo_item(0, 1, "agent", recv_late, exp_midnight, recv_late, 540),
+            "agent 12/18 23:30 受信 / 12/19 00:00 期限"
+        );
+        assert_eq!(
+            format_ask_title("agent", recv_late, exp_midnight, recv_late, 540, 1),
+            "agent（12/18 23:30 受信、12/19 00:00 まで）"
+        );
+
+        // Max 4-hour rollover: 12/18 23:30 -> 12/19 03:30 (JST)
+        let exp_4h = recv_late + 4 * 3600;
+        assert_eq!(
+            format_ask_combo_item(0, 1, "agent", recv_late, exp_4h, recv_late, 540),
+            "agent 12/18 23:30 受信 / 12/19 03:30 期限"
+        );
+
+        // Non-today received date (both yesterday relative to now)
+        let now_next_day = exp_4h + 60; // 12/19 03:31
+        let recv_yest = recv_late - 3 * 3600; // 12/18 20:30
+        let exp_yest = recv_yest + 3600; // 12/18 21:30
+        assert_eq!(
+            format_ask_combo_item(0, 1, "agent", recv_yest, exp_yest, now_next_day, 540),
+            "agent 12/18 20:30 受信 / 12/18 21:30 期限"
+        );
+
+        // Year rollover: 2026-12-31 23:30 -> 2027-01-01 01:30 (JST)
+        let recv_nye = recv_late + 13 * 86_400;
+        let exp_nyd = recv_nye + 2 * 3600;
+        assert_eq!(
+            format_ask_combo_item(0, 1, "agent", recv_nye, exp_nyd, recv_nye, 540),
+            "agent 12/31 23:30 受信 / 01/01 01:30 期限"
+        );
+    }
+
+    #[test]
+    fn pending_summary_carries_created_at_unix() {
+        let q = AskQueue::new();
+        let t0 = Instant::now();
+        let reg = q
+            .register("owner-a", "agent", "hi".into(), 1_800_000, t0, BASE_UNIX)
+            .unwrap();
+        let list = q.ordered_pending(t0, BASE_UNIX);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].job_id, reg.job_id);
+        assert_eq!(list[0].created_at_unix, BASE_UNIX);
+        assert_eq!(list[0].expires_at_unix, BASE_UNIX + 1_800);
     }
 }

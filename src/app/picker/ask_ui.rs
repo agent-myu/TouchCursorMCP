@@ -27,6 +27,7 @@ const VK_RETURN: i32 = 0x0D;
 const VK_CONTROL: i32 = 0x11;
 const VK_ESCAPE: i32 = 0x1B;
 const SS_NOPREFIX: u32 = 0x0000_0080;
+const SS_ENDELLIPSIS: u32 = 0x0000_4000;
 const WM_NCDESTROY: u32 = 0x0082;
 const EM_SETREADONLY: u32 = 0x00CF;
 
@@ -143,18 +144,27 @@ unsafe extern "system" fn ask_reply_edit_proc(
 }
 
 /// コンボボックスの選択肢だけを更新する (`selected_idx` が None のときは未選択 `-1`)
-unsafe fn populate_combo_items(dlg: Hwnd, pending: &[PendingAskSummary], selected_idx: Option<usize>) {
+unsafe fn populate_combo_items(
+    dlg: Hwnd,
+    pending: &[PendingAskSummary],
+    selected_idx: Option<usize>,
+    now_unix: i64,
+) {
     let combo = GetDlgItem(dlg, ID_ASK_TARGET_COMBO);
+    let offset_min = win32::local_utc_offset_minutes();
     // CB_RESETCONTENT = 0x014B, CB_ADDSTRING = 0x0143, CB_SETCURSEL = 0x014E
     SendMessageW(combo, 0x014B, 0, 0);
     let mut ids = Vec::with_capacity(pending.len());
     for (i, item) in pending.iter().enumerate() {
-        let wait_secs = item.created_at.elapsed().as_secs();
-        let row = if pending.len() > 1 {
-            format!("#{} {} ({}秒待機)", i + 1, item.caller, wait_secs)
-        } else {
-            item.caller.clone()
-        };
+        let row = touchcursor_mcp::ask::format_ask_combo_item(
+            i,
+            pending.len(),
+            &item.caller,
+            item.created_at_unix,
+            item.expires_at_unix,
+            now_unix,
+            offset_min,
+        );
         SendMessageW(combo, 0x0143, 0, wide(&row).as_ptr() as isize);
         ids.push(item.job_id.clone());
     }
@@ -175,9 +185,10 @@ unsafe fn enter_terminal_readonly(
     caller: &str,
     status: AskStatus,
     remaining_pending: &[PendingAskSummary],
+    now_unix: i64,
 ) {
     *ASK_EXPIRED_READONLY.lock().unwrap() = true;
-    populate_combo_items(dlg, remaining_pending, None);
+    populate_combo_items(dlg, remaining_pending, None, now_unix);
     EnableWindow(GetDlgItem(dlg, ID_ASK_SEND), 0);
     SendMessageW(GetDlgItem(dlg, ID_ASK_REPLY_EDIT), EM_SETREADONLY, 1, 0);
     SetWindowTextW(GetDlgItem(dlg, ID_ASK_DECLINE), wide("閉じる (Esc)").as_ptr());
@@ -230,7 +241,7 @@ pub(super) unsafe fn handle_ask_sync() {
     let pending = shared().ask_queue.ordered_pending(now, now_unix);
     if *ASK_EXPIRED_READONLY.lock().unwrap() {
         // 読み取り専用状態で入力途中を保護している間は自動切替せず、コンボ一覧だけ最新化する
-        populate_combo_items(dlg, &pending, None);
+        populate_combo_items(dlg, &pending, None, now_unix);
         return;
     }
     // 選択中ジョブが期限切れ／キャンセル（再 ask 置き換えや共有停止）で消えていた場合、
@@ -245,7 +256,7 @@ pub(super) unsafe fn handle_ask_sync() {
             {
                 close_ask_callout_for_job(&sid);
                 if is_reply_draft_nonempty(dlg) {
-                    enter_terminal_readonly(dlg, &caller, status, &pending);
+                    enter_terminal_readonly(dlg, &caller, status, &pending, now_unix);
                     return;
                 }
             }
@@ -288,14 +299,14 @@ pub(super) unsafe fn poll_ask_expirations(_owner: Hwnd) {
 
     if let Some(exp) = selected_expired {
         if is_reply_draft_nonempty(dlg) {
-            enter_terminal_readonly(dlg, &exp.caller, AskStatus::Expired, &pending);
+            enter_terminal_readonly(dlg, &exp.caller, AskStatus::Expired, &pending, now_unix);
         } else if pending.is_empty() {
             DestroyWindow(dlg);
         } else {
             sync_ask_dialog(dlg, None, true);
         }
     } else if *ASK_EXPIRED_READONLY.lock().unwrap() {
-        populate_combo_items(dlg, &pending, None);
+        populate_combo_items(dlg, &pending, None, now_unix);
     } else if pending.is_empty() {
         DestroyWindow(dlg);
     } else {
@@ -382,7 +393,7 @@ unsafe fn open_ask_dialog(_owner: Hwnd, focus_job_id: Option<&str>) -> bool {
     let mut want = win32::Rect {
         left: 0,
         top: 0,
-        right: px(440),
+        right: px(480),
         bottom: px(370),
     };
     const STYLE: u32 = 0x00C8_0000; // WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU
@@ -426,19 +437,30 @@ unsafe fn open_ask_dialog(_owner: Hwnd, focus_job_id: Option<&str>) -> bool {
     let in_capture = *shared().ask_in_capture.lock().unwrap();
     SetWindowDisplayAffinity(dlg, touchcursor_mcp::ask::ask_display_affinity(in_capture));
 
-    child(dlg, "STATIC", "宛先（待機中）:", 0, 16, 12, 96, 20, ID_ASK_TARGET_LABEL);
-    child(
+    child(dlg, "STATIC", "相手:", 0, 16, 12, 42, 20, ID_ASK_TARGET_LABEL);
+    let target_combo = child(
         dlg,
         "COMBOBOX",
         "",
-        0x0000_0003 | 0x0020_0000 | 0x0001_0000, // CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-        116,
+        0x0000_0003 | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | 0x0020_0000 | 0x0001_0000, // CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
+        62,
         8,
-        308,
+        402,
         160,
         ID_ASK_TARGET_COMBO,
     );
-    let title_h = child(dlg, "STATIC", "", SS_NOPREFIX, 16, 40, 408, 28, ID_ASK_CALLER_TITLE);
+    SendMessageW(target_combo, CB_SETITEMHEIGHT, 0, px(20) as isize);
+    let title_h = child(
+        dlg,
+        "STATIC",
+        "",
+        SS_NOPREFIX | SS_ENDELLIPSIS,
+        16,
+        40,
+        448,
+        28,
+        ID_ASK_CALLER_TITLE,
+    );
     SendMessageW(title_h, WM_SETFONT, ask_caller_font() as usize, 1);
 
     child(
@@ -448,7 +470,7 @@ unsafe fn open_ask_dialog(_owner: Hwnd, focus_job_id: Option<&str>) -> bool {
         0x0004 | 0x0040 | 0x0800 | 0x0080_0000 | 0x0020_0000, // ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_BORDER | WS_VSCROLL
         16,
         72,
-        408,
+        448,
         110,
         ID_ASK_QUESTION_EDIT,
     );
@@ -459,7 +481,7 @@ unsafe fn open_ask_dialog(_owner: Hwnd, focus_job_id: Option<&str>) -> bool {
         0,
         16,
         190,
-        408,
+        448,
         18,
         ID_ASK_REPLY_LABEL,
     );
@@ -470,7 +492,7 @@ unsafe fn open_ask_dialog(_owner: Hwnd, focus_job_id: Option<&str>) -> bool {
         0x0004 | 0x0040 | 0x1000 | 0x0080_0000 | 0x0020_0000 | 0x0001_0000, // ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_BORDER | WS_VSCROLL | WS_TABSTOP
         16,
         212,
-        408,
+        448,
         106,
         ID_ASK_REPLY_EDIT,
     );
@@ -482,8 +504,8 @@ unsafe fn open_ask_dialog(_owner: Hwnd, focus_job_id: Option<&str>) -> bool {
     );
     *ASK_EDIT_ORIG_PROC.lock().unwrap() = orig;
 
-    child(dlg, "BUTTON", "送信 (Ctrl+Enter)", 0x0001_0000, 16, 326, 230, 32, ID_ASK_SEND);
-    child(dlg, "BUTTON", "断る (Esc)", 0x0001_0000, 256, 326, 168, 32, ID_ASK_DECLINE);
+    child(dlg, "BUTTON", "送信 (Ctrl+Enter)", 0x0001_0000, 16, 326, 258, 32, ID_ASK_SEND);
+    child(dlg, "BUTTON", "断る (Esc)", 0x0001_0000, 284, 326, 180, 32, ID_ASK_DECLINE);
 
     picker_apply_theme(dlg);
     // 相手名の太字フォントを確実に維持
@@ -552,20 +574,29 @@ unsafe fn sync_ask_dialog(dlg: Hwnd, focus_job_id: Option<&str>, note_prev_expir
         }
     }
 
-    populate_combo_items(dlg, &pending, Some(chosen_idx));
+    populate_combo_items(dlg, &pending, Some(chosen_idx), now_unix);
     leave_expired_readonly(dlg, note_prev_expired);
 
     let selected = &pending[chosen_idx];
     *ASK_SELECTED_JOB_ID.lock().unwrap() = Some(selected.job_id.clone());
-    render_selected_ask(dlg, &selected.caller, &selected.question, pending.len());
+    render_selected_ask(dlg, selected, pending.len(), now_unix);
 }
 
-unsafe fn render_selected_ask(dlg: Hwnd, caller: &str, question: &str, total_waiting: usize) {
-    let title_text = if total_waiting > 1 {
-        format!("{} （他 {} 件待機中）", caller, total_waiting - 1)
-    } else {
-        caller.to_string()
-    };
+unsafe fn render_selected_ask(
+    dlg: Hwnd,
+    item: &PendingAskSummary,
+    total_waiting: usize,
+    now_unix: i64,
+) {
+    let title_text = touchcursor_mcp::ask::format_ask_title(
+        &item.caller,
+        item.created_at_unix,
+        item.expires_at_unix,
+        now_unix,
+        win32::local_utc_offset_minutes(),
+        total_waiting,
+    );
+    let question = &item.question;
     SetWindowTextW(GetDlgItem(dlg, ID_ASK_CALLER_TITLE), wide(&title_text).as_ptr());
 
     let q_disp = if question.trim().is_empty() {
@@ -616,7 +647,7 @@ unsafe fn submit_ask_reply(dlg: Hwnd) {
         } => {
             close_ask_callout_for_job(&selected_job_id);
             if !text.trim().is_empty() {
-                enter_terminal_readonly(dlg, &caller, status, &pending);
+                enter_terminal_readonly(dlg, &caller, status, &pending, now_unix);
             } else if pending.is_empty() {
                 DestroyWindow(dlg);
             } else {
@@ -699,6 +730,16 @@ pub(super) unsafe extern "system" fn ask_dialog_proc(
             SetBkColor(w as isize, bg);
             *THEME_BRUSH.lock().unwrap()
         }
+        WM_DRAWITEM => {
+            if l != 0 {
+                let dis = &*(l as *const DrawItemStruct);
+                if dis.ctl_id as i32 == ID_ASK_TARGET_COMBO {
+                    draw_combobox_item(dis);
+                    return 1;
+                }
+            }
+            0
+        }
         WM_COMMAND => {
             let id = (w & 0xFFFF) as i32;
             let code = ((w >> 16) & 0xFFFF) as u32;
@@ -722,7 +763,7 @@ pub(super) unsafe extern "system" fn ask_dialog_proc(
                                     leave_expired_readonly(hwnd, false);
                                 }
                                 *ASK_SELECTED_JOB_ID.lock().unwrap() = Some(item.job_id.clone());
-                                render_selected_ask(hwnd, &item.caller, &item.question, pending.len());
+                                render_selected_ask(hwnd, item, pending.len(), now_unix);
                             } else {
                                 sync_ask_dialog(hwnd, None, false);
                             }
