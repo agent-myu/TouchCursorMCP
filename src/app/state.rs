@@ -280,7 +280,8 @@ impl Shared {
     /// 固定矩形で表せる scope (region / monitor) の共有矩形。
     /// それ以外の scope では None
     pub fn fixed_scope_rect(&self) -> Option<Rect> {
-        match self.scope.lock().unwrap().as_str() {
+        let scope = self.scope.lock().unwrap().clone();
+        match scope.as_str() {
             "region" => *self.shared_region.lock().unwrap(),
             "monitor" => *self.shared_monitor.lock().unwrap(),
             _ => None,

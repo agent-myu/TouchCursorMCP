@@ -188,7 +188,8 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             // スレッドであるここで出す (ワーカーから直接出すと
             // 他スレッド所有の窓をオーナーにする問題がある)。
             // 結果はチャネルでワーカーへ返す
-            if let Some(pending) = UPDATE_CONFIRM.lock().unwrap().take() {
+            let pending = UPDATE_CONFIRM.lock().unwrap().take();
+            if let Some(pending) = pending {
                 let yes = win32::confirm_box(hwnd, &pending.text, "TouchCursorMCP");
                 let _ = pending.reply.send(yes);
             }
@@ -356,7 +357,8 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             // 移ったら自動キャンセル (待ち状態で残らないように)。
             // ただし変更ボタン自身への移動は除く (再クリック
             // キャンセルが WM_COMMAND 側で効くように)
-            if let Some(id) = *HOTKEY_CAPTURING.lock().unwrap() {
+            let capturing = *HOTKEY_CAPTURING.lock().unwrap();
+            if let Some(id) = capturing {
                 let change_id = hotkey_def_change_id(id);
                 if (w as Hwnd) != GetDlgItem(hwnd, change_id) {
                     end_hotkey_capture(hwnd, None);

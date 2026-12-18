@@ -342,7 +342,10 @@ pub(super) unsafe fn on_scope_radio_clicked(hwnd: Hwnd) {
     } else if monitor_mode {
         switch_live_scope_monitor(hwnd);
     } else if region_mode {
-        if let Some(r) = *s.shared_region.lock().unwrap() {
+        // MutexGuard を if let のスクルーティニに置くとブロック末尾まで生存し、
+        // apply_live_scope 内の shared_region 再ロックで自己デッドロックするため先にコピーする
+        let region = *s.shared_region.lock().unwrap();
+        if let Some(r) = region {
             apply_live_scope(hwnd, scope::LiveScope::Region((r.left, r.top, r.right, r.bottom)));
         } else {
             set_status(hwnd, "共有中: 「範囲選択」で範囲を指定してください");
