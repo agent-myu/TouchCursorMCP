@@ -19,7 +19,7 @@ pub(super) static ASK_HWND: Mutex<Hwnd> = Mutex::new(0);
 static ASK_SELECTED_JOB_ID: Mutex<Option<String>> = Mutex::new(None);
 static ASK_COMBO_JOB_IDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static ASK_EXPIRED_READONLY: Mutex<bool> = Mutex::new(false);
-static ASK_CALLER_FONT: Mutex<isize> = Mutex::new(0);
+static ASK_LAST_POLL_TEXT: Mutex<String> = Mutex::new(String::new());
 static ASK_EDIT_ORIG_PROC: Mutex<isize> = Mutex::new(0);
 
 const GWLP_WNDPROC: i32 = -4;
@@ -55,28 +55,24 @@ fn to_lf(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-/// 相手名表示用の太字フォントを初回だけ作成して返す
-unsafe fn ask_caller_font() -> isize {
-    let mut g = ASK_CALLER_FONT.lock().unwrap();
-    if *g == 0 {
-        *g = CreateFontW(
-            -px(18),
-            0,
-            0,
-            0,
-            700,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            0,
-            0,
-            wide("Yu Gothic UI").as_ptr(),
-        );
+/// `ID_ASK_CALLER_TITLE` に選択中ジョブのポーリング状態を表示する（ちらつき防止のため差分があるときだけ更新）。
+unsafe fn update_poll_status_label(dlg: Hwnd, job_id: &str) {
+    let label = GetDlgItem(dlg, ID_ASK_CALLER_TITLE);
+    if label == 0 {
+        return;
     }
-    *g
+    let offset = win32::local_utc_offset_minutes();
+    let text = match shared().ask_queue.poll_status(job_id) {
+        Some((waiting_count, last_polled_at_unix)) => {
+            touchcursor_mcp::ask::format_ask_poll_status(waiting_count, last_polled_at_unix, offset)
+        }
+        None => touchcursor_mcp::ask::format_ask_poll_status(0, None, offset),
+    };
+    let mut last = ASK_LAST_POLL_TEXT.lock().unwrap();
+    if *last != text {
+        *last = text.clone();
+        SetWindowTextW(label, wide(&text).as_ptr());
+    }
 }
 
 unsafe fn is_reply_draft_nonempty(dlg: Hwnd) -> bool {
@@ -183,7 +179,6 @@ unsafe fn populate_combo_items(
 /// ダイアログを「期限切れ／中断（読み取り専用）」状態へ切り替える (入力途中の文面は保持する)
 unsafe fn enter_terminal_readonly(
     dlg: Hwnd,
-    caller: &str,
     status: AskStatus,
     remaining_pending: &[PendingAskSummary],
     now_unix: i64,
@@ -193,12 +188,14 @@ unsafe fn enter_terminal_readonly(
     EnableWindow(GetDlgItem(dlg, ID_ASK_SEND), 0);
     SendMessageW(GetDlgItem(dlg, ID_ASK_REPLY_EDIT), EM_SETREADONLY, 1, 0);
     SetWindowTextW(GetDlgItem(dlg, ID_ASK_DECLINE), wide("閉じる (Esc)").as_ptr());
-    let (title, label) = if status == AskStatus::Cancelled {
-        (format!("{}（中断）", caller), CANCELLED_READONLY_LABEL)
+    let label = if status == AskStatus::Cancelled {
+        CANCELLED_READONLY_LABEL
     } else {
-        (format!("{}（期限切れ）", caller), EXPIRED_READONLY_LABEL)
+        EXPIRED_READONLY_LABEL
     };
-    SetWindowTextW(GetDlgItem(dlg, ID_ASK_CALLER_TITLE), wide(&title).as_ptr());
+    if let Some(sid) = ASK_SELECTED_JOB_ID.lock().unwrap().clone() {
+        update_poll_status_label(dlg, &sid);
+    }
     SetWindowTextW(GetDlgItem(dlg, ID_ASK_REPLY_LABEL), wide(label).as_ptr());
 }
 
@@ -251,13 +248,13 @@ pub(super) unsafe fn handle_ask_sync() {
     if let Some(sid) = selected_id {
         if !pending.iter().any(|p| p.job_id == sid) {
             if let AskJobState::Terminal {
-                caller,
+                caller: _,
                 status: status @ (AskStatus::Expired | AskStatus::Cancelled),
             } = shared().ask_queue.inspect_job(&sid, now, now_unix)
             {
                 close_ask_callout_for_job(&sid);
                 if is_reply_draft_nonempty(dlg) {
-                    enter_terminal_readonly(dlg, &caller, status, &pending, now_unix);
+                    enter_terminal_readonly(dlg, status, &pending, now_unix);
                     return;
                 }
             }
@@ -270,12 +267,19 @@ pub(super) unsafe fn handle_ask_sync() {
     }
 }
 
-/// Timer 1 (1,000 ms) から呼ばれる期限切れポーリング。
+/// Timer 1 (1,000 ms) から呼ばれる期限切れ・ポーリング状態更新。
 /// 期限切れの callout を閉じ、入力窓が開いていれば状態に応じて自動終了・次件切替・読み取り専用化を行う。
+/// 期限切れがなくても、表示中の選択ジョブに対するポーリング状態表示を 1 秒ごとに更新する。
 pub(super) unsafe fn poll_ask_expirations(_owner: Hwnd) {
     let (now, now_unix) = now_pair();
     let expired = shared().ask_queue.expire_due(now, now_unix);
+    let dlg = *ASK_HWND.lock().unwrap();
     if expired.is_empty() {
+        if dlg != 0 {
+            if let Some(sid) = ASK_SELECTED_JOB_ID.lock().unwrap().clone() {
+                update_poll_status_label(dlg, &sid);
+            }
+        }
         return;
     }
     for exp in &expired {
@@ -287,7 +291,6 @@ pub(super) unsafe fn poll_ask_expirations(_owner: Hwnd) {
         close_ask_callout_for_job(&exp.job_id);
     }
 
-    let dlg = *ASK_HWND.lock().unwrap();
     if dlg == 0 {
         return;
     }
@@ -298,9 +301,9 @@ pub(super) unsafe fn poll_ask_expirations(_owner: Hwnd) {
         .and_then(|sid| expired.iter().find(|e| e.job_id == sid));
     let pending = shared().ask_queue.ordered_pending(now, now_unix);
 
-    if let Some(exp) = selected_expired {
+    if selected_expired.is_some() {
         if is_reply_draft_nonempty(dlg) {
-            enter_terminal_readonly(dlg, &exp.caller, AskStatus::Expired, &pending, now_unix);
+            enter_terminal_readonly(dlg, AskStatus::Expired, &pending, now_unix);
         } else if pending.is_empty() {
             DestroyWindow(dlg);
         } else {
@@ -308,6 +311,9 @@ pub(super) unsafe fn poll_ask_expirations(_owner: Hwnd) {
         }
     } else if *ASK_EXPIRED_READONLY.lock().unwrap() {
         populate_combo_items(dlg, &pending, None, now_unix);
+        if let Some(sid) = selected_job {
+            update_poll_status_label(dlg, &sid);
+        }
     } else if pending.is_empty() {
         DestroyWindow(dlg);
     } else {
@@ -433,6 +439,7 @@ unsafe fn open_ask_dialog(_owner: Hwnd, focus_job_id: Option<&str>) -> bool {
     }
     *ASK_HWND.lock().unwrap() = dlg;
     *ASK_EXPIRED_READONLY.lock().unwrap() = false;
+    ASK_LAST_POLL_TEXT.lock().unwrap().clear();
 
     // 既定はキャプチャ除外 (WDA_EXCLUDEFROMCAPTURE)。ask_in_capture=1 のときのみ含める (WDA_NONE)
     let in_capture = *shared().ask_in_capture.lock().unwrap();
@@ -451,18 +458,17 @@ unsafe fn open_ask_dialog(_owner: Hwnd, focus_job_id: Option<&str>) -> bool {
         ID_ASK_TARGET_COMBO,
     );
     SendMessageW(target_combo, CB_SETITEMHEIGHT, 0, px(20) as isize);
-    let title_h = child(
+    child(
         dlg,
         "STATIC",
         "",
         SS_NOPREFIX | SS_ENDELLIPSIS,
         16,
-        40,
+        42,
         448,
-        28,
+        22,
         ID_ASK_CALLER_TITLE,
     );
-    SendMessageW(title_h, WM_SETFONT, ask_caller_font() as usize, 1);
 
     child(
         dlg,
@@ -509,8 +515,6 @@ unsafe fn open_ask_dialog(_owner: Hwnd, focus_job_id: Option<&str>) -> bool {
     child(dlg, "BUTTON", "断る (Esc)", 0x0001_0000, 284, 326, 180, 32, ID_ASK_DECLINE);
 
     picker_apply_theme(dlg);
-    // 相手名の太字フォントを確実に維持
-    SendMessageW(title_h, WM_SETFONT, ask_caller_font() as usize, 1);
 
     sync_ask_dialog(dlg, focus_job_id, false);
     ShowWindow(dlg, 5);
@@ -520,13 +524,9 @@ unsafe fn open_ask_dialog(_owner: Hwnd, focus_job_id: Option<&str>) -> bool {
     true
 }
 
-/// OS テーマ切替時に ask 入力窓へテーマを再適用し、相手名太字フォントを維持する
+/// OS テーマ切替時に ask 入力窓へテーマを再適用する
 pub(super) unsafe fn reapply_ask_dialog_theme(dlg: Hwnd) {
     picker_apply_theme(dlg);
-    let title_h = GetDlgItem(dlg, ID_ASK_CALLER_TITLE);
-    if title_h != 0 {
-        SendMessageW(title_h, WM_SETFONT, ask_caller_font() as usize, 1);
-    }
 }
 
 /// `ask_in_capture` の変更を、表示中の問いかけ入力ダイアログへ即時反映する。
@@ -602,26 +602,13 @@ unsafe fn sync_ask_dialog(dlg: Hwnd, focus_job_id: Option<&str>, note_prev_expir
 
     let selected = &pending[chosen_idx];
     *ASK_SELECTED_JOB_ID.lock().unwrap() = Some(selected.job_id.clone());
-    render_selected_ask(dlg, selected, pending.len(), now_unix);
+    render_selected_ask(dlg, selected);
 }
 
-unsafe fn render_selected_ask(
-    dlg: Hwnd,
-    item: &PendingAskSummary,
-    total_waiting: usize,
-    now_unix: i64,
-) {
-    let title_text = touchcursor_mcp::ask::format_ask_title(
-        &item.caller,
-        item.created_at_unix,
-        item.expires_at_unix,
-        now_unix,
-        win32::local_utc_offset_minutes(),
-        total_waiting,
-    );
-    let question = &item.question;
-    SetWindowTextW(GetDlgItem(dlg, ID_ASK_CALLER_TITLE), wide(&title_text).as_ptr());
+unsafe fn render_selected_ask(dlg: Hwnd, item: &PendingAskSummary) {
+    update_poll_status_label(dlg, &item.job_id);
 
+    let question = &item.question;
     let q_disp = if question.trim().is_empty() {
         "（質問なし — 入力待ち）".to_string()
     } else {
@@ -665,12 +652,12 @@ unsafe fn submit_ask_reply(dlg: Hwnd) {
     let pending = shared().ask_queue.ordered_pending(now, now_unix);
     match shared().ask_queue.inspect_job(&selected_job_id, now, now_unix) {
         AskJobState::Terminal {
-            caller,
+            caller: _,
             status: status @ (AskStatus::Expired | AskStatus::Cancelled),
         } => {
             close_ask_callout_for_job(&selected_job_id);
             if !text.trim().is_empty() {
-                enter_terminal_readonly(dlg, &caller, status, &pending, now_unix);
+                enter_terminal_readonly(dlg, status, &pending, now_unix);
             } else if pending.is_empty() {
                 DestroyWindow(dlg);
             } else {
@@ -773,7 +760,7 @@ pub(super) unsafe extern "system" fn ask_dialog_proc(
                                     leave_expired_readonly(hwnd, false);
                                 }
                                 *ASK_SELECTED_JOB_ID.lock().unwrap() = Some(item.job_id.clone());
-                                render_selected_ask(hwnd, item, pending.len(), now_unix);
+                                render_selected_ask(hwnd, item);
                             } else {
                                 sync_ask_dialog(hwnd, None, false);
                             }
@@ -803,6 +790,7 @@ pub(super) unsafe extern "system" fn ask_dialog_proc(
             *ASK_SELECTED_JOB_ID.lock().unwrap() = None;
             ASK_COMBO_JOB_IDS.lock().unwrap().clear();
             *ASK_EXPIRED_READONLY.lock().unwrap() = false;
+            ASK_LAST_POLL_TEXT.lock().unwrap().clear();
             // ASK_EDIT_ORIG_PROC は子 EDIT の WM_NCDESTROY 側で解放する
             0
         }
