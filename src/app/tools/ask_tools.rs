@@ -101,10 +101,12 @@ pub(super) fn tool_ask_result(
         return err_logged(name, "job_id is required".into());
     };
     let owner_id = owner_id_from_caller(caller);
-    let now = Instant::now();
-    let now_unix = now_unix_secs();
+    let wait_ms = ask::clamp_wait_ms(args.get("wait_ms").and_then(|v| v.as_i64()));
 
-    match shared.ask_queue.get_result(&owner_id, job_id, now, now_unix) {
+    match shared
+        .ask_queue
+        .wait_result(&owner_id, job_id, wait_ms, now_unix_secs)
+    {
         Some(res) => {
             let tz_offset = win32::local_utc_offset_minutes();
             let acted_at = res

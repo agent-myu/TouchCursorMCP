@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// `timeout_ms` の既定値 (30 分)
@@ -17,6 +17,10 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 1_800_000;
 pub const MIN_TIMEOUT_MS: u64 = 1_000;
 /// `timeout_ms` の上限 (4 時間)
 pub const MAX_TIMEOUT_MS: u64 = 14_400_000;
+/// `ask_result` の `wait_ms` 既定値 (120 秒)
+pub const DEFAULT_WAIT_MS: u64 = 120_000;
+/// `ask_result` の `wait_ms` 上限 (120 秒)
+pub const MAX_WAIT_MS: u64 = 120_000;
 /// 質問文の最大文字数
 pub const MAX_QUESTION_CHARS: usize = 1_000;
 /// 回答文の最大文字数
@@ -128,28 +132,19 @@ pub fn format_ask_combo_item(
     }
 }
 
-/// `ask` ダイアログ上部の相手名見出し（受信時刻・期限付き）を整形する。
-pub fn format_ask_title(
-    caller: &str,
-    created_at_unix: i64,
-    expires_at_unix: i64,
-    now_unix: i64,
+/// `ask` ダイアログのポーリング状態 1 行を整形する。
+pub fn format_ask_poll_status(
+    waiting_count: usize,
+    last_polled_at_unix: Option<i64>,
     offset_minutes: i32,
-    total_waiting: usize,
 ) -> String {
-    let show_date = needs_date_prefix(created_at_unix, expires_at_unix, now_unix, offset_minutes);
-    let recv = format_ask_time(created_at_unix, offset_minutes, show_date);
-    let exp = format_ask_time(expires_at_unix, offset_minutes, show_date);
-    if total_waiting > 1 {
-        format!(
-            "{}（{} 受信、{} まで / 他 {} 件待機中）",
-            caller,
-            recv,
-            exp,
-            total_waiting - 1
-        )
+    if waiting_count > 0 {
+        "相手は待機中".to_string()
+    } else if let Some(ts) = last_polled_at_unix {
+        let (_, _, _, hh, mm, ss) = unix_to_local_parts(ts, offset_minutes);
+        format!("最終確認 {:02}:{:02}:{:02}", hh, mm, ss)
     } else {
-        format!("{}（{} 受信、{} まで）", caller, recv, exp)
+        "まだ確認なし".to_string()
     }
 }
 
@@ -258,6 +253,8 @@ struct AskJobRecord {
     acted_at_instant: Option<Instant>,
     acted_at_unix: Option<i64>,
     waited_ms: Option<u64>,
+    waiting_count: usize,
+    last_polled_at_unix: Option<i64>,
     seq: u64,
 }
 
@@ -283,6 +280,7 @@ struct AskQueueInner {
 /// 複数エージェントの非同期 `ask` 待機・結果保持・期限切れ・断りクールダウンを管理するスレッドセーフなキュー
 pub struct AskQueue {
     inner: Mutex<AskQueueInner>,
+    cond: Condvar,
 }
 
 impl Default for AskQueue {
@@ -308,11 +306,13 @@ impl AskQueue {
                 ttl_secs: ttl_secs.max(1),
                 next_seq: 1,
             }),
+            cond: Condvar::new(),
         }
     }
 
     /// 期限超過した `Pending` ジョブを `Expired` へ遷移し、TTL 超過・上限超過の終端ジョブを整理する。
-    fn expire_due_inner(g: &mut AskQueueInner, now: Instant, now_unix: i64) {
+    /// 1 件以上が新たに `Expired` へ遷移したら `true` を返す (呼び出し元で `cond.notify_all()` するため)。
+    fn expire_due_inner(g: &mut AskQueueInner, now: Instant, now_unix: i64) -> bool {
         let due_owners: Vec<(String, String)> = g
             .pending_by_owner
             .iter()
@@ -326,6 +326,7 @@ impl AskQueue {
             })
             .collect();
 
+        let mut any_expired = false;
         for (owner_id, jid) in due_owners {
             g.pending_by_owner.remove(&owner_id);
             if let Some(rec) = g.jobs.get_mut(&jid) {
@@ -341,6 +342,7 @@ impl AskQueue {
                         waited_ms,
                         acted_at_unix: now_unix,
                     });
+                    any_expired = true;
                 }
             }
         }
@@ -348,6 +350,7 @@ impl AskQueue {
         Self::prune_expired_results(g, now);
         let cap = g.max_retained;
         Self::evict_terminal_to_cap(g, cap);
+        any_expired
     }
 
     /// 完了・終了から `ttl_secs` 秒以上経過した終端ジョブを削除する (`Pending` は絶対に消さない)。
@@ -397,9 +400,15 @@ impl AskQueue {
 
     /// 期限切れを処理し、前回回収以降に期限切れへ遷移した一覧を返す。
     pub fn expire_due(&self, now: Instant, now_unix: i64) -> Vec<ExpiredAsk> {
-        let mut g = self.inner.lock().unwrap();
-        Self::expire_due_inner(&mut g, now, now_unix);
-        std::mem::take(&mut g.unnotified_expired)
+        let (any_expired, expired) = {
+            let mut g = self.inner.lock().unwrap();
+            let any = Self::expire_due_inner(&mut g, now, now_unix);
+            (any, std::mem::take(&mut g.unnotified_expired))
+        };
+        if any_expired {
+            self.cond.notify_all();
+        }
+        expired
     }
 
     /// 新しい非同期 `ask` を登録し、`job_id` と期限情報を返す。
@@ -415,82 +424,100 @@ impl AskQueue {
         now: Instant,
         now_unix: i64,
     ) -> Result<RegisteredAsk, u64> {
-        let mut g = self.inner.lock().unwrap();
-        Self::expire_due_inner(&mut g, now, now_unix);
+        let (result, should_notify) = {
+            let mut g = self.inner.lock().unwrap();
+            let mut notify = Self::expire_due_inner(&mut g, now, now_unix);
 
-        if let Some(&until) = g.cooldowns.get(owner_id) {
-            if now < until {
-                let rem = until.duration_since(now).as_secs().saturating_add(1);
-                return Err(rem);
+            if let Some(&until) = g.cooldowns.get(owner_id) {
+                if now < until {
+                    let rem = until.duration_since(now).as_secs().saturating_add(1);
+                    drop(g);
+                    if notify {
+                        self.cond.notify_all();
+                    }
+                    return Err(rem);
+                }
+                g.cooldowns.remove(owner_id);
             }
-            g.cooldowns.remove(owner_id);
-        }
 
-        let replaced_job_id = if let Some(old_id) = g.pending_by_owner.remove(owner_id) {
-            if let Some(old) = g.jobs.get_mut(&old_id) {
-                if old.status == AskStatus::Pending {
-                    let waited_ms = now.saturating_duration_since(old.created_at).as_millis() as u64;
-                    old.status = AskStatus::Cancelled;
-                    old.acted_at_instant = Some(now);
-                    old.acted_at_unix = Some(now_unix);
-                    old.waited_ms = Some(waited_ms);
-                    Some(old_id)
+            let replaced_job_id = if let Some(old_id) = g.pending_by_owner.remove(owner_id) {
+                if let Some(old) = g.jobs.get_mut(&old_id) {
+                    if old.status == AskStatus::Pending {
+                        let waited_ms =
+                            now.saturating_duration_since(old.created_at).as_millis() as u64;
+                        old.status = AskStatus::Cancelled;
+                        old.acted_at_instant = Some(now);
+                        old.acted_at_unix = Some(now_unix);
+                        old.waited_ms = Some(waited_ms);
+                        notify = true;
+                        Some(old_id)
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 }
             } else {
                 None
+            };
+
+            // 新規 1 件分の枠を空ける (終端ジョブのみ退避、Pending は退避しない)
+            let cap = g.max_retained.saturating_sub(1);
+            Self::evict_terminal_to_cap(&mut g, cap);
+
+            let mut job_id = generate_job_id();
+            while g.jobs.contains_key(&job_id) {
+                job_id = generate_job_id();
             }
-        } else {
-            None
+            let seq = g.next_seq;
+            g.next_seq = g.next_seq.saturating_add(1);
+
+            let deadline = now + Duration::from_millis(timeout_ms);
+            let timeout_secs = (timeout_ms.saturating_add(999) / 1_000) as i64;
+            let expires_at_unix = now_unix.saturating_add(timeout_secs);
+
+            g.jobs.insert(
+                job_id.clone(),
+                AskJobRecord {
+                    job_id: job_id.clone(),
+                    owner_id: owner_id.to_string(),
+                    caller: caller.to_string(),
+                    question,
+                    status: AskStatus::Pending,
+                    text: None,
+                    created_at: now,
+                    created_at_unix: now_unix,
+                    deadline,
+                    expires_at_unix,
+                    acted_at_instant: None,
+                    acted_at_unix: None,
+                    waited_ms: None,
+                    waiting_count: 0,
+                    last_polled_at_unix: None,
+                    seq,
+                },
+            );
+            g.order.push_back(job_id.clone());
+            g.pending_by_owner
+                .insert(owner_id.to_string(), job_id.clone());
+
+            (
+                RegisteredAsk {
+                    job_id,
+                    timeout_ms,
+                    expires_at_unix,
+                    replaced_job_id,
+                },
+                notify,
+            )
         };
-
-        // 新規 1 件分の枠を空ける (終端ジョブのみ退避、Pending は退避しない)
-        let cap = g.max_retained.saturating_sub(1);
-        Self::evict_terminal_to_cap(&mut g, cap);
-
-        let mut job_id = generate_job_id();
-        while g.jobs.contains_key(&job_id) {
-            job_id = generate_job_id();
+        if should_notify {
+            self.cond.notify_all();
         }
-        let seq = g.next_seq;
-        g.next_seq = g.next_seq.saturating_add(1);
-
-        let deadline = now + Duration::from_millis(timeout_ms);
-        let timeout_secs = (timeout_ms.saturating_add(999) / 1_000) as i64;
-        let expires_at_unix = now_unix.saturating_add(timeout_secs);
-
-        g.jobs.insert(
-            job_id.clone(),
-            AskJobRecord {
-                job_id: job_id.clone(),
-                owner_id: owner_id.to_string(),
-                caller: caller.to_string(),
-                question,
-                status: AskStatus::Pending,
-                text: None,
-                created_at: now,
-                created_at_unix: now_unix,
-                deadline,
-                expires_at_unix,
-                acted_at_instant: None,
-                acted_at_unix: None,
-                waited_ms: None,
-                seq,
-            },
-        );
-        g.order.push_back(job_id.clone());
-        g.pending_by_owner.insert(owner_id.to_string(), job_id.clone());
-
-        Ok(RegisteredAsk {
-            job_id,
-            timeout_ms,
-            expires_at_unix,
-            replaced_job_id,
-        })
+        Ok(result)
     }
 
-    /// `ask_result` 用: 所有者 (`owner_id`) が一致するジョブの現在状態を返す。
+    /// `ask_result` 用 (即時): 所有者 (`owner_id`) が一致するジョブの現在状態を返す。
     pub fn get_result(
         &self,
         owner_id: &str,
@@ -498,63 +525,208 @@ impl AskQueue {
         now: Instant,
         now_unix: i64,
     ) -> Option<AskResult> {
-        let mut g = self.inner.lock().unwrap();
-        Self::expire_due_inner(&mut g, now, now_unix);
-        let rec = g.jobs.get(job_id)?;
-        if rec.owner_id != owner_id {
-            return None;
+        let (res, should_notify) = {
+            let mut g = self.inner.lock().unwrap();
+            let notify = Self::expire_due_inner(&mut g, now, now_unix);
+            let rec = match g.jobs.get_mut(job_id) {
+                Some(rec) if rec.owner_id == owner_id => rec,
+                _ => {
+                    drop(g);
+                    if notify {
+                        self.cond.notify_all();
+                    }
+                    return None;
+                }
+            };
+            rec.last_polled_at_unix = Some(now_unix);
+            let waited_ms = rec
+                .waited_ms
+                .unwrap_or_else(|| now.saturating_duration_since(rec.created_at).as_millis() as u64);
+            (
+                AskResult {
+                    job_id: rec.job_id.clone(),
+                    status: rec.status,
+                    text: rec.text.clone(),
+                    acted_at_unix: rec.acted_at_unix,
+                    waited_ms,
+                },
+                notify,
+            )
+        };
+        if should_notify {
+            self.cond.notify_all();
         }
-        let waited_ms = rec
-            .waited_ms
-            .unwrap_or_else(|| now.saturating_duration_since(rec.created_at).as_millis() as u64);
-        Some(AskResult {
-            job_id: rec.job_id.clone(),
-            status: rec.status,
-            text: rec.text.clone(),
-            acted_at_unix: rec.acted_at_unix,
-            waited_ms,
-        })
+        Some(res)
+    }
+
+    /// `ask_result` 用 (ロングポーリング): `pending` の間は最大 `min(wait_ms, ジョブ残期限)` まで待機する。
+    /// 終端状態 (`answered` / `declined` / `expired` / `cancelled`) へ遷移したら即座に返却する。
+    pub fn wait_result(
+        &self,
+        owner_id: &str,
+        job_id: &str,
+        wait_ms: u64,
+        now_unix_fn: impl Fn() -> i64,
+    ) -> Option<AskResult> {
+        struct WaitGuard<'a> {
+            queue: &'a AskQueue,
+            job_id: &'a str,
+            active: bool,
+        }
+        impl Drop for WaitGuard<'_> {
+            fn drop(&mut self) {
+                if self.active {
+                    let mut g = self.queue.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(rec) = g.jobs.get_mut(self.job_id) {
+                        rec.waiting_count = rec.waiting_count.saturating_sub(1);
+                    }
+                }
+            }
+        }
+
+        let start_now = Instant::now();
+        let start_unix = now_unix_fn();
+        // ガードを MutexGuard より先に宣言し、万一のパニック時は先にロックが解放される順序を保つ
+        let mut guard = WaitGuard {
+            queue: self,
+            job_id,
+            active: false,
+        };
+        let mut g = self.inner.lock().unwrap();
+        let mut notify = Self::expire_due_inner(&mut g, start_now, start_unix);
+
+        let job_deadline = match g.jobs.get_mut(job_id) {
+            Some(rec) if rec.owner_id == owner_id => {
+                rec.last_polled_at_unix = Some(start_unix);
+                if rec.status.is_terminal() || wait_ms == 0 {
+                    let waited_ms = rec.waited_ms.unwrap_or_else(|| {
+                        start_now.saturating_duration_since(rec.created_at).as_millis() as u64
+                    });
+                    let res = AskResult {
+                        job_id: rec.job_id.clone(),
+                        status: rec.status,
+                        text: rec.text.clone(),
+                        acted_at_unix: rec.acted_at_unix,
+                        waited_ms,
+                    };
+                    drop(g);
+                    if notify {
+                        self.cond.notify_all();
+                    }
+                    return Some(res);
+                }
+                rec.waiting_count = rec.waiting_count.saturating_add(1);
+                guard.active = true;
+                rec.deadline
+            }
+            _ => {
+                drop(g);
+                if notify {
+                    self.cond.notify_all();
+                }
+                return None;
+            }
+        };
+
+        if notify {
+            self.cond.notify_all();
+        }
+
+        let wait_deadline = start_now + Duration::from_millis(wait_ms);
+        let deadline = wait_deadline.min(job_deadline);
+
+        loop {
+            let cur_now = Instant::now();
+            if cur_now >= deadline {
+                let wake_unix = now_unix_fn();
+                notify = Self::expire_due_inner(&mut g, cur_now, wake_unix);
+                let res = g.jobs.get_mut(job_id).and_then(|rec| {
+                    if rec.owner_id != owner_id {
+                        return None;
+                    }
+                    rec.waiting_count = rec.waiting_count.saturating_sub(1);
+                    guard.active = false;
+                    let waited_ms = rec.waited_ms.unwrap_or_else(|| {
+                        cur_now.saturating_duration_since(rec.created_at).as_millis() as u64
+                    });
+                    Some(AskResult {
+                        job_id: rec.job_id.clone(),
+                        status: rec.status,
+                        text: rec.text.clone(),
+                        acted_at_unix: rec.acted_at_unix,
+                        waited_ms,
+                    })
+                });
+                guard.active = false;
+                drop(g);
+                if notify {
+                    self.cond.notify_all();
+                }
+                return res;
+            }
+            let remaining = deadline.saturating_duration_since(cur_now);
+            let (mut g_next, _) = self.cond.wait_timeout(g, remaining).unwrap();
+            let wake_now = Instant::now();
+            let wake_unix = now_unix_fn();
+            notify = Self::expire_due_inner(&mut g_next, wake_now, wake_unix);
+
+            let done = match g_next.jobs.get_mut(job_id) {
+                None => {
+                    guard.active = false;
+                    Some(None)
+                }
+                Some(rec) if rec.owner_id != owner_id => {
+                    rec.waiting_count = rec.waiting_count.saturating_sub(1);
+                    guard.active = false;
+                    Some(None)
+                }
+                Some(rec) if rec.status.is_terminal() || wake_now >= deadline => {
+                    rec.waiting_count = rec.waiting_count.saturating_sub(1);
+                    guard.active = false;
+                    let waited_ms = rec.waited_ms.unwrap_or_else(|| {
+                        wake_now.saturating_duration_since(rec.created_at).as_millis() as u64
+                    });
+                    Some(Some(AskResult {
+                        job_id: rec.job_id.clone(),
+                        status: rec.status,
+                        text: rec.text.clone(),
+                        acted_at_unix: rec.acted_at_unix,
+                        waited_ms,
+                    }))
+                }
+                Some(_) => None,
+            };
+
+            if let Some(res) = done {
+                drop(g_next);
+                if notify {
+                    self.cond.notify_all();
+                }
+                return res;
+            }
+            if notify {
+                self.cond.notify_all();
+            }
+            g = g_next;
+        }
+    }
+
+    /// GUI 用: 指定 `job_id` の `(waiting_count, last_polled_at_unix)` を返す。
+    pub fn poll_status(&self, job_id: &str) -> Option<(usize, Option<i64>)> {
+        let g = self.inner.lock().unwrap();
+        let rec = g.jobs.get(job_id)?;
+        Some((rec.waiting_count, rec.last_polled_at_unix))
     }
 
     /// GUI 用: `job_id` の現在状態を調べる (所有者制限なし)。
     pub fn inspect_job(&self, job_id: &str, now: Instant, now_unix: i64) -> AskJobState {
-        let mut g = self.inner.lock().unwrap();
-        Self::expire_due_inner(&mut g, now, now_unix);
-        match g.jobs.get(job_id) {
-            None => AskJobState::NotFound,
-            Some(rec) if rec.status == AskStatus::Pending => {
-                AskJobState::Pending(PendingAskSummary {
-                    job_id: rec.job_id.clone(),
-                    caller: rec.caller.clone(),
-                    question: rec.question.clone(),
-                    created_at: rec.created_at,
-                    created_at_unix: rec.created_at_unix,
-                    deadline: rec.deadline,
-                    expires_at_unix: rec.expires_at_unix,
-                })
-            }
-            Some(rec) => AskJobState::Terminal {
-                caller: rec.caller.clone(),
-                status: rec.status,
-            },
-        }
-    }
-
-    /// 待機中の一覧を「一番長く待っている相手」順 (`created_at` 昇順、同値なら登録順) で返す。
-    pub fn ordered_pending(&self, now: Instant, now_unix: i64) -> Vec<PendingAskSummary> {
-        let mut g = self.inner.lock().unwrap();
-        Self::expire_due_inner(&mut g, now, now_unix);
-        let mut list: Vec<(u64, PendingAskSummary)> = g
-            .pending_by_owner
-            .values()
-            .filter_map(|jid| {
-                let rec = g.jobs.get(jid)?;
-                if rec.status != AskStatus::Pending {
-                    return None;
-                }
-                Some((
-                    rec.seq,
-                    PendingAskSummary {
+        let (state, should_notify) = {
+            let mut g = self.inner.lock().unwrap();
+            let notify = Self::expire_due_inner(&mut g, now, now_unix);
+            let st = match g.jobs.get(job_id) {
+                None => AskJobState::NotFound,
+                Some(rec) if rec.status == AskStatus::Pending => {
+                    AskJobState::Pending(PendingAskSummary {
                         job_id: rec.job_id.clone(),
                         caller: rec.caller.clone(),
                         question: rec.question.clone(),
@@ -562,16 +734,59 @@ impl AskQueue {
                         created_at_unix: rec.created_at_unix,
                         deadline: rec.deadline,
                         expires_at_unix: rec.expires_at_unix,
-                    },
-                ))
-            })
-            .collect();
-        list.sort_by(|a, b| {
-            a.1.created_at
-                .cmp(&b.1.created_at)
-                .then_with(|| a.0.cmp(&b.0))
-        });
-        list.into_iter().map(|(_, s)| s).collect()
+                    })
+                }
+                Some(rec) => AskJobState::Terminal {
+                    caller: rec.caller.clone(),
+                    status: rec.status,
+                },
+            };
+            (st, notify)
+        };
+        if should_notify {
+            self.cond.notify_all();
+        }
+        state
+    }
+
+    /// 待機中の一覧を「一番長く待っている相手」順 (`created_at` 昇順、同値なら登録順) で返す。
+    pub fn ordered_pending(&self, now: Instant, now_unix: i64) -> Vec<PendingAskSummary> {
+        let (list, should_notify) = {
+            let mut g = self.inner.lock().unwrap();
+            let notify = Self::expire_due_inner(&mut g, now, now_unix);
+            let mut list: Vec<(u64, PendingAskSummary)> = g
+                .pending_by_owner
+                .values()
+                .filter_map(|jid| {
+                    let rec = g.jobs.get(jid)?;
+                    if rec.status != AskStatus::Pending {
+                        return None;
+                    }
+                    Some((
+                        rec.seq,
+                        PendingAskSummary {
+                            job_id: rec.job_id.clone(),
+                            caller: rec.caller.clone(),
+                            question: rec.question.clone(),
+                            created_at: rec.created_at,
+                            created_at_unix: rec.created_at_unix,
+                            deadline: rec.deadline,
+                            expires_at_unix: rec.expires_at_unix,
+                        },
+                    ))
+                })
+                .collect();
+            list.sort_by(|a, b| {
+                a.1.created_at
+                    .cmp(&b.1.created_at)
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+            (list.into_iter().map(|(_, s)| s).collect(), notify)
+        };
+        if should_notify {
+            self.cond.notify_all();
+        }
+        list
     }
 
     /// 指定 `job_id` の待機へ回答を確定する。すでに終端なら `None`。
@@ -584,37 +799,49 @@ impl AskQueue {
     ) -> Option<AskActionOutcome> {
         let clamped = clamp_answer(text);
         let answer_chars = clamped.chars().count();
-        let mut g = self.inner.lock().unwrap();
-        Self::expire_due_inner(&mut g, now, now_unix);
+        let (outcome, should_notify) = {
+            let mut g = self.inner.lock().unwrap();
+            let notify = Self::expire_due_inner(&mut g, now, now_unix);
 
-        let (owner_id, caller) = {
-            let rec = g.jobs.get(job_id)?;
-            if rec.status != AskStatus::Pending {
-                return None;
+            let (owner_id, caller) = {
+                let rec = match g.jobs.get(job_id) {
+                    Some(rec) if rec.status == AskStatus::Pending => rec,
+                    _ => {
+                        drop(g);
+                        if notify {
+                            self.cond.notify_all();
+                        }
+                        return None;
+                    }
+                };
+                (rec.owner_id.clone(), rec.caller.clone())
+            };
+            if g.pending_by_owner.get(&owner_id).map(String::as_str) == Some(job_id) {
+                g.pending_by_owner.remove(&owner_id);
             }
-            (rec.owner_id.clone(), rec.caller.clone())
-        };
-        if g.pending_by_owner.get(&owner_id).map(String::as_str) == Some(job_id) {
-            g.pending_by_owner.remove(&owner_id);
-        }
-        let rec = g.jobs.get_mut(job_id)?;
-        let waited_ms = now.saturating_duration_since(rec.created_at).as_millis() as u64;
-        rec.status = AskStatus::Answered;
-        rec.text = Some(clamped);
-        rec.acted_at_instant = Some(now);
-        rec.acted_at_unix = Some(now_unix);
-        rec.waited_ms = Some(waited_ms);
+            let rec = g.jobs.get_mut(job_id)?;
+            let waited_ms = now.saturating_duration_since(rec.created_at).as_millis() as u64;
+            rec.status = AskStatus::Answered;
+            rec.text = Some(clamped);
+            rec.acted_at_instant = Some(now);
+            rec.acted_at_unix = Some(now_unix);
+            rec.waited_ms = Some(waited_ms);
 
-        let outcome = AskActionOutcome {
-            job_id: rec.job_id.clone(),
-            caller,
-            status: AskStatus::Answered,
-            waited_ms,
-            acted_at_unix: now_unix,
-            answer_chars,
+            let outcome = AskActionOutcome {
+                job_id: rec.job_id.clone(),
+                caller,
+                status: AskStatus::Answered,
+                waited_ms,
+                acted_at_unix: now_unix,
+                answer_chars,
+            };
+            let cap = g.max_retained;
+            Self::evict_terminal_to_cap(&mut g, cap);
+            (outcome, true)
         };
-        let cap = g.max_retained;
-        Self::evict_terminal_to_cap(&mut g, cap);
+        if should_notify {
+            self.cond.notify_all();
+        }
         Some(outcome)
     }
 
@@ -625,70 +852,90 @@ impl AskQueue {
         now: Instant,
         now_unix: i64,
     ) -> Option<AskActionOutcome> {
-        let mut g = self.inner.lock().unwrap();
-        Self::expire_due_inner(&mut g, now, now_unix);
+        let (outcome, should_notify) = {
+            let mut g = self.inner.lock().unwrap();
+            let notify = Self::expire_due_inner(&mut g, now, now_unix);
 
-        let (owner_id, caller) = {
-            let rec = g.jobs.get(job_id)?;
-            if rec.status != AskStatus::Pending {
-                return None;
+            let (owner_id, caller) = {
+                let rec = match g.jobs.get(job_id) {
+                    Some(rec) if rec.status == AskStatus::Pending => rec,
+                    _ => {
+                        drop(g);
+                        if notify {
+                            self.cond.notify_all();
+                        }
+                        return None;
+                    }
+                };
+                (rec.owner_id.clone(), rec.caller.clone())
+            };
+            if g.pending_by_owner.get(&owner_id).map(String::as_str) == Some(job_id) {
+                g.pending_by_owner.remove(&owner_id);
             }
-            (rec.owner_id.clone(), rec.caller.clone())
+            g.cooldowns
+                .insert(owner_id, now + Duration::from_secs(DECLINE_COOLDOWN_SECS));
+
+            let rec = g.jobs.get_mut(job_id)?;
+            let waited_ms = now.saturating_duration_since(rec.created_at).as_millis() as u64;
+            rec.status = AskStatus::Declined;
+            rec.acted_at_instant = Some(now);
+            rec.acted_at_unix = Some(now_unix);
+            rec.waited_ms = Some(waited_ms);
+
+            let outcome = AskActionOutcome {
+                job_id: rec.job_id.clone(),
+                caller,
+                status: AskStatus::Declined,
+                waited_ms,
+                acted_at_unix: now_unix,
+                answer_chars: 0,
+            };
+            let cap = g.max_retained;
+            Self::evict_terminal_to_cap(&mut g, cap);
+            (outcome, true)
         };
-        if g.pending_by_owner.get(&owner_id).map(String::as_str) == Some(job_id) {
-            g.pending_by_owner.remove(&owner_id);
+        if should_notify {
+            self.cond.notify_all();
         }
-        g.cooldowns
-            .insert(owner_id, now + Duration::from_secs(DECLINE_COOLDOWN_SECS));
-
-        let rec = g.jobs.get_mut(job_id)?;
-        let waited_ms = now.saturating_duration_since(rec.created_at).as_millis() as u64;
-        rec.status = AskStatus::Declined;
-        rec.acted_at_instant = Some(now);
-        rec.acted_at_unix = Some(now_unix);
-        rec.waited_ms = Some(waited_ms);
-
-        let outcome = AskActionOutcome {
-            job_id: rec.job_id.clone(),
-            caller,
-            status: AskStatus::Declined,
-            waited_ms,
-            acted_at_unix: now_unix,
-            answer_chars: 0,
-        };
-        let cap = g.max_retained;
-        Self::evict_terminal_to_cap(&mut g, cap);
         Some(outcome)
     }
 
     /// 共有停止またはアプリ終了時に全待機を `Cancelled` へ遷移する（クールダウンは付けない）。
     pub fn cancel_all_on_stop(&self, now: Instant, now_unix: i64) -> Vec<AskActionOutcome> {
-        let mut g = self.inner.lock().unwrap();
-        Self::expire_due_inner(&mut g, now, now_unix);
+        let (outcomes, should_notify) = {
+            let mut g = self.inner.lock().unwrap();
+            let mut notify = Self::expire_due_inner(&mut g, now, now_unix);
 
-        let drained: Vec<(String, String)> = g.pending_by_owner.drain().collect();
-        let mut outcomes = Vec::with_capacity(drained.len());
-        for (_owner_id, jid) in drained {
-            if let Some(rec) = g.jobs.get_mut(&jid) {
-                if rec.status == AskStatus::Pending {
-                    let waited_ms = now.saturating_duration_since(rec.created_at).as_millis() as u64;
-                    rec.status = AskStatus::Cancelled;
-                    rec.acted_at_instant = Some(now);
-                    rec.acted_at_unix = Some(now_unix);
-                    rec.waited_ms = Some(waited_ms);
-                    outcomes.push(AskActionOutcome {
-                        job_id: jid,
-                        caller: rec.caller.clone(),
-                        status: AskStatus::Cancelled,
-                        waited_ms,
-                        acted_at_unix: now_unix,
-                        answer_chars: 0,
-                    });
+            let drained: Vec<(String, String)> = g.pending_by_owner.drain().collect();
+            let mut outcomes = Vec::with_capacity(drained.len());
+            for (_owner_id, jid) in drained {
+                if let Some(rec) = g.jobs.get_mut(&jid) {
+                    if rec.status == AskStatus::Pending {
+                        let waited_ms =
+                            now.saturating_duration_since(rec.created_at).as_millis() as u64;
+                        rec.status = AskStatus::Cancelled;
+                        rec.acted_at_instant = Some(now);
+                        rec.acted_at_unix = Some(now_unix);
+                        rec.waited_ms = Some(waited_ms);
+                        notify = true;
+                        outcomes.push(AskActionOutcome {
+                            job_id: jid,
+                            caller: rec.caller.clone(),
+                            status: AskStatus::Cancelled,
+                            waited_ms,
+                            acted_at_unix: now_unix,
+                            answer_chars: 0,
+                        });
+                    }
                 }
             }
+            let cap = g.max_retained;
+            Self::evict_terminal_to_cap(&mut g, cap);
+            (outcomes, notify)
+        };
+        if should_notify {
+            self.cond.notify_all();
         }
-        let cap = g.max_retained;
-        Self::evict_terminal_to_cap(&mut g, cap);
         outcomes
     }
 }
@@ -699,6 +946,15 @@ pub fn clamp_timeout_ms(v: Option<i64>) -> u64 {
         None => DEFAULT_TIMEOUT_MS,
         Some(n) if n < 0 => DEFAULT_TIMEOUT_MS,
         Some(n) => (n as u64).clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS),
+    }
+}
+
+/// `wait_ms` 引数を `[0, MAX_WAIT_MS]` に丸める。省略時は既定 `DEFAULT_WAIT_MS` (120 秒)、負値は `0`。
+pub fn clamp_wait_ms(v: Option<i64>) -> u64 {
+    match v {
+        None => DEFAULT_WAIT_MS,
+        Some(n) if n <= 0 => 0,
+        Some(n) => (n as u64).min(MAX_WAIT_MS),
     }
 }
 
@@ -1303,14 +1559,6 @@ mod tests {
             format_ask_combo_item(1, 2, "agent", recv_same, exp_same, now_same, 540),
             "#2 agent 22:13 受信 / 22:43 期限"
         );
-        assert_eq!(
-            format_ask_title("agent", recv_same, exp_same, now_same, 540, 1),
-            "agent（22:13 受信、22:43 まで）"
-        );
-        assert_eq!(
-            format_ask_title("agent", recv_same, exp_same, now_same, 540, 3),
-            "agent（22:13 受信、22:43 まで / 他 2 件待機中）"
-        );
 
         // Midnight rollover: 12/18 23:30 -> 12/19 00:00 (JST)
         let recv_late = BASE_UNIX + 2 * 3600;
@@ -1318,10 +1566,6 @@ mod tests {
         assert_eq!(
             format_ask_combo_item(0, 1, "agent", recv_late, exp_midnight, recv_late, 540),
             "agent 12/18 23:30 受信 / 12/19 00:00 期限"
-        );
-        assert_eq!(
-            format_ask_title("agent", recv_late, exp_midnight, recv_late, 540, 1),
-            "agent（12/18 23:30 受信、12/19 00:00 まで）"
         );
 
         // Max 4-hour rollover: 12/18 23:30 -> 12/19 03:30 (JST)
@@ -1361,5 +1605,209 @@ mod tests {
         assert_eq!(list[0].job_id, reg.job_id);
         assert_eq!(list[0].created_at_unix, BASE_UNIX);
         assert_eq!(list[0].expires_at_unix, BASE_UNIX + 1_800);
+    }
+
+    #[test]
+    fn wait_ms_clamps_to_default_zero_and_max() {
+        assert_eq!(clamp_wait_ms(None), DEFAULT_WAIT_MS);
+        assert_eq!(DEFAULT_WAIT_MS, 120_000);
+        assert_eq!(clamp_wait_ms(Some(-1)), 0);
+        assert_eq!(clamp_wait_ms(Some(-100_000)), 0);
+        assert_eq!(clamp_wait_ms(Some(0)), 0);
+        assert_eq!(clamp_wait_ms(Some(500)), 500);
+        assert_eq!(clamp_wait_ms(Some(120_000)), MAX_WAIT_MS);
+        assert_eq!(clamp_wait_ms(Some(999_999)), MAX_WAIT_MS);
+    }
+
+    #[test]
+    fn poll_status_formats_all_three_states() {
+        assert_eq!(format_ask_poll_status(0, None, 540), "まだ確認なし");
+        assert_eq!(
+            format_ask_poll_status(0, Some(BASE_UNIX), 540),
+            "最終確認 21:30:00"
+        );
+        assert_eq!(
+            format_ask_poll_status(1, Some(BASE_UNIX), 540),
+            "相手は待機中"
+        );
+        assert_eq!(format_ask_poll_status(2, None, 540), "相手は待機中");
+    }
+
+    #[test]
+    fn wait_result_zero_returns_immediately_and_updates_last_polled_only_for_owner() {
+        let q = AskQueue::new();
+        let t0 = Instant::now();
+        let reg = q
+            .register("owner-a", "alpha", "q".into(), 60_000, t0, BASE_UNIX)
+            .unwrap();
+        assert_eq!(q.poll_status(&reg.job_id), Some((0, None)));
+
+        // 別オーナーからの確認では last_polled_at_unix は更新されない
+        assert!(q
+            .wait_result("owner-b", &reg.job_id, 0, || BASE_UNIX + 5)
+            .is_none());
+        assert_eq!(q.poll_status(&reg.job_id), Some((0, None)));
+
+        // 所有者による wait_ms: 0 は即返りし、waiting_count は増えず last_polled_at_unix が更新される
+        let start = Instant::now();
+        let res = q
+            .wait_result("owner-a", &reg.job_id, 0, || BASE_UNIX + 10)
+            .unwrap();
+        assert!(start.elapsed() < Duration::from_millis(200));
+        assert_eq!(res.status, AskStatus::Pending);
+        assert_eq!(q.poll_status(&reg.job_id), Some((0, Some(BASE_UNIX + 10))));
+    }
+
+    #[test]
+    fn wait_result_times_out_with_pending_and_clears_waiting_count() {
+        let q = AskQueue::new();
+        let t0 = Instant::now();
+        let reg = q
+            .register("owner-a", "alpha", "q".into(), 60_000, t0, BASE_UNIX)
+            .unwrap();
+        let start = Instant::now();
+        let res = q
+            .wait_result("owner-a", &reg.job_id, 80, || BASE_UNIX + 20)
+            .unwrap();
+        assert_eq!(res.status, AskStatus::Pending);
+        assert!(start.elapsed() >= Duration::from_millis(60));
+        assert_eq!(q.poll_status(&reg.job_id), Some((0, Some(BASE_UNIX + 20))));
+    }
+
+    #[test]
+    fn wait_result_wakes_all_concurrent_waiters_on_answer() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let q = Arc::new(AskQueue::new());
+        let t0 = Instant::now();
+        let reg = q
+            .register("owner-a", "alpha", "q".into(), 60_000, t0, BASE_UNIX)
+            .unwrap();
+
+        let q1 = Arc::clone(&q);
+        let id1 = reg.job_id.clone();
+        let h1 = thread::spawn(move || {
+            q1.wait_result("owner-a", &id1, 5_000, || BASE_UNIX + 1)
+                .unwrap()
+        });
+
+        let q2 = Arc::clone(&q);
+        let id2 = reg.job_id.clone();
+        let h2 = thread::spawn(move || {
+            q2.wait_result("owner-a", &id2, 5_000, || BASE_UNIX + 2)
+                .unwrap()
+        });
+
+        // 2 スレッドとも待機に入るのを少し待つ
+        let wait_deadline = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < wait_deadline {
+            if let Some((cnt, _)) = q.poll_status(&reg.job_id) {
+                if cnt == 2 {
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(q.poll_status(&reg.job_id).map(|p| p.0), Some(2));
+
+        let answer_time = Instant::now();
+        q.answer(&reg.job_id, "done!", answer_time, BASE_UNIX + 3)
+            .unwrap();
+
+        let r1 = h1.join().unwrap();
+        let r2 = h2.join().unwrap();
+        assert!(answer_time.elapsed() < Duration::from_millis(500));
+        assert_eq!(r1.status, AskStatus::Answered);
+        assert_eq!(r1.text.as_deref(), Some("done!"));
+        assert_eq!(r2.status, AskStatus::Answered);
+        assert_eq!(r2.text.as_deref(), Some("done!"));
+        assert_eq!(q.poll_status(&reg.job_id).map(|p| p.0), Some(0));
+    }
+
+    #[test]
+    fn wait_result_wakes_immediately_on_decline_stop_replace_and_expiry() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let wait_until_waiting = |q: &AskQueue, job_id: &str| {
+            let dl = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < dl {
+                if q.poll_status(job_id).map(|p| p.0) == Some(1) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            panic!("waiter did not enter waiting state");
+        };
+
+        // 1. decline
+        {
+            let q = Arc::new(AskQueue::new());
+            let reg = q
+                .register("owner-a", "a", "q".into(), 60_000, Instant::now(), BASE_UNIX)
+                .unwrap();
+            let qc = Arc::clone(&q);
+            let id = reg.job_id.clone();
+            let h = thread::spawn(move || qc.wait_result("owner-a", &id, 5_000, || BASE_UNIX).unwrap());
+            wait_until_waiting(&q, &reg.job_id);
+            let t = Instant::now();
+            q.decline(&reg.job_id, t, BASE_UNIX + 1).unwrap();
+            let res = h.join().unwrap();
+            assert!(t.elapsed() < Duration::from_millis(500));
+            assert_eq!(res.status, AskStatus::Declined);
+        }
+
+        // 2. cancel_all_on_stop
+        {
+            let q = Arc::new(AskQueue::new());
+            let reg = q
+                .register("owner-a", "a", "q".into(), 60_000, Instant::now(), BASE_UNIX)
+                .unwrap();
+            let qc = Arc::clone(&q);
+            let id = reg.job_id.clone();
+            let h = thread::spawn(move || qc.wait_result("owner-a", &id, 5_000, || BASE_UNIX).unwrap());
+            wait_until_waiting(&q, &reg.job_id);
+            let t = Instant::now();
+            q.cancel_all_on_stop(t, BASE_UNIX + 1);
+            let res = h.join().unwrap();
+            assert!(t.elapsed() < Duration::from_millis(500));
+            assert_eq!(res.status, AskStatus::Cancelled);
+        }
+
+        // 3. same-owner replace
+        {
+            let q = Arc::new(AskQueue::new());
+            let reg = q
+                .register("owner-a", "a", "q1".into(), 60_000, Instant::now(), BASE_UNIX)
+                .unwrap();
+            let qc = Arc::clone(&q);
+            let id = reg.job_id.clone();
+            let h = thread::spawn(move || qc.wait_result("owner-a", &id, 5_000, || BASE_UNIX).unwrap());
+            wait_until_waiting(&q, &reg.job_id);
+            let t = Instant::now();
+            let reg2 = q
+                .register("owner-a", "a", "q2".into(), 60_000, t, BASE_UNIX + 1)
+                .unwrap();
+            assert_eq!(reg2.replaced_job_id.as_deref(), Some(reg.job_id.as_str()));
+            let res = h.join().unwrap();
+            assert!(t.elapsed() < Duration::from_millis(500));
+            assert_eq!(res.status, AskStatus::Cancelled);
+        }
+
+        // 4. deadline expiry during wait
+        {
+            let q = AskQueue::new();
+            let t0 = Instant::now();
+            let reg = q
+                .register("owner-a", "a", "short".into(), 80, t0, BASE_UNIX)
+                .unwrap();
+            let res = q
+                .wait_result("owner-a", &reg.job_id, 5_000, || BASE_UNIX + 1)
+                .unwrap();
+            assert!(t0.elapsed() < Duration::from_millis(500));
+            assert_eq!(res.status, AskStatus::Expired);
+            assert_eq!(q.poll_status(&reg.job_id).map(|p| p.0), Some(0));
+        }
     }
 }

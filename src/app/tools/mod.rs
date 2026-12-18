@@ -307,9 +307,10 @@ pub fn tools_list(shared: &Shared, caller: &crate::server::Caller) -> serde_json
         }
         arr.push(serde_json::json!({
             "name": "ask_result",
-            "description": "Fetch the status and owner reply for a previously registered ask by job_id (available even after sharing stops so you can observe cancelled/answered outcomes). Returns {job_id, status: \"pending\" | \"answered\" | \"declined\" | \"expired\" | \"cancelled\", text, acted_at, waited_ms}. text is present only on \"answered\" (null otherwise); acted_at is an ISO 8601 timestamp with local timezone offset on all terminal states (null while pending). Completed results are retained for 30 minutes (up to 64 jobs) and are scoped to the caller that created them.",
+            "description": "Fetch the status and owner reply for a previously registered ask by job_id (available even after sharing stops so you can observe cancelled/answered outcomes). While the job is pending, it waits up to wait_ms milliseconds (default 120000 = 120s, clamped to 0..=120000; pass wait_ms: 0 for an immediate check) and returns immediately as soon as the job reaches any terminal state (answered / declined / expired / cancelled). If wait_ms elapses while still pending, it returns normally with status \"pending\"; if the connection drops, the job stays on the server and you can simply call ask_result again. Returns {job_id, status: \"pending\" | \"answered\" | \"declined\" | \"expired\" | \"cancelled\", text, acted_at, waited_ms}. text is present only on \"answered\" (null otherwise); acted_at is an ISO 8601 timestamp with local timezone offset on all terminal states (null while pending). Completed results are retained for 30 minutes (up to 64 jobs) and are scoped to the caller that created them.",
             "inputSchema": s(serde_json::json!({
-                "job_id": {"type": "string"}
+                "job_id": {"type": "string"},
+                "wait_ms": {"type": "integer"}
             }), serde_json::json!(["job_id"]))
         }));
     }
