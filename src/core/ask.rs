@@ -407,6 +407,36 @@ mod tests {
     }
 
     #[test]
+    fn stop_ordering_exposes_sharing_false_and_bumped_epoch_to_waiter() {
+        use std::sync::atomic::{AtomicBool, AtomicU64};
+        use std::sync::Arc;
+
+        let q = Arc::new(AskQueue::new());
+        let sharing = Arc::new(AtomicBool::new(true));
+        let epoch = Arc::new(AtomicU64::new(1));
+        let (_id, rx) = q.register("alpha", "q1".into(), Instant::now()).unwrap();
+
+        let sharing_w = Arc::clone(&sharing);
+        let epoch_w = Arc::clone(&epoch);
+        let waiter = std::thread::spawn(move || {
+            let outcome = rx.recv().unwrap();
+            let observed_sharing = sharing_w.load(Ordering::SeqCst);
+            let observed_epoch = epoch_w.load(Ordering::SeqCst);
+            (outcome, observed_sharing, observed_epoch)
+        });
+
+        // stop_sharing と同じ順序: sharing=false / scope_epoch+1 を先に確定してから解放する
+        sharing.store(false, Ordering::SeqCst);
+        epoch.fetch_add(1, Ordering::SeqCst);
+        let _ = q.cancel_all_on_stop();
+
+        let (outcome, observed_sharing, observed_epoch) = waiter.join().unwrap();
+        assert_eq!(outcome, AskOutcome::SharingStopped);
+        assert!(!observed_sharing);
+        assert_eq!(observed_epoch, 2);
+    }
+
+    #[test]
     fn cancel_all_on_stop_has_no_cooldown() {
         let q = AskQueue::new();
         let t0 = Instant::now();

@@ -746,7 +746,9 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                 }
                 ID_HK_EXEC_EXIT => {
                     // トレイの「終了」と同じ (固定行の実行ボタン)
-                    shared().sharing.store(false, std::sync::atomic::Ordering::SeqCst);
+                    if shared().sharing.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        shared().scope_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
                     tray_remove(hwnd);
                     DestroyWindow(hwnd);
                 }
@@ -1001,7 +1003,9 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
         }
         WM_DESTROY => {
             unregister_all_hotkeys(hwnd);
-            shared().sharing.store(false, std::sync::atomic::Ordering::SeqCst);
+            if shared().sharing.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                shared().scope_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
             // 終了時も押下中のボタンを残さない (M-3)
             let _ = shared().release_pressed_buttons();
             // 稼働中の mcp-shell ワーカーも終了時に確実に停止する

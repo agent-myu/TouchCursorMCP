@@ -874,10 +874,12 @@ pub(super) unsafe fn stop_sharing(hwnd: Hwnd) {
     close_all_ask_callouts();
     clear_all_pins();
     let s = shared();
-    let _ = s.ask_queue.cancel_all_on_stop();
-    close_ask_dialog();
+    // 待機中の ask スレッドが起きて structuredContent を組み立てる前に
+    // sharing=false と新 scope_epoch を確定させておく
     s.sharing.store(false, std::sync::atomic::Ordering::SeqCst);
     s.scope_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let _ = s.ask_queue.cancel_all_on_stop();
+    close_ask_dialog();
     let released = s.release_pressed_buttons();
     if !released.is_empty() {
         log_line(&format!(
@@ -1020,7 +1022,9 @@ pub(super) unsafe fn show_tray_menu(hwnd: Hwnd) {
             open_shell_settings_window(hwnd, false);
         }
         ID_TRAY_EXIT => {
-            shared().sharing.store(false, std::sync::atomic::Ordering::SeqCst);
+            if shared().sharing.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                shared().scope_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
             shared().shell_manager.kill_all();
             tray_remove(hwnd);
             DestroyWindow(hwnd);
