@@ -461,14 +461,21 @@ pub const WM_APP_ASK_SYNC: u32 = 0x8000 + 27;
 /// F18: トースト通知や callout のクリックで入力欄を前面化するための通知 (WM_APP + 28)
 pub const WM_APP_ASK_OPEN: u32 = 0x8000 + 28;
 
+/// 現在時刻の UNIX 秒 (取得できなければ 0)
+pub fn now_unix_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 #[derive(Clone)]
 pub enum AskUiEvent {
-    Arrived { caller: String, question: String },
-    Finished { caller: String },
-    Sync,
+    Arrived { job_id: String, caller: String, question: String },
 }
 
 static ASK_UI_EVENTS: Mutex<Vec<AskUiEvent>> = Mutex::new(Vec::new());
+static ASK_OPEN_JOBS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn post_ask_sync() {
     let wake = *LOG_WAKE_HWND.lock().unwrap();
@@ -477,24 +484,11 @@ fn post_ask_sync() {
     }
 }
 
-pub fn request_ask_arrived(caller: String, question: String) {
+pub fn request_ask_arrived(job_id: String, caller: String, question: String) {
     ASK_UI_EVENTS
         .lock()
         .unwrap()
-        .push(AskUiEvent::Arrived { caller, question });
-    post_ask_sync();
-}
-
-pub fn request_ask_finished(caller: String) {
-    ASK_UI_EVENTS
-        .lock()
-        .unwrap()
-        .push(AskUiEvent::Finished { caller });
-    post_ask_sync();
-}
-
-pub fn request_ask_sync() {
-    ASK_UI_EVENTS.lock().unwrap().push(AskUiEvent::Sync);
+        .push(AskUiEvent::Arrived { job_id, caller, question });
     post_ask_sync();
 }
 
@@ -502,11 +496,16 @@ pub fn take_ask_ui_events() -> Vec<AskUiEvent> {
     std::mem::take(&mut *ASK_UI_EVENTS.lock().unwrap())
 }
 
-pub fn request_ask_open() {
+pub fn request_ask_open_job(job_id: String) {
+    ASK_OPEN_JOBS.lock().unwrap().push(job_id);
     let wake = *LOG_WAKE_HWND.lock().unwrap();
     if wake != 0 {
         let _ = win32::post_message(wake, WM_APP_ASK_OPEN, 0, 0);
     }
+}
+
+pub fn take_ask_open_jobs() -> Vec<String> {
+    std::mem::take(&mut *ASK_OPEN_JOBS.lock().unwrap())
 }
 
 pub fn request_frame_flash(kind: usize) {

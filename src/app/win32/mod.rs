@@ -132,6 +132,24 @@ pub fn local_datetime() -> String {
     }
 }
 
+/// ローカルタイムゾーンの UTC オフセット (分、東向き正: 例 JST = +540, EST = -300)。
+/// Windows の `TIME_ZONE_INFORMATION.Bias` は `UTC = local + Bias` のため符号を反転する。
+pub fn local_utc_offset_minutes() -> i32 {
+    use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    const TIME_ZONE_ID_STANDARD: u32 = 1;
+    const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
+    unsafe {
+        let mut tzi = TIME_ZONE_INFORMATION::default();
+        let id = GetTimeZoneInformation(&mut tzi);
+        let active_bias = match id {
+            TIME_ZONE_ID_STANDARD => tzi.StandardBias,
+            TIME_ZONE_ID_DAYLIGHT => tzi.DaylightBias,
+            _ => 0,
+        };
+        -(tzi.Bias.saturating_add(active_bias))
+    }
+}
+
 
 /// 外部コマンド (`ssh-keyscan` / `ssh` / `icacls` / `cmd` 等) の stdout/stderr を
 /// 文字化けせずに String へ変換する (#28)。

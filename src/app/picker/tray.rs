@@ -882,11 +882,25 @@ pub(super) unsafe fn stop_sharing(hwnd: Hwnd) {
     close_all_ask_callouts();
     clear_all_pins();
     let s = shared();
-    // 待機中の ask スレッドが起きて structuredContent を組み立てる前に
-    // sharing=false と新 scope_epoch を確定させておく
-    s.sharing.store(false, std::sync::atomic::Ordering::SeqCst);
-    s.scope_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let _ = s.ask_queue.cancel_all_on_stop();
+    // ask_result 応答の structuredContent と整合するよう
+    // sharing=false と新 scope_epoch を確定させてから cancelled へ遷移する
+    if s.sharing.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        s.scope_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    let cancelled = s
+        .ask_queue
+        .cancel_all_on_stop(std::time::Instant::now(), now_unix_secs());
+    let tz_offset = win32::local_utc_offset_minutes();
+    for outcome in cancelled {
+        let acted_at = touchcursor_mcp::ask::format_iso8601_with_offset(
+            outcome.acted_at_unix,
+            tz_offset,
+        );
+        log_line(&format!(
+            "ask: cancelled {} on sharing stop (job_id={}, waited {} ms, acted_at={})",
+            outcome.caller, outcome.job_id, outcome.waited_ms, acted_at
+        ));
+    }
     close_ask_dialog();
     let released = s.release_pressed_buttons();
     if !released.is_empty() {

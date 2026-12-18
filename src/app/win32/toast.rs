@@ -129,7 +129,7 @@ pub fn init_toast_registration() {
     });
 }
 
-fn send_toast_sync(caller: &str, question: &str) -> Result<(), String> {
+fn send_toast_sync(job_id: &str, caller: &str, question: &str) -> Result<(), String> {
     let _com = ComGuard::init();
     SHORTCUT_INIT.call_once(|| {
         let _ = ensure_toast_shortcut_inner();
@@ -143,8 +143,9 @@ fn send_toast_sync(caller: &str, question: &str) -> Result<(), String> {
     let toast = ToastNotification::CreateToastNotification(&doc)
         .map_err(|e| format!("CreateToastNotification: {}", e))?;
 
-    let handler = TypedEventHandler::new(|_sender: windows::core::Ref<ToastNotification>, _args: windows::core::Ref<windows::core::IInspectable>| {
-        crate::state::request_ask_open();
+    let job_id_cb = job_id.to_string();
+    let handler = TypedEventHandler::new(move |_sender: windows::core::Ref<ToastNotification>, _args: windows::core::Ref<windows::core::IInspectable>| {
+        crate::state::request_ask_open_job(job_id_cb.clone());
         Ok(())
     });
     let _ = toast.Activated(&handler);
@@ -157,8 +158,8 @@ fn send_toast_sync(caller: &str, question: &str) -> Result<(), String> {
 
     let mut recent = RECENT_TOASTS.lock().unwrap();
     recent.push(toast);
-    if recent.len() > 8 {
-        let drain_n = recent.len() - 8;
+    if recent.len() > 32 {
+        let drain_n = recent.len() - 32;
         recent.drain(..drain_n);
     }
     Ok(())
@@ -166,11 +167,12 @@ fn send_toast_sync(caller: &str, question: &str) -> Result<(), String> {
 
 /// F18: ask 到着時の Windows トースト通知を非同期で出す。
 /// 失敗しても callout 風表示と入力欄は動くためパニックせずログだけ残す。
-pub fn show_ask_toast(caller: &str, question: &str) {
+pub fn show_ask_toast(job_id: &str, caller: &str, question: &str) {
+    let job_id = job_id.to_string();
     let caller = caller.to_string();
     let question = question.to_string();
     std::thread::spawn(move || {
-        if let Err(e) = send_toast_sync(&caller, &question) {
+        if let Err(e) = send_toast_sync(&job_id, &caller, &question) {
             crate::state::log_line(&format!("ask toast notification failed: {}", e));
         }
     });

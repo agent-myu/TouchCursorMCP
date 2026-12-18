@@ -18,7 +18,7 @@ struct CalloutEntry {
 }
 static CALLOUTS: std::sync::LazyLock<Mutex<std::collections::HashMap<String, CalloutEntry>>> =
     std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
-static CALLOUT_DATA: std::sync::LazyLock<Mutex<std::collections::HashMap<Hwnd, (String, String, Option<String>)>>> =
+static CALLOUT_DATA: std::sync::LazyLock<Mutex<std::collections::HashMap<Hwnd, (String, String, Option<(String, String)>)>>> =
     std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 /// ドラッグ中の吹き出し (hwnd, カーソルと窓左上の差分 dx/dy, 開始カーソル座標 sx/sy)
 static CALLOUT_DRAG: Mutex<Option<(Hwnd, i32, i32, i32, i32)>> = Mutex::new(None);
@@ -73,7 +73,7 @@ pub(in crate::picker) unsafe fn show_callout(req: CalloutRequest) {
 
 /// F18: ask 通知用の callout 風表示を右下指定で出す（クリックで入力欄を開く）。
 /// キー空間を `ask:<caller>` に分け、通常の指差し callout と衝突させない。
-pub(in crate::picker) unsafe fn show_ask_callout(caller: &str, question: &str) {
+pub(in crate::picker) unsafe fn show_ask_callout(job_id: &str, caller: &str, question: &str) {
     let scope_rect = {
         let s = shared();
         s.fixed_scope_rect().or_else(|| s.shared_rect())
@@ -98,12 +98,29 @@ pub(in crate::picker) unsafe fn show_ask_callout(caller: &str, question: &str) {
         label: touchcursor_mcp::ask::format_ask_callout_label(caller),
         anchor_hwnd: None,
     };
-    show_callout_inner(req, Some(caller.to_string()));
+    show_callout_inner(req, Some((job_id.to_string(), caller.to_string())));
 }
 
-pub(in crate::picker) unsafe fn close_ask_callout(caller: &str) {
+/// 指定 `job_id` を表示中の ask callout だけを閉じる (新しい job_id へ差し替わっていれば触らない)
+pub(in crate::picker) unsafe fn close_ask_callout_for_job(job_id: &str, caller: &str) {
     let key = format!("ask:{}", caller);
-    let prev = CALLOUTS.lock().unwrap().remove(&key).map(|e| (e.bubble, e.frame));
+    let prev = {
+        let mut map = CALLOUTS.lock().unwrap();
+        let matches = map.get(&key).map(|e| {
+            CALLOUT_DATA
+                .lock()
+                .unwrap()
+                .get(&e.bubble)
+                .and_then(|d| d.2.as_ref())
+                .map(|(jid, _)| jid == job_id)
+                .unwrap_or(false)
+        }).unwrap_or(false);
+        if matches {
+            map.remove(&key).map(|e| (e.bubble, e.frame))
+        } else {
+            None
+        }
+    };
     if let Some((old, old_f)) = prev {
         if old != 0 { DestroyWindow(old); }
         if old_f != 0 { DestroyWindow(old_f); }
@@ -133,11 +150,11 @@ pub(in crate::picker) unsafe fn close_all_ask_callouts() {
     }
 }
 
-unsafe fn show_callout_inner(req: CalloutRequest, ask_caller: Option<String>) {
+unsafe fn show_callout_inner(req: CalloutRequest, ask_meta: Option<(String, String)>) {
     // 同じ人の既存があれば閉じてから (1人1個)
     let display_label = if req.label.is_empty() { "agent".to_string() } else { req.label.clone() };
-    let key = match &ask_caller {
-        Some(c) => format!("ask:{}", c),
+    let key = match &ask_meta {
+        Some((_, c)) => format!("ask:{}", c),
         None => display_label.clone(),
     };
     let prev = CALLOUTS.lock().unwrap().remove(&key).map(|e| (e.bubble, e.frame));
@@ -216,7 +233,7 @@ unsafe fn show_callout_inner(req: CalloutRequest, ask_caller: Option<String>) {
     if hwnd == 0 {
         return;
     }
-    CALLOUT_DATA.lock().unwrap().insert(hwnd, (display_label.clone(), req.text.clone(), ask_caller));
+    CALLOUT_DATA.lock().unwrap().insert(hwnd, (display_label.clone(), req.text.clone(), ask_meta));
     let last_origin = req.anchor_hwnd
         .and_then(win32::window_rect)
         .map(|r| (r.left, r.top))
@@ -392,14 +409,14 @@ pub(in crate::picker) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u3
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
                 if (pt.x - sx).abs() < 5 && (pt.y - sy).abs() < 5 {
-                    let ask_caller = CALLOUT_DATA
+                    let ask_meta = CALLOUT_DATA
                         .lock()
                         .unwrap()
                         .get(&hwnd)
                         .and_then(|d| d.2.clone());
-                    if let Some(caller) = ask_caller {
+                    if let Some((job_id, _caller)) = ask_meta {
                         let main = *MAIN_HWND.lock().unwrap();
-                        open_ask_dialog(main, Some(&caller));
+                        open_ask_dialog_for_job(main, &job_id);
                     }
                 }
             }

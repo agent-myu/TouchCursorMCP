@@ -1,18 +1,24 @@
-//! F18: 持ち主入力のロングポーリング (`ask` ツール)。
+//! F18: 非同期持ち主入力 (`ask` / `ask_result` ツール)。
 
-use std::sync::atomic::Ordering;
-use std::sync::mpsc::RecvTimeoutError;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use touchcursor_mcp::ask::{self, AskOutcome};
+use touchcursor_mcp::ask;
 
 use super::{err_logged, tool_text};
-use crate::state::{
-    log_line, request_ask_arrived, request_ask_finished, request_ask_sync, Shared,
-};
+use crate::server::Caller;
+use crate::state::{log_line, now_unix_secs, request_ask_arrived, Shared};
+use crate::win32;
+
+fn owner_id_from_caller(caller: &Caller) -> String {
+    match caller {
+        Caller::Key { key_id, .. } => format!("key:{}", key_id),
+        Caller::Bearer { token_id, .. } => format!("bearer:{}", token_id),
+    }
+}
 
 pub(super) fn tool_ask(
     shared: &Shared,
+    caller: &Caller,
     _scope: &str,
     name: &str,
     args: &serde_json::Value,
@@ -29,12 +35,21 @@ pub(super) fn tool_ask(
         Err(e) => return err_logged(name, format!("ask: {}", e)),
     };
     let timeout_ms = ask::clamp_timeout_ms(args.get("timeout_ms").and_then(|v| v.as_i64()));
-    let caller = ask::normalize_caller_label(&crate::state::caller_label());
+    let caller_label = ask::normalize_caller_label(&crate::state::caller_label());
+    let owner_id = owner_id_from_caller(caller);
     let q_chars = question.chars().count();
-    let started = Instant::now();
+    let now = Instant::now();
+    let now_unix = now_unix_secs();
 
-    let (id, rx) = match shared.ask_queue.register(&caller, question.clone(), started) {
-        Ok(pair) => pair,
+    let reg = match shared.ask_queue.register(
+        &owner_id,
+        &caller_label,
+        question.clone(),
+        timeout_ms,
+        now,
+        now_unix,
+    ) {
+        Ok(r) => r,
         Err(rem) => {
             return err_logged(
                 name,
@@ -43,114 +58,69 @@ pub(super) fn tool_ask(
         }
     };
 
-    // ログには文字数だけ記録し、質問文・回答文の中身は書かない
+    let tz_offset = win32::local_utc_offset_minutes();
+    let expires_at = ask::format_iso8601_with_offset(reg.expires_at_unix, tz_offset);
+
+    if let Some(old_id) = &reg.replaced_job_id {
+        let acted_at = ask::format_iso8601_with_offset(now_unix, tz_offset);
+        log_line(&format!(
+            "ask: replaced {} (old_job_id={}, new_job_id={}, acted_at={})",
+            caller_label, old_id, reg.job_id, acted_at
+        ));
+    }
+
+    // ログには文字数・job_id・期限だけ記録し、質問文・回答文の中身は書かない
     log_line(&format!(
-        "ask: waiting from {} ({} chars, timeout {} ms)",
-        caller, q_chars, timeout_ms
+        "ask: registered {} (job_id={}, {} chars, timeout {} ms, expires_at={})",
+        caller_label, reg.job_id, q_chars, reg.timeout_ms, expires_at
     ));
-    request_ask_arrived(caller.clone(), question);
+    request_ask_arrived(reg.job_id.clone(), caller_label, question);
 
-    let deadline = started + Duration::from_millis(timeout_ms);
-    loop {
-        let now = Instant::now();
-        let remaining = deadline.saturating_duration_since(now);
-        let step = remaining.min(Duration::from_millis(200));
+    tool_text(
+        serde_json::json!({
+            "job_id": reg.job_id,
+            "status": "pending",
+            "timeout_ms": reg.timeout_ms,
+            "expires_at": expires_at
+        })
+        .to_string(),
+    )
+}
 
-        match rx.recv_timeout(step) {
-            Ok(AskOutcome::Answered(text)) => {
-                let waited = started.elapsed().as_millis() as u64;
-                let a_chars = text.chars().count();
-                request_ask_sync();
-                log_line(&format!(
-                    "ask: answered {} ({} chars, {} ms)",
-                    caller, a_chars, waited
-                ));
-                return tool_text(
-                    serde_json::json!({
-                        "status": "answered",
-                        "text": text,
-                        "waited_ms": waited
-                    })
-                    .to_string(),
-                );
-            }
-            Ok(AskOutcome::Declined) => {
-                let waited = started.elapsed().as_millis() as u64;
-                request_ask_sync();
-                log_line(&format!("ask: declined {} ({} ms)", caller, waited));
-                return tool_text(
-                    serde_json::json!({
-                        "status": "declined",
-                        "text": "",
-                        "waited_ms": waited
-                    })
-                    .to_string(),
-                );
-            }
-            Ok(AskOutcome::SharingStopped) | Err(RecvTimeoutError::Disconnected) => {
-                let waited = started.elapsed().as_millis() as u64;
-                request_ask_sync();
-                log_line(&format!(
-                    "ask: interrupted {} (sharing stopped, {} ms)",
-                    caller, waited
-                ));
-                return tool_text(
-                    serde_json::json!({
-                        "status": "declined",
-                        "text": "",
-                        "waited_ms": waited
-                    })
-                    .to_string(),
-                );
-            }
-            Ok(AskOutcome::Replaced) => {
-                let waited = started.elapsed().as_millis() as u64;
-                request_ask_sync();
-                log_line(&format!("ask: replaced {} ({} ms)", caller, waited));
-                return tool_text(
-                    serde_json::json!({
-                        "status": "timeout",
-                        "text": "",
-                        "waited_ms": waited
-                    })
-                    .to_string(),
-                );
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                if !shared.sharing.load(Ordering::SeqCst) {
-                    if shared.ask_queue.remove_if_id(id).is_some() {
-                        request_ask_finished(caller.clone());
-                    }
-                    let waited = started.elapsed().as_millis() as u64;
-                    log_line(&format!(
-                        "ask: interrupted {} (sharing stopped, {} ms)",
-                        caller, waited
-                    ));
-                    return tool_text(
-                        serde_json::json!({
-                            "status": "declined",
-                            "text": "",
-                            "waited_ms": waited
-                        })
-                        .to_string(),
-                    );
-                }
-                if Instant::now() >= deadline {
-                    if shared.ask_queue.remove_if_id(id).is_some() {
-                        request_ask_finished(caller.clone());
-                    }
-                    let waited = started.elapsed().as_millis() as u64;
-                    log_line(&format!("ask: timeout {} ({} ms)", caller, waited));
-                    return tool_text(
-                        serde_json::json!({
-                            "status": "timeout",
-                            "text": "",
-                            "waited_ms": waited
-                        })
-                        .to_string(),
-                    );
-                }
-            }
+pub(super) fn tool_ask_result(
+    shared: &Shared,
+    caller: &Caller,
+    name: &str,
+    args: &serde_json::Value,
+) -> serde_json::Value {
+    let Some(job_id) = args
+        .get("job_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return err_logged(name, "job_id is required".into());
+    };
+    let owner_id = owner_id_from_caller(caller);
+    let now = Instant::now();
+    let now_unix = now_unix_secs();
+
+    match shared.ask_queue.get_result(&owner_id, job_id, now, now_unix) {
+        Some(res) => {
+            let tz_offset = win32::local_utc_offset_minutes();
+            let acted_at = res
+                .acted_at_unix
+                .map(|ts| ask::format_iso8601_with_offset(ts, tz_offset));
+            tool_text(
+                serde_json::json!({
+                    "job_id": res.job_id,
+                    "status": res.status.as_str(),
+                    "text": res.text,
+                    "acted_at": acted_at,
+                    "waited_ms": res.waited_ms
+                })
+                .to_string(),
+            )
         }
+        None => err_logged(name, format!("job not found or expired: {}", job_id)),
     }
 }

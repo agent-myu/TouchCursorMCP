@@ -1,25 +1,32 @@
-//! F18: 持ち主入力のロングポーリング (`ask` ツール) の純粋ロジックと待機キュー管理。
+//! F18: 非同期持ち主入力 (`ask` / `ask_result` ツール) の純粋ロジックとジョブキュー管理。
 //!
-//! Win32 API に依存しない形で、引数バリデーション・待機エントリ管理・
-//! 同一相手による置き換え・最古順ソート・断り後クールダウン (60 秒)・
-//! 共有停止時の中断・トースト通知用 XML 生成をまとめる。
+//! Win32 API に依存しない形で、引数バリデーション・ジョブ ID 生成・
+//! 待機/完了ジョブ管理・所有権照合・同一相手による置き換え (`cancelled`)・
+//! 期限切れの遅延判定 (`expired`)・結果保持 (TTL / 件数上限)・最古順ソート・
+//! 断り後クールダウン (60 秒)・共有停止時の中断 (`cancelled`)・
+//! ISO 8601 (ローカル TZ オフセット付き) 時刻整形・トースト通知用 XML 生成をまとめる。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// `timeout_ms` の既定値 (55 秒)
-pub const DEFAULT_TIMEOUT_MS: u64 = 55_000;
-/// `timeout_ms` の上限 (120 秒)
-pub const MAX_TIMEOUT_MS: u64 = 120_000;
+/// `timeout_ms` の既定値 (30 分)
+pub const DEFAULT_TIMEOUT_MS: u64 = 1_800_000;
+/// `timeout_ms` の下限 (1 秒)
+pub const MIN_TIMEOUT_MS: u64 = 1_000;
+/// `timeout_ms` の上限 (4 時間)
+pub const MAX_TIMEOUT_MS: u64 = 14_400_000;
 /// 質問文の最大文字数
 pub const MAX_QUESTION_CHARS: usize = 1_000;
 /// 回答文の最大文字数
 pub const MAX_ANSWER_CHARS: usize = 10_000;
 /// 断られたあとの同一相手クールダウン (60 秒)
 pub const DECLINE_COOLDOWN_SECS: u64 = 60;
+/// 完了・終了後の結果保持期間 (30 分)
+pub const RESULT_TTL_SECS: u64 = 1_800;
+/// メモリ内に保持するジョブ数の上限 (Pending は退避しない)
+pub const MAX_RETAINED_JOBS: usize = 64;
 /// Windows トースト通知用の AppUserModelID
 pub const TOAST_AUMID: &str = "TouchCursorMCP.App";
 /// `SetWindowDisplayAffinity` 用: キャプチャ制限なし (キャプチャに含める)
@@ -27,46 +34,187 @@ pub const WDA_NONE: u32 = 0x0000_0000;
 /// `SetWindowDisplayAffinity` 用: キャプチャから除外する (既定)
 pub const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
 
-/// 待機中の `ask` が終了する理由
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AskOutcome {
+static JOB_ID_FALLBACK_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// 8 ランダムバイトから 16 文字の小文字 hex `job_id` を生成する (`shell_jobs.rs` と同形)。
+pub fn generate_job_id() -> String {
+    let mut bytes = [0u8; 8];
+    if getrandom::fill(&mut bytes).is_ok() {
+        bytes.iter().map(|b| format!("{:02x}", b)).collect()
+    } else {
+        let seq = JOB_ID_FALLBACK_SEQ.fetch_add(1, Ordering::Relaxed);
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        format!("{:x}-{:x}", ts, seq)
+    }
+}
+
+/// UNIX 秒と UTC オフセット (分、東向き正: JST = +540, EST = -300) から
+/// ISO 8601 文字列 (例: `2026-12-18T21:30:00+09:00`) を生成する。
+pub fn format_iso8601_with_offset(unix_secs: i64, offset_minutes: i32) -> String {
+    let local_secs = unix_secs.saturating_add((offset_minutes as i64).saturating_mul(60));
+    let days = local_secs.div_euclid(86_400);
+    let secs = local_secs.rem_euclid(86_400);
+    // civil from days (Howard Hinnant のアルゴリズム)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+
+    let sign = if offset_minutes >= 0 { '+' } else { '-' };
+    let abs_off = offset_minutes.unsigned_abs();
+    let off_h = abs_off / 60;
+    let off_m = abs_off % 60;
+
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}{:02}:{:02}",
+        y,
+        m,
+        d,
+        secs / 3_600,
+        (secs % 3_600) / 60,
+        secs % 60,
+        sign,
+        off_h,
+        off_m
+    )
+}
+
+/// `ask` ジョブの状態
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AskStatus {
+    /// 持ち主の入力待ち
+    Pending,
     /// 持ち主が回答を送信した
-    Answered(String),
+    Answered,
     /// 持ち主が断った（× / Esc / 断るボタン）
     Declined,
-    /// 共有停止により中断された（クールダウンは付けない）
-    SharingStopped,
-    /// 同じ相手からの新しい `ask` に置き換えられた（クールダウンは付けない）
-    Replaced,
+    /// 期限切れになった
+    Expired,
+    /// 共有停止・終了、または同一呼び出し元の再 `ask` 置き換えで中断された
+    Cancelled,
+}
+
+impl AskStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Answered => "answered",
+            Self::Declined => "declined",
+            Self::Expired => "expired",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn is_terminal(self) -> bool {
+        self != Self::Pending
+    }
+}
+
+/// `ask` 登録直後の戻り情報
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegisteredAsk {
+    pub job_id: String,
+    pub timeout_ms: u64,
+    pub expires_at_unix: i64,
+    /// 同一呼び出し元の先行 `Pending` ジョブを置き換えて `Cancelled` にした場合の旧 ID
+    pub replaced_job_id: Option<String>,
+}
+
+/// `ask_result` が返すジョブ結果スナップショット
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskResult {
+    pub job_id: String,
+    pub status: AskStatus,
+    pub text: Option<String>,
+    pub acted_at_unix: Option<i64>,
+    pub waited_ms: u64,
 }
 
 /// GUI の宛先一覧に表示する待機スナップショット
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingAskSummary {
-    pub id: u64,
+    pub job_id: String,
     pub caller: String,
     pub question: String,
     pub created_at: Instant,
+    pub deadline: Instant,
+    pub expires_at_unix: i64,
 }
 
-struct PendingAskEntry {
-    id: u64,
+/// 期限切れになった 1 件の情報 (タイマによる通知・UI 更新・ログ用)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpiredAsk {
+    pub job_id: String,
+    pub caller: String,
+    pub waited_ms: u64,
+    pub acted_at_unix: i64,
+}
+
+/// 回答・拒否・キャンセルの確定結果 (UI 同期・ログ用)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskActionOutcome {
+    pub job_id: String,
+    pub caller: String,
+    pub status: AskStatus,
+    pub waited_ms: u64,
+    pub acted_at_unix: i64,
+    pub answer_chars: usize,
+}
+
+/// トーストや callout クリック時に `job_id` の現在状態を調べるための結果
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AskJobState {
+    Pending(PendingAskSummary),
+    Terminal { caller: String, status: AskStatus },
+    NotFound,
+}
+
+struct AskJobRecord {
+    job_id: String,
+    owner_id: String,
     caller: String,
     question: String,
+    status: AskStatus,
+    text: Option<String>,
     created_at: Instant,
-    tx: Sender<AskOutcome>,
+    deadline: Instant,
+    expires_at_unix: i64,
+    acted_at_instant: Option<Instant>,
+    acted_at_unix: Option<i64>,
+    waited_ms: Option<u64>,
+    seq: u64,
 }
 
 struct AskQueueInner {
-    /// 呼び出し元名 (`caller`) -> 待機エントリ (1 相手につき最大 1 件)
-    pending: HashMap<String, PendingAskEntry>,
+    /// 全保持ジョブ (`job_id` -> 記録)
+    jobs: HashMap<String, AskJobRecord>,
+    /// 挿入順 (最古の終端ジョブから退避するための順序キュー)
+    order: VecDeque<String>,
+    /// 呼び出し元ラベル (`caller`) -> 待機中 `job_id` (1 相手につき最大 1 件)
+    pending_by_caller: HashMap<String, String>,
     /// 断られた相手のクールダウン期限
     cooldowns: HashMap<String, Instant>,
+    /// 遅延期限切れで遷移済みだが、まだ `expire_due` で回収されていない件
+    unnotified_expired: Vec<ExpiredAsk>,
+    /// 終端ジョブの保持上限件数
+    max_retained: usize,
+    /// 終端ジョブの保持期間 (秒)
+    ttl_secs: u64,
+    /// 最古順ソートのタイブレーカ用単調連番
+    next_seq: u64,
 }
 
-/// 複数エージェントの `ask` 待機と断りクールダウンを管理するスレッドセーフなキュー
+/// 複数エージェントの非同期 `ask` 待機・結果保持・期限切れ・断りクールダウンを管理するスレッドセーフなキュー
 pub struct AskQueue {
-    next_id: AtomicU64,
     inner: Mutex<AskQueueInner>,
 }
 
@@ -78,26 +226,131 @@ impl Default for AskQueue {
 
 impl AskQueue {
     pub fn new() -> Self {
+        Self::with_retention(MAX_RETAINED_JOBS, RESULT_TTL_SECS)
+    }
+
+    pub fn with_retention(max_retained: usize, ttl_secs: u64) -> Self {
         Self {
-            next_id: AtomicU64::new(1),
             inner: Mutex::new(AskQueueInner {
-                pending: HashMap::new(),
+                jobs: HashMap::new(),
+                order: VecDeque::new(),
+                pending_by_caller: HashMap::new(),
                 cooldowns: HashMap::new(),
+                unnotified_expired: Vec::new(),
+                max_retained: max_retained.max(1),
+                ttl_secs: ttl_secs.max(1),
+                next_seq: 1,
             }),
         }
     }
 
-    /// 新しい `ask` 待機を登録する。
+    /// 期限超過した `Pending` ジョブを `Expired` へ遷移し、TTL 超過・上限超過の終端ジョブを整理する。
+    fn expire_due_inner(g: &mut AskQueueInner, now: Instant, now_unix: i64) {
+        let due_callers: Vec<(String, String)> = g
+            .pending_by_caller
+            .iter()
+            .filter_map(|(caller, jid)| {
+                let rec = g.jobs.get(jid)?;
+                if rec.status == AskStatus::Pending && now >= rec.deadline {
+                    Some((caller.clone(), jid.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        for (caller, jid) in due_callers {
+            g.pending_by_caller.remove(&caller);
+            if let Some(rec) = g.jobs.get_mut(&jid) {
+                if rec.status == AskStatus::Pending {
+                    let waited_ms = now.saturating_duration_since(rec.created_at).as_millis() as u64;
+                    rec.status = AskStatus::Expired;
+                    rec.acted_at_instant = Some(now);
+                    rec.acted_at_unix = Some(now_unix);
+                    rec.waited_ms = Some(waited_ms);
+                    g.unnotified_expired.push(ExpiredAsk {
+                        job_id: jid,
+                        caller: rec.caller.clone(),
+                        waited_ms,
+                        acted_at_unix: now_unix,
+                    });
+                }
+            }
+        }
+
+        Self::prune_expired_results(g, now);
+        let cap = g.max_retained;
+        Self::evict_terminal_to_cap(g, cap);
+    }
+
+    /// 完了・終了から `ttl_secs` 秒以上経過した終端ジョブを削除する (`Pending` は絶対に消さない)。
+    fn prune_expired_results(g: &mut AskQueueInner, now: Instant) {
+        let ttl = Duration::from_secs(g.ttl_secs);
+        let mut keep = VecDeque::with_capacity(g.order.len());
+        while let Some(jid) = g.order.pop_front() {
+            let remove = match g.jobs.get(&jid) {
+                None => true,
+                Some(rec) => {
+                    rec.status.is_terminal()
+                        && rec
+                            .acted_at_instant
+                            .map(|t| now.saturating_duration_since(t) >= ttl)
+                            .unwrap_or(false)
+                }
+            };
+            if remove {
+                g.jobs.remove(&jid);
+            } else {
+                keep.push_back(jid);
+            }
+        }
+        g.order = keep;
+    }
+
+    /// `jobs.len()` が `cap` を超えている間、最も古い終端ジョブから退避する (`Pending` は退避しない)。
+    fn evict_terminal_to_cap(g: &mut AskQueueInner, cap: usize) {
+        while g.jobs.len() > cap {
+            let pos = g.order.iter().position(|id| {
+                g.jobs
+                    .get(id)
+                    .map_or(true, |rec| rec.status.is_terminal())
+            });
+            match pos {
+                Some(idx) => {
+                    if let Some(evict_id) = g.order.remove(idx) {
+                        g.jobs.remove(&evict_id);
+                    } else {
+                        break;
+                    }
+                }
+                None => break,
+            }
+        }
+    }
+
+    /// 期限切れを処理し、前回回収以降に期限切れへ遷移した一覧を返す。
+    pub fn expire_due(&self, now: Instant, now_unix: i64) -> Vec<ExpiredAsk> {
+        let mut g = self.inner.lock().unwrap();
+        Self::expire_due_inner(&mut g, now, now_unix);
+        std::mem::take(&mut g.unnotified_expired)
+    }
+
+    /// 新しい非同期 `ask` を登録し、`job_id` と期限情報を返す。
     ///
     /// - クールダウン中なら `Err(残り秒数)` を返す。
-    /// - 同じ `caller` の既存待機があれば `AskOutcome::Replaced` で解放して置き換える。
+    /// - 同じ `caller` に既存の `Pending` ジョブがあれば `Cancelled` に遷移させて置き換える。
     pub fn register(
         &self,
+        owner_id: &str,
         caller: &str,
         question: String,
+        timeout_ms: u64,
         now: Instant,
-    ) -> Result<(u64, Receiver<AskOutcome>), u64> {
+        now_unix: i64,
+    ) -> Result<RegisteredAsk, u64> {
         let mut g = self.inner.lock().unwrap();
+        Self::expire_due_inner(&mut g, now, now_unix);
+
         if let Some(&until) = g.cooldowns.get(caller) {
             if now < until {
                 let rem = until.duration_since(now).as_secs().saturating_add(1);
@@ -105,130 +358,310 @@ impl AskQueue {
             }
             g.cooldowns.remove(caller);
         }
-        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        let (tx, rx) = mpsc::channel();
-        if let Some(old) = g.pending.insert(
-            caller.to_string(),
-            PendingAskEntry {
-                id,
+
+        let replaced_job_id = if let Some(old_id) = g.pending_by_caller.remove(caller) {
+            if let Some(old) = g.jobs.get_mut(&old_id) {
+                if old.status == AskStatus::Pending {
+                    let waited_ms = now.saturating_duration_since(old.created_at).as_millis() as u64;
+                    old.status = AskStatus::Cancelled;
+                    old.acted_at_instant = Some(now);
+                    old.acted_at_unix = Some(now_unix);
+                    old.waited_ms = Some(waited_ms);
+                    Some(old_id)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        // 新規 1 件分の枠を空ける (終端ジョブのみ退避、Pending は退避しない)
+        let cap = g.max_retained.saturating_sub(1);
+        Self::evict_terminal_to_cap(&mut g, cap);
+
+        let mut job_id = generate_job_id();
+        while g.jobs.contains_key(&job_id) {
+            job_id = generate_job_id();
+        }
+        let seq = g.next_seq;
+        g.next_seq = g.next_seq.saturating_add(1);
+
+        let deadline = now + Duration::from_millis(timeout_ms);
+        let timeout_secs = (timeout_ms.saturating_add(999) / 1_000) as i64;
+        let expires_at_unix = now_unix.saturating_add(timeout_secs);
+
+        g.jobs.insert(
+            job_id.clone(),
+            AskJobRecord {
+                job_id: job_id.clone(),
+                owner_id: owner_id.to_string(),
                 caller: caller.to_string(),
                 question,
+                status: AskStatus::Pending,
+                text: None,
                 created_at: now,
-                tx,
+                deadline,
+                expires_at_unix,
+                acted_at_instant: None,
+                acted_at_unix: None,
+                waited_ms: None,
+                seq,
             },
-        ) {
-            let _ = old.tx.send(AskOutcome::Replaced);
-        }
-        Ok((id, rx))
+        );
+        g.order.push_back(job_id.clone());
+        g.pending_by_caller.insert(caller.to_string(), job_id.clone());
+
+        Ok(RegisteredAsk {
+            job_id,
+            timeout_ms,
+            expires_at_unix,
+            replaced_job_id,
+        })
     }
 
-    /// 待機中の一覧を「一番長く待っている相手」順 (`created_at` 昇順、同値なら `id` 昇順) で返す。
-    pub fn ordered_pending(&self) -> Vec<PendingAskSummary> {
-        let g = self.inner.lock().unwrap();
-        let mut list: Vec<PendingAskSummary> = g
-            .pending
+    /// `ask_result` 用: 所有者 (`owner_id`) が一致するジョブの現在状態を返す。
+    pub fn get_result(
+        &self,
+        owner_id: &str,
+        job_id: &str,
+        now: Instant,
+        now_unix: i64,
+    ) -> Option<AskResult> {
+        let mut g = self.inner.lock().unwrap();
+        Self::expire_due_inner(&mut g, now, now_unix);
+        let rec = g.jobs.get(job_id)?;
+        if rec.owner_id != owner_id {
+            return None;
+        }
+        let waited_ms = rec
+            .waited_ms
+            .unwrap_or_else(|| now.saturating_duration_since(rec.created_at).as_millis() as u64);
+        Some(AskResult {
+            job_id: rec.job_id.clone(),
+            status: rec.status,
+            text: rec.text.clone(),
+            acted_at_unix: rec.acted_at_unix,
+            waited_ms,
+        })
+    }
+
+    /// GUI 用: `job_id` の現在状態を調べる (所有者制限なし)。
+    pub fn inspect_job(&self, job_id: &str, now: Instant, now_unix: i64) -> AskJobState {
+        let mut g = self.inner.lock().unwrap();
+        Self::expire_due_inner(&mut g, now, now_unix);
+        match g.jobs.get(job_id) {
+            None => AskJobState::NotFound,
+            Some(rec) if rec.status == AskStatus::Pending => {
+                AskJobState::Pending(PendingAskSummary {
+                    job_id: rec.job_id.clone(),
+                    caller: rec.caller.clone(),
+                    question: rec.question.clone(),
+                    created_at: rec.created_at,
+                    deadline: rec.deadline,
+                    expires_at_unix: rec.expires_at_unix,
+                })
+            }
+            Some(rec) => AskJobState::Terminal {
+                caller: rec.caller.clone(),
+                status: rec.status,
+            },
+        }
+    }
+
+    /// 待機中の一覧を「一番長く待っている相手」順 (`created_at` 昇順、同値なら登録順) で返す。
+    pub fn ordered_pending(&self, now: Instant, now_unix: i64) -> Vec<PendingAskSummary> {
+        let mut g = self.inner.lock().unwrap();
+        Self::expire_due_inner(&mut g, now, now_unix);
+        let mut list: Vec<(u64, PendingAskSummary)> = g
+            .pending_by_caller
             .values()
-            .map(|e| PendingAskSummary {
-                id: e.id,
-                caller: e.caller.clone(),
-                question: e.question.clone(),
-                created_at: e.created_at,
+            .filter_map(|jid| {
+                let rec = g.jobs.get(jid)?;
+                if rec.status != AskStatus::Pending {
+                    return None;
+                }
+                Some((
+                    rec.seq,
+                    PendingAskSummary {
+                        job_id: rec.job_id.clone(),
+                        caller: rec.caller.clone(),
+                        question: rec.question.clone(),
+                        created_at: rec.created_at,
+                        deadline: rec.deadline,
+                        expires_at_unix: rec.expires_at_unix,
+                    },
+                ))
             })
             .collect();
-        list.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
-        list
+        list.sort_by(|a, b| {
+            a.1.created_at
+                .cmp(&b.1.created_at)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        list.into_iter().map(|(_, s)| s).collect()
     }
 
-    /// 指定 `id` の待機へ回答を送って完了する。該当があれば相手名を返す。
-    pub fn answer(&self, id: u64, text: &str) -> Option<String> {
+    /// 指定 `job_id` の待機へ回答を確定する。すでに終端なら `None`。
+    pub fn answer(
+        &self,
+        job_id: &str,
+        text: &str,
+        now: Instant,
+        now_unix: i64,
+    ) -> Option<AskActionOutcome> {
         let clamped = clamp_answer(text);
-        let entry = {
-            let mut g = self.inner.lock().unwrap();
-            let key = g
-                .pending
-                .iter()
-                .find(|(_, e)| e.id == id)
-                .map(|(k, _)| k.clone());
-            key.and_then(|k| g.pending.remove(&k))
-        }?;
-        let caller = entry.caller.clone();
-        let _ = entry.tx.send(AskOutcome::Answered(clamped));
-        Some(caller)
-    }
-
-    /// 指定 `id` の待機を断り、60 秒のクールダウンを開始する。該当があれば相手名を返す。
-    pub fn decline(&self, id: u64, now: Instant) -> Option<String> {
-        let entry = {
-            let mut g = self.inner.lock().unwrap();
-            let key = g
-                .pending
-                .iter()
-                .find(|(_, e)| e.id == id)
-                .map(|(k, _)| k.clone());
-            let entry = key.and_then(|k| g.pending.remove(&k))?;
-            g.cooldowns.insert(
-                entry.caller.clone(),
-                now + Duration::from_secs(DECLINE_COOLDOWN_SECS),
-            );
-            entry
-        };
-        let caller = entry.caller.clone();
-        let _ = entry.tx.send(AskOutcome::Declined);
-        Some(caller)
-    }
-
-    /// 待機中の全件を断り、各相手に 60 秒のクールダウンを開始する。断った相手名一覧を返す。
-    pub fn decline_all(&self, now: Instant) -> Vec<String> {
-        let entries: Vec<PendingAskEntry> = {
-            let mut g = self.inner.lock().unwrap();
-            let drained: Vec<PendingAskEntry> = g.pending.drain().map(|(_, v)| v).collect();
-            let until = now + Duration::from_secs(DECLINE_COOLDOWN_SECS);
-            for e in &drained {
-                g.cooldowns.insert(e.caller.clone(), until);
-            }
-            drained
-        };
-        let mut callers = Vec::with_capacity(entries.len());
-        for e in entries {
-            callers.push(e.caller);
-            let _ = e.tx.send(AskOutcome::Declined);
-        }
-        callers
-    }
-
-    /// 共有停止またはアプリ終了時に全待機を即解放する（クールダウンは付けない）。
-    pub fn cancel_all_on_stop(&self) -> Vec<String> {
-        let entries: Vec<PendingAskEntry> = {
-            let mut g = self.inner.lock().unwrap();
-            g.pending.drain().map(|(_, v)| v).collect()
-        };
-        let mut callers = Vec::with_capacity(entries.len());
-        for e in entries {
-            callers.push(e.caller);
-            let _ = e.tx.send(AskOutcome::SharingStopped);
-        }
-        callers
-    }
-
-    /// タイムアウトした待機 `id` を安全に取り除く。
-    /// すでに同じ相手が新しい `id` で置き換わっていた場合は触らない (ABA 防止)。
-    pub fn remove_if_id(&self, id: u64) -> Option<String> {
+        let answer_chars = clamped.chars().count();
         let mut g = self.inner.lock().unwrap();
-        let key = g
-            .pending
-            .iter()
-            .find(|(_, e)| e.id == id)
-            .map(|(k, _)| k.clone())?;
-        g.pending.remove(&key).map(|e| e.caller)
+        Self::expire_due_inner(&mut g, now, now_unix);
+
+        let caller = {
+            let rec = g.jobs.get(job_id)?;
+            if rec.status != AskStatus::Pending {
+                return None;
+            }
+            rec.caller.clone()
+        };
+        if g.pending_by_caller.get(&caller).map(String::as_str) == Some(job_id) {
+            g.pending_by_caller.remove(&caller);
+        }
+        let rec = g.jobs.get_mut(job_id)?;
+        let waited_ms = now.saturating_duration_since(rec.created_at).as_millis() as u64;
+        rec.status = AskStatus::Answered;
+        rec.text = Some(clamped);
+        rec.acted_at_instant = Some(now);
+        rec.acted_at_unix = Some(now_unix);
+        rec.waited_ms = Some(waited_ms);
+
+        let outcome = AskActionOutcome {
+            job_id: rec.job_id.clone(),
+            caller,
+            status: AskStatus::Answered,
+            waited_ms,
+            acted_at_unix: now_unix,
+            answer_chars,
+        };
+        let cap = g.max_retained;
+        Self::evict_terminal_to_cap(&mut g, cap);
+        Some(outcome)
+    }
+
+    /// 指定 `job_id` の待機を断り、60 秒のクールダウンを開始する。すでに終端なら `None`。
+    pub fn decline(
+        &self,
+        job_id: &str,
+        now: Instant,
+        now_unix: i64,
+    ) -> Option<AskActionOutcome> {
+        let mut g = self.inner.lock().unwrap();
+        Self::expire_due_inner(&mut g, now, now_unix);
+
+        let caller = {
+            let rec = g.jobs.get(job_id)?;
+            if rec.status != AskStatus::Pending {
+                return None;
+            }
+            rec.caller.clone()
+        };
+        if g.pending_by_caller.get(&caller).map(String::as_str) == Some(job_id) {
+            g.pending_by_caller.remove(&caller);
+        }
+        g.cooldowns
+            .insert(caller.clone(), now + Duration::from_secs(DECLINE_COOLDOWN_SECS));
+
+        let rec = g.jobs.get_mut(job_id)?;
+        let waited_ms = now.saturating_duration_since(rec.created_at).as_millis() as u64;
+        rec.status = AskStatus::Declined;
+        rec.acted_at_instant = Some(now);
+        rec.acted_at_unix = Some(now_unix);
+        rec.waited_ms = Some(waited_ms);
+
+        let outcome = AskActionOutcome {
+            job_id: rec.job_id.clone(),
+            caller,
+            status: AskStatus::Declined,
+            waited_ms,
+            acted_at_unix: now_unix,
+            answer_chars: 0,
+        };
+        let cap = g.max_retained;
+        Self::evict_terminal_to_cap(&mut g, cap);
+        Some(outcome)
+    }
+
+    /// 待機中の全件を断り、各相手に 60 秒のクールダウンを開始する。
+    pub fn decline_all(&self, now: Instant, now_unix: i64) -> Vec<AskActionOutcome> {
+        let mut g = self.inner.lock().unwrap();
+        Self::expire_due_inner(&mut g, now, now_unix);
+
+        let drained: Vec<(String, String)> = g.pending_by_caller.drain().collect();
+        let until = now + Duration::from_secs(DECLINE_COOLDOWN_SECS);
+        let mut outcomes = Vec::with_capacity(drained.len());
+        for (caller, jid) in drained {
+            g.cooldowns.insert(caller.clone(), until);
+            if let Some(rec) = g.jobs.get_mut(&jid) {
+                if rec.status == AskStatus::Pending {
+                    let waited_ms = now.saturating_duration_since(rec.created_at).as_millis() as u64;
+                    rec.status = AskStatus::Declined;
+                    rec.acted_at_instant = Some(now);
+                    rec.acted_at_unix = Some(now_unix);
+                    rec.waited_ms = Some(waited_ms);
+                    outcomes.push(AskActionOutcome {
+                        job_id: jid,
+                        caller,
+                        status: AskStatus::Declined,
+                        waited_ms,
+                        acted_at_unix: now_unix,
+                        answer_chars: 0,
+                    });
+                }
+            }
+        }
+        let cap = g.max_retained;
+        Self::evict_terminal_to_cap(&mut g, cap);
+        outcomes
+    }
+
+    /// 共有停止またはアプリ終了時に全待機を `Cancelled` へ遷移する（クールダウンは付けない）。
+    pub fn cancel_all_on_stop(&self, now: Instant, now_unix: i64) -> Vec<AskActionOutcome> {
+        let mut g = self.inner.lock().unwrap();
+        Self::expire_due_inner(&mut g, now, now_unix);
+
+        let drained: Vec<(String, String)> = g.pending_by_caller.drain().collect();
+        let mut outcomes = Vec::with_capacity(drained.len());
+        for (caller, jid) in drained {
+            if let Some(rec) = g.jobs.get_mut(&jid) {
+                if rec.status == AskStatus::Pending {
+                    let waited_ms = now.saturating_duration_since(rec.created_at).as_millis() as u64;
+                    rec.status = AskStatus::Cancelled;
+                    rec.acted_at_instant = Some(now);
+                    rec.acted_at_unix = Some(now_unix);
+                    rec.waited_ms = Some(waited_ms);
+                    outcomes.push(AskActionOutcome {
+                        job_id: jid,
+                        caller,
+                        status: AskStatus::Cancelled,
+                        waited_ms,
+                        acted_at_unix: now_unix,
+                        answer_chars: 0,
+                    });
+                }
+            }
+        }
+        let cap = g.max_retained;
+        Self::evict_terminal_to_cap(&mut g, cap);
+        outcomes
     }
 }
 
-/// `timeout_ms` 引数を `[0, MAX_TIMEOUT_MS]` に丸める。省略・負値は既定 55,000 ms。
+/// `timeout_ms` 引数を `[MIN_TIMEOUT_MS, MAX_TIMEOUT_MS]` に丸める。省略・負値は既定 1,800,000 ms (30 分)。
 pub fn clamp_timeout_ms(v: Option<i64>) -> u64 {
     match v {
         None => DEFAULT_TIMEOUT_MS,
         Some(n) if n < 0 => DEFAULT_TIMEOUT_MS,
-        Some(n) => (n as u64).min(MAX_TIMEOUT_MS),
+        Some(n) => (n as u64).clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS),
     }
 }
 
@@ -337,13 +770,50 @@ pub fn build_toast_xml(caller: &str, question: &str) -> String {
 mod tests {
     use super::*;
 
+    const BASE_UNIX: i64 = 1797597000; // 2026-12-18T12:30:00Z = 2026-12-18T21:30:00+09:00
+
     #[test]
-    fn timeout_clamps_to_default_and_max() {
+    fn timeout_clamps_to_default_min_and_max() {
         assert_eq!(clamp_timeout_ms(None), DEFAULT_TIMEOUT_MS);
         assert_eq!(clamp_timeout_ms(Some(-10)), DEFAULT_TIMEOUT_MS);
-        assert_eq!(clamp_timeout_ms(Some(0)), 0);
+        assert_eq!(clamp_timeout_ms(Some(0)), MIN_TIMEOUT_MS);
+        assert_eq!(clamp_timeout_ms(Some(500)), MIN_TIMEOUT_MS);
+        assert_eq!(clamp_timeout_ms(Some(1_000)), 1_000);
         assert_eq!(clamp_timeout_ms(Some(30_000)), 30_000);
-        assert_eq!(clamp_timeout_ms(Some(500_000)), MAX_TIMEOUT_MS);
+        assert_eq!(clamp_timeout_ms(Some(14_400_000)), MAX_TIMEOUT_MS);
+        assert_eq!(clamp_timeout_ms(Some(99_999_999)), MAX_TIMEOUT_MS);
+    }
+
+    #[test]
+    fn iso8601_formatting_supports_positive_negative_and_zero_offsets() {
+        // 1970-01-01T00:00:00Z
+        assert_eq!(format_iso8601_with_offset(0, 0), "1970-01-01T00:00:00+00:00");
+        assert_eq!(format_iso8601_with_offset(0, 540), "1970-01-01T09:00:00+09:00");
+        assert_eq!(format_iso8601_with_offset(0, -300), "1969-12-31T19:00:00-05:00");
+        assert_eq!(format_iso8601_with_offset(0, 330), "1970-01-01T05:30:00+05:30");
+        // 2026-12-18T21:30:00+09:00
+        assert_eq!(
+            format_iso8601_with_offset(BASE_UNIX, 540),
+            "2026-12-18T21:30:00+09:00"
+        );
+        // Leap day: 2024-02-29T23:59:59Z = 1709251199
+        assert_eq!(
+            format_iso8601_with_offset(1_709_251_199, 0),
+            "2024-02-29T23:59:59+00:00"
+        );
+        assert_eq!(
+            format_iso8601_with_offset(1_709_251_199, 540),
+            "2024-03-01T08:59:59+09:00"
+        );
+    }
+
+    #[test]
+    fn job_id_is_16_lowercase_hex_chars_and_unique() {
+        let a = generate_job_id();
+        let b = generate_job_id();
+        assert_eq!(a.len(), 16);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert_ne!(a, b);
     }
 
     #[test]
@@ -365,120 +835,328 @@ mod tests {
     }
 
     #[test]
-    fn queue_orders_oldest_first_and_replaces_same_caller() {
+    fn lifecycle_pending_to_answered_records_acted_at_and_waited_ms() {
         let q = AskQueue::new();
         let t0 = Instant::now();
-        let (id1, rx1) = q.register("alpha", "first".into(), t0).unwrap();
-        let (id2, _rx2) = q.register("beta", "second".into(), t0 + Duration::from_secs(2)).unwrap();
+        let reg = q
+            .register("owner-a", "alpha", "proceed?".into(), 60_000, t0, BASE_UNIX)
+            .unwrap();
+        assert_eq!(reg.timeout_ms, 60_000);
+        assert_eq!(reg.expires_at_unix, BASE_UNIX + 60);
+        assert!(reg.replaced_job_id.is_none());
 
-        let list = q.ordered_pending();
+        // Pending 状態では text / acted_at は None、waited_ms は経過時間
+        let pending = q
+            .get_result("owner-a", &reg.job_id, t0 + Duration::from_millis(1_500), BASE_UNIX + 1)
+            .unwrap();
+        assert_eq!(pending.status, AskStatus::Pending);
+        assert_eq!(pending.text, None);
+        assert_eq!(pending.acted_at_unix, None);
+        assert_eq!(pending.waited_ms, 1_500);
+
+        // 回答すると Answered になり、acted_at と waited_ms が確定する
+        let outcome = q
+            .answer(&reg.job_id, "yes, go ahead", t0 + Duration::from_millis(4_200), BASE_UNIX + 4)
+            .unwrap();
+        assert_eq!(outcome.caller, "alpha");
+        assert_eq!(outcome.status, AskStatus::Answered);
+        assert_eq!(outcome.waited_ms, 4_200);
+        assert_eq!(outcome.acted_at_unix, BASE_UNIX + 4);
+        assert_eq!(outcome.answer_chars, 13);
+
+        // 回答後に ask_result を何度呼んでも同じ確定値が返る
+        let res = q
+            .get_result("owner-a", &reg.job_id, t0 + Duration::from_secs(10), BASE_UNIX + 10)
+            .unwrap();
+        assert_eq!(res.status, AskStatus::Answered);
+        assert_eq!(res.text.as_deref(), Some("yes, go ahead"));
+        assert_eq!(res.acted_at_unix, Some(BASE_UNIX + 4));
+        assert_eq!(res.waited_ms, 4_200);
+        assert_eq!(
+            format_iso8601_with_offset(res.acted_at_unix.unwrap(), 540),
+            "2026-12-18T21:30:04+09:00"
+        );
+        // 二重回答は None
+        assert!(q
+            .answer(&reg.job_id, "duplicate", t0 + Duration::from_secs(11), BASE_UNIX + 11)
+            .is_none());
+    }
+
+    #[test]
+    fn queue_orders_oldest_first_and_replaces_same_caller_as_cancelled() {
+        let q = AskQueue::new();
+        let t0 = Instant::now();
+        let r1 = q
+            .register("owner-a", "alpha", "first".into(), 60_000, t0, BASE_UNIX)
+            .unwrap();
+        let r2 = q
+            .register(
+                "owner-b",
+                "beta",
+                "second".into(),
+                60_000,
+                t0 + Duration::from_secs(2),
+                BASE_UNIX + 2,
+            )
+            .unwrap();
+
+        let list = q.ordered_pending(t0 + Duration::from_secs(3), BASE_UNIX + 3);
         assert_eq!(list.len(), 2);
-        assert_eq!(list[0].id, id1);
+        assert_eq!(list[0].job_id, r1.job_id);
         assert_eq!(list[0].caller, "alpha");
-        assert_eq!(list[1].id, id2);
+        assert_eq!(list[1].job_id, r2.job_id);
         assert_eq!(list[1].caller, "beta");
 
-        // 同じ相手 (alpha) の再 ask は前の待機を Replaced で解放して置き換える
-        let (id3, rx3) = q
-            .register("alpha", "updated".into(), t0 + Duration::from_secs(5))
+        // 同じ相手 (alpha) の再 ask は前の待機を Cancelled にして置き換える
+        let r3 = q
+            .register(
+                "owner-a",
+                "alpha",
+                "updated".into(),
+                60_000,
+                t0 + Duration::from_secs(5),
+                BASE_UNIX + 5,
+            )
             .unwrap();
-        assert_eq!(rx1.try_recv().unwrap(), AskOutcome::Replaced);
+        assert_eq!(r3.replaced_job_id.as_deref(), Some(r1.job_id.as_str()));
+
+        // 旧ジョブは ask_result で cancelled + acted_at 付きで取得できる
+        let old_res = q
+            .get_result("owner-a", &r1.job_id, t0 + Duration::from_secs(6), BASE_UNIX + 6)
+            .unwrap();
+        assert_eq!(old_res.status, AskStatus::Cancelled);
+        assert_eq!(old_res.text, None);
+        assert_eq!(old_res.acted_at_unix, Some(BASE_UNIX + 5));
+        assert_eq!(old_res.waited_ms, 5_000);
 
         // 今は beta が最古 (t0+2s) で先頭になる
-        let list2 = q.ordered_pending();
+        let list2 = q.ordered_pending(t0 + Duration::from_secs(6), BASE_UNIX + 6);
         assert_eq!(list2.len(), 2);
         assert_eq!(list2[0].caller, "beta");
-        assert_eq!(list2[1].id, id3);
+        assert_eq!(list2[1].job_id, r3.job_id);
         assert_eq!(list2[1].question, "updated");
 
-        // 回答すると該当相手へ届く
-        assert_eq!(q.answer(id3, "ok!").as_deref(), Some("alpha"));
-        assert_eq!(rx3.try_recv().unwrap(), AskOutcome::Answered("ok!".into()));
-        assert_eq!(q.ordered_pending().len(), 1);
+        // 新ジョブへ回答すると該当相手へ届く
+        assert!(q
+            .answer(&r3.job_id, "ok!", t0 + Duration::from_secs(7), BASE_UNIX + 7)
+            .is_some());
+        let new_res = q
+            .get_result("owner-a", &r3.job_id, t0 + Duration::from_secs(7), BASE_UNIX + 7)
+            .unwrap();
+        assert_eq!(new_res.status, AskStatus::Answered);
+        assert_eq!(new_res.text.as_deref(), Some("ok!"));
+        assert_eq!(q.ordered_pending(t0 + Duration::from_secs(7), BASE_UNIX + 7).len(), 1);
     }
 
     #[test]
     fn decline_enforces_60s_cooldown_per_caller() {
         let q = AskQueue::new();
         let t0 = Instant::now();
-        let (id1, rx1) = q.register("alpha", "q1".into(), t0).unwrap();
-        let (_id2, _rx2) = q.register("beta", "q2".into(), t0).unwrap();
+        let r1 = q
+            .register("owner-a", "alpha", "q1".into(), 60_000, t0, BASE_UNIX)
+            .unwrap();
+        let _r2 = q
+            .register("owner-b", "beta", "q2".into(), 60_000, t0, BASE_UNIX)
+            .unwrap();
 
-        assert_eq!(q.decline(id1, t0 + Duration::from_secs(1)).as_deref(), Some("alpha"));
-        assert_eq!(rx1.try_recv().unwrap(), AskOutcome::Declined);
+        let dec = q
+            .decline(&r1.job_id, t0 + Duration::from_secs(1), BASE_UNIX + 1)
+            .unwrap();
+        assert_eq!(dec.caller, "alpha");
+        assert_eq!(dec.status, AskStatus::Declined);
+
+        let res = q
+            .get_result("owner-a", &r1.job_id, t0 + Duration::from_secs(2), BASE_UNIX + 2)
+            .unwrap();
+        assert_eq!(res.status, AskStatus::Declined);
+        assert_eq!(res.text, None);
+        assert_eq!(res.acted_at_unix, Some(BASE_UNIX + 1));
 
         // 同じ相手は 60 秒間拒否される
         let err = q
-            .register("alpha", "retry".into(), t0 + Duration::from_secs(10))
+            .register(
+                "owner-a",
+                "alpha",
+                "retry".into(),
+                60_000,
+                t0 + Duration::from_secs(10),
+                BASE_UNIX + 10,
+            )
             .unwrap_err();
         assert!(err > 0 && err <= DECLINE_COOLDOWN_SECS);
 
         // 別の相手は影響されない
         assert!(q
-            .register("gamma", "hello".into(), t0 + Duration::from_secs(10))
+            .register(
+                "owner-c",
+                "gamma",
+                "hello".into(),
+                60_000,
+                t0 + Duration::from_secs(10),
+                BASE_UNIX + 10,
+            )
             .is_ok());
 
         // 60 秒経過後は再登録できる
         assert!(q
-            .register("alpha", "after".into(), t0 + Duration::from_secs(62))
+            .register(
+                "owner-a",
+                "alpha",
+                "after".into(),
+                60_000,
+                t0 + Duration::from_secs(62),
+                BASE_UNIX + 62,
+            )
             .is_ok());
     }
 
     #[test]
-    fn stop_ordering_exposes_sharing_false_and_bumped_epoch_to_waiter() {
-        use std::sync::atomic::{AtomicBool, AtomicU64};
-        use std::sync::Arc;
-
-        let q = Arc::new(AskQueue::new());
-        let sharing = Arc::new(AtomicBool::new(true));
-        let epoch = Arc::new(AtomicU64::new(1));
-        let (_id, rx) = q.register("alpha", "q1".into(), Instant::now()).unwrap();
-
-        let sharing_w = Arc::clone(&sharing);
-        let epoch_w = Arc::clone(&epoch);
-        let waiter = std::thread::spawn(move || {
-            let outcome = rx.recv().unwrap();
-            let observed_sharing = sharing_w.load(Ordering::SeqCst);
-            let observed_epoch = epoch_w.load(Ordering::SeqCst);
-            (outcome, observed_sharing, observed_epoch)
-        });
-
-        // stop_sharing と同じ順序: sharing=false / scope_epoch+1 を先に確定してから解放する
-        sharing.store(false, Ordering::SeqCst);
-        epoch.fetch_add(1, Ordering::SeqCst);
-        let _ = q.cancel_all_on_stop();
-
-        let (outcome, observed_sharing, observed_epoch) = waiter.join().unwrap();
-        assert_eq!(outcome, AskOutcome::SharingStopped);
-        assert!(!observed_sharing);
-        assert_eq!(observed_epoch, 2);
-    }
-
-    #[test]
-    fn cancel_all_on_stop_has_no_cooldown() {
+    fn cancel_all_on_stop_marks_cancelled_with_acted_at_and_no_cooldown() {
         let q = AskQueue::new();
         let t0 = Instant::now();
-        let (_id1, rx1) = q.register("alpha", "q1".into(), t0).unwrap();
-        let callers = q.cancel_all_on_stop();
-        assert_eq!(callers, vec!["alpha".to_string()]);
-        assert_eq!(rx1.try_recv().unwrap(), AskOutcome::SharingStopped);
+        let r1 = q
+            .register("owner-a", "alpha", "q1".into(), 60_000, t0, BASE_UNIX)
+            .unwrap();
+        let outcomes = q.cancel_all_on_stop(t0 + Duration::from_secs(3), BASE_UNIX + 3);
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].job_id, r1.job_id);
+        assert_eq!(outcomes[0].status, AskStatus::Cancelled);
+
+        let res = q
+            .get_result("owner-a", &r1.job_id, t0 + Duration::from_secs(4), BASE_UNIX + 4)
+            .unwrap();
+        assert_eq!(res.status, AskStatus::Cancelled);
+        assert_eq!(res.text, None);
+        assert_eq!(res.acted_at_unix, Some(BASE_UNIX + 3));
+        assert_eq!(res.waited_ms, 3_000);
+
         // 共有停止での中断はクールダウンを付けない
         assert!(q
-            .register("alpha", "again".into(), t0 + Duration::from_secs(1))
+            .register(
+                "owner-a",
+                "alpha",
+                "again".into(),
+                60_000,
+                t0 + Duration::from_secs(4),
+                BASE_UNIX + 4,
+            )
             .is_ok());
     }
 
     #[test]
-    fn remove_if_id_prevents_aba_after_replace() {
+    fn expiration_transitions_lazily_and_notifies_expire_due_once() {
         let q = AskQueue::new();
         let t0 = Instant::now();
-        let (old_id, _rx1) = q.register("alpha", "old".into(), t0).unwrap();
-        let (new_id, _rx2) = q.register("alpha", "new".into(), t0).unwrap();
-        assert!(q.remove_if_id(old_id).is_none());
-        assert_eq!(q.ordered_pending().len(), 1);
-        assert_eq!(q.ordered_pending()[0].id, new_id);
-        assert_eq!(q.remove_if_id(new_id).as_deref(), Some("alpha"));
-        assert!(q.ordered_pending().is_empty());
+        let r1 = q
+            .register("owner-a", "alpha", "time?".into(), 5_000, t0, BASE_UNIX)
+            .unwrap();
+
+        // 期限前は Pending
+        assert!(q
+            .expire_due(t0 + Duration::from_secs(4), BASE_UNIX + 4)
+            .is_empty());
+        assert_eq!(
+            q.inspect_job(&r1.job_id, t0 + Duration::from_secs(4), BASE_UNIX + 4),
+            AskJobState::Pending(PendingAskSummary {
+                job_id: r1.job_id.clone(),
+                caller: "alpha".into(),
+                question: "time?".into(),
+                created_at: t0,
+                deadline: t0 + Duration::from_secs(5),
+                expires_at_unix: BASE_UNIX + 5,
+            })
+        );
+
+        // get_result が先に遅延期限切れを起こしても、直後の expire_due が通知を取りこぼさない
+        let res = q
+            .get_result("owner-a", &r1.job_id, t0 + Duration::from_secs(6), BASE_UNIX + 6)
+            .unwrap();
+        assert_eq!(res.status, AskStatus::Expired);
+        assert_eq!(res.text, None);
+        assert_eq!(res.acted_at_unix, Some(BASE_UNIX + 6));
+        assert_eq!(res.waited_ms, 6_000);
+
+        let expired = q.expire_due(t0 + Duration::from_secs(6), BASE_UNIX + 6);
+        assert_eq!(expired.len(), 1);
+        assert_eq!(expired[0].job_id, r1.job_id);
+        assert_eq!(expired[0].caller, "alpha");
+
+        // 2 回目の expire_due では重複通知しない
+        assert!(q
+            .expire_due(t0 + Duration::from_secs(7), BASE_UNIX + 7)
+            .is_empty());
+
+        // 期限切れ後は回答も拒否も受け付けない
+        assert!(q
+            .answer(&r1.job_id, "late", t0 + Duration::from_secs(7), BASE_UNIX + 7)
+            .is_none());
+        assert!(q
+            .decline(&r1.job_id, t0 + Duration::from_secs(7), BASE_UNIX + 7)
+            .is_none());
+        assert_eq!(
+            q.inspect_job(&r1.job_id, t0 + Duration::from_secs(7), BASE_UNIX + 7),
+            AskJobState::Terminal {
+                caller: "alpha".into(),
+                status: AskStatus::Expired,
+            }
+        );
+    }
+
+    #[test]
+    fn owner_isolation_hides_other_callers_jobs() {
+        let q = AskQueue::new();
+        let t0 = Instant::now();
+        let reg = q
+            .register("key:owner-1", "alpha", "secret".into(), 60_000, t0, BASE_UNIX)
+            .unwrap();
+        assert!(q.get_result("key:owner-1", &reg.job_id, t0, BASE_UNIX).is_some());
+        assert!(q.get_result("key:owner-2", &reg.job_id, t0, BASE_UNIX).is_none());
+        assert!(q.get_result("bearer:owner-1", &reg.job_id, t0, BASE_UNIX).is_none());
+        assert!(q.get_result("key:owner-1", "nonexistent", t0, BASE_UNIX).is_none());
+    }
+
+    #[test]
+    fn retention_ttl_and_capacity_eviction_preserve_pending_jobs() {
+        // TTL 退避テスト
+        let q_ttl = AskQueue::with_retention(8, 30);
+        let t0 = Instant::now();
+        let r1 = q_ttl
+            .register("owner-a", "alpha", "q1".into(), 60_000, t0, BASE_UNIX)
+            .unwrap();
+        q_ttl
+            .answer(&r1.job_id, "done", t0 + Duration::from_secs(2), BASE_UNIX + 2)
+            .unwrap();
+        // 完了から 29 秒後はまだ残っている
+        assert!(q_ttl
+            .get_result("owner-a", &r1.job_id, t0 + Duration::from_secs(31), BASE_UNIX + 31)
+            .is_some());
+        // 完了から 30 秒後は TTL で消える
+        assert!(q_ttl
+            .get_result("owner-a", &r1.job_id, t0 + Duration::from_secs(32), BASE_UNIX + 32)
+            .is_none());
+
+        // 容量退避テスト (max_retained = 3): Pending は退避せず、最古の終端ジョブだけ退避する
+        let q_cap = AskQueue::with_retention(3, 1_800);
+        let p1 = q_cap
+            .register("owner-a", "c1", "pending-1".into(), 60_000, t0, BASE_UNIX)
+            .unwrap();
+        let t1 = q_cap
+            .register("owner-b", "c2", "term-1".into(), 60_000, t0, BASE_UNIX)
+            .unwrap();
+        q_cap.answer(&t1.job_id, "a1", t0, BASE_UNIX).unwrap();
+        let t2 = q_cap
+            .register("owner-c", "c3", "term-2".into(), 60_000, t0, BASE_UNIX)
+            .unwrap();
+        q_cap.answer(&t2.job_id, "a2", t0, BASE_UNIX).unwrap();
+
+        // 4 件目を登録すると、最古の終端ジョブ t1 が退避され、Pending の p1 は残る
+        let p2 = q_cap
+            .register("owner-d", "c4", "pending-2".into(), 60_000, t0, BASE_UNIX)
+            .unwrap();
+        assert!(q_cap.get_result("owner-a", &p1.job_id, t0, BASE_UNIX).is_some());
+        assert!(q_cap.get_result("owner-b", &t1.job_id, t0, BASE_UNIX).is_none());
+        assert!(q_cap.get_result("owner-c", &t2.job_id, t0, BASE_UNIX).is_some());
+        assert!(q_cap.get_result("owner-d", &p2.job_id, t0, BASE_UNIX).is_some());
     }
 
     #[test]

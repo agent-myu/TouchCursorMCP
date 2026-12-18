@@ -151,7 +151,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             0
         }
         WM_APP_ASK_OPEN => {
-            open_ask_dialog(hwnd, None);
+            handle_ask_open(hwnd);
             0
         }
         WM_APP_PIN_CLEAR => {
@@ -329,6 +329,8 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                         set_status(hwnd, &msg);
                     }
                 }
+                // F18: 非同期 ask の期限切れを 1 秒間隔で反映 (callout 終了・入力窓更新)
+                poll_ask_expirations(hwnd);
                 // トレイの状態表示 (待機/共有中/エラー) を追随
                 // させる (単独モードで登録されているときだけ)
                 tray_sync(hwnd);
@@ -1014,8 +1016,21 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             let _ = shared().release_pressed_buttons();
             // 稼働中の mcp-shell ワーカーも終了時に確実に停止する
             shared().shell_manager.kill_all();
-            // F18: 終了時も待機中の ask ポーリングを解放し、入力窓を閉じる
-            let _ = shared().ask_queue.cancel_all_on_stop();
+            // F18: 終了時も待機中の ask ジョブを cancelled へ遷移し、入力窓を閉じる
+            let cancelled = shared()
+                .ask_queue
+                .cancel_all_on_stop(std::time::Instant::now(), now_unix_secs());
+            let tz_offset = win32::local_utc_offset_minutes();
+            for outcome in cancelled {
+                let acted_at = touchcursor_mcp::ask::format_iso8601_with_offset(
+                    outcome.acted_at_unix,
+                    tz_offset,
+                );
+                log_line(&format!(
+                    "ask: cancelled {} on exit (job_id={}, waited {} ms, acted_at={})",
+                    outcome.caller, outcome.job_id, outcome.waited_ms, acted_at
+                ));
+            }
             close_ask_dialog();
             close_all_ask_callouts();
             // トレイ起動等で独立表示中のコマンド設定窓も終了時に確実に破棄する

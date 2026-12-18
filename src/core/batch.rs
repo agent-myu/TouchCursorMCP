@@ -59,6 +59,8 @@ mod tests {
             "ui_text",
             "callout",
             "get_pins",
+            "ask",
+            "ask_result",
             "batch",
             "exec",
             "exec_result",

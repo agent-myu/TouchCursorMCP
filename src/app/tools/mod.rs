@@ -134,7 +134,8 @@ pub fn call_tool(
         "exec" => shell_tools::tool_exec(shared, caller, name, args),
         "exec_result" => shell_tools::tool_exec_result(shared, caller, name, args),
         "exec_cancel" => shell_tools::tool_exec_cancel(shared, caller, name, args),
-        _ => call_tool_inner(shared, name, args),
+        "ask_result" => ask_tools::tool_ask_result(shared, caller, name, args),
+        _ => call_tool_inner(shared, caller, name, args),
     };
     if let Some(obj) = result.as_object_mut() {
         obj.insert(
@@ -157,7 +158,7 @@ pub(super) fn arg_i(args: &serde_json::Value, key: &str) -> Option<i32> {
         .and_then(|v| i32::try_from(v).ok())
 }
 
-pub(super) fn call_tool_inner(shared: &Shared, name: &str, args: &serde_json::Value) -> serde_json::Value {
+pub(super) fn call_tool_inner(shared: &Shared, caller: &crate::server::Caller, name: &str, args: &serde_json::Value) -> serde_json::Value {
 // mouse_up は例外扱い: TouchCursorMCPが mouse_down で押したままの
 // ボタンは、共有が止まっていても・共有範囲の外でも必ず離せる。
 // 離す操作は安全側であり、弾くとボタンが押されたまま残る
@@ -229,10 +230,10 @@ if name == "mouse_up" {
         "ui_text" => uia_tools::tool_ui_text(shared, &scope, name, args),
         "callout" => overlay_tools::tool_callout(shared, &scope, name, args),
         "get_pins" => overlay_tools::tool_get_pins(shared, &scope, name, args),
-        "ask" => ask_tools::tool_ask(shared, &scope, name, args),
+        "ask" => ask_tools::tool_ask(shared, caller, &scope, name, args),
         "clipboard_read" => misc::tool_clipboard_read(shared, &scope, name, args),
         "clipboard_write" => misc::tool_clipboard_write(shared, &scope, name, args),
-        "batch" => misc::tool_batch(shared, &scope, name, args),
+        "batch" => misc::tool_batch(shared, caller, &scope, name, args),
         _ => err_logged(name, format!("unknown tool: {}", name)),
     }
 }
@@ -291,18 +292,26 @@ pub fn tools_list(shared: &Shared, caller: &crate::server::Caller) -> serde_json
              "inputSchema": s(serde_json::json!({"ops": {"type": "array", "items": {"type": "object", "properties": {"tool": {"type": "string"}, "args": {"type": "object"}}, "required": ["tool"]}}}), serde_json::json!(["ops"]))}
         ]
     });
-    // F18: ask は共有中のときだけ tools/list に出す (使えないツールの説明を毎ターン送らない)
-    if shared.sharing.load(std::sync::atomic::Ordering::SeqCst) {
-        if let Some(arr) = val.get_mut("tools").and_then(|v| v.as_array_mut()) {
+    // F18: ask は共有中のときだけ tools/list に出し、ask_result は共有停止後も
+    // cancelled / answered 結果を取れるよう常に出す
+    if let Some(arr) = val.get_mut("tools").and_then(|v| v.as_array_mut()) {
+        if shared.sharing.load(std::sync::atomic::Ordering::SeqCst) {
             arr.push(serde_json::json!({
                 "name": "ask",
-                "description": "Ask the owner a question or wait for owner input via long polling (available only while sharing). Optional question (max 1000 chars; omit or leave empty to simply wait for owner input). timeout_ms defaults to 55000 (55s) and is capped at 120000 (120s). Note: your MCP client's own request timeout may expire sooner, so use a shorter timeout_ms and re-poll on timeout. Returns {status: \"answered\" | \"timeout\" | \"declined\", text, waited_ms} (timeout is a normal response, not an error). Each caller has at most one pending ask (calling again replaces the previous wait). After being declined, further asks from the same caller are rejected for 60 seconds. Stopping sharing interrupts any pending ask immediately.",
+                "description": "Register an asynchronous question or input request for the owner and return immediately with {job_id, status: \"pending\", timeout_ms, expires_at} (available only while sharing). Poll ask_result {job_id} to retrieve the outcome. Optional question (max 1000 chars; omit or leave empty to simply wait for owner input). timeout_ms defaults to 1800000 (30 min), min 1000 (1s), max 14400000 (4 hours). Shows a bottom-right callout and Windows toast notification; the owner clicks to open the reply dialog. Each caller has at most one pending ask (calling again replaces the previous pending ask, marking the old job cancelled). After being declined, further asks from the same caller are rejected for 60 seconds. Stopping sharing cancels any pending ask immediately.",
                 "inputSchema": s(serde_json::json!({
                     "question": {"type": "string"},
                     "timeout_ms": {"type": "integer"}
                 }), serde_json::json!([]))
             }));
         }
+        arr.push(serde_json::json!({
+            "name": "ask_result",
+            "description": "Fetch the status and owner reply for a previously registered ask by job_id (available even after sharing stops so you can observe cancelled/answered outcomes). Returns {job_id, status: \"pending\" | \"answered\" | \"declined\" | \"expired\" | \"cancelled\", text, acted_at, waited_ms}. text is present only on \"answered\" (null otherwise); acted_at is an ISO 8601 timestamp with local timezone offset on all terminal states (null while pending). Completed results are retained for 30 minutes (up to 64 jobs) and are scoped to the caller that created them.",
+            "inputSchema": s(serde_json::json!({
+                "job_id": {"type": "string"}
+            }), serde_json::json!(["job_id"]))
+        }));
     }
     if let crate::server::Caller::Bearer { shell_user: Some(target), .. } = caller {
             shared.shell_manager.reload_config_if_changed();

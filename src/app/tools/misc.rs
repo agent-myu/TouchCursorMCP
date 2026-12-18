@@ -69,7 +69,7 @@ pub(super) fn tool_clipboard_write(shared: &Shared, _scope: &str, name: &str, ar
     }
 }
 
-pub(super) fn tool_batch(shared: &Shared, _scope: &str, name: &str, args: &serde_json::Value) -> serde_json::Value {
+pub(super) fn tool_batch(shared: &Shared, caller: &crate::server::Caller, _scope: &str, name: &str, args: &serde_json::Value) -> serde_json::Value {
     // 入力系ツールだけを 1 回の呼び出しで順に実行する。
     // 各 op の実行はこの call_tool 自身を再帰で通すので、共有
     // ゲート・scope チェック・アクションログは単体呼び出しと
@@ -109,7 +109,7 @@ pub(super) fn tool_batch(shared: &Shared, _scope: &str, name: &str, args: &serde
             }
             None => {
                 let op_args = op.get("args").cloned().unwrap_or(serde_json::json!({}));
-                let r = super::call_tool_inner(shared, op_name, &op_args);
+                let r = super::call_tool_inner(shared, caller, op_name, &op_args);
                 let text = r
                     .get("content")
                     .and_then(|c| c.get(0))
