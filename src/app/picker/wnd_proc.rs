@@ -147,7 +147,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             0
         }
         WM_APP_ASK_SYNC => {
-            handle_ask_sync(hwnd);
+            handle_ask_sync();
             0
         }
         WM_APP_ASK_OPEN => {

@@ -112,14 +112,14 @@ unsafe extern "system" fn ask_reply_edit_proc(
     }
 }
 
-/// WM_APP_ASK_SYNC のハンドラ: キューからのイベントを処理し、入力窓と通知を同期する
-pub(super) unsafe fn handle_ask_sync(main_hwnd: Hwnd) {
+/// WM_APP_ASK_SYNC のハンドラ: キューからのイベントを処理し、通知と既存入力窓を同期する。
+/// 到着時は callout 風表示と Windows トースト通知のみを出し、入力窓は callout / トーストの
+/// クリックで開く（既に入力窓が開いている場合のみ一覧を同期更新する）。
+pub(super) unsafe fn handle_ask_sync() {
     let events = take_ask_ui_events();
-    let mut newly_arrived = false;
     for ev in events {
         match ev {
             AskUiEvent::Arrived { caller, question } => {
-                newly_arrived = true;
                 show_ask_callout(&caller, &question);
                 win32::show_ask_toast(&caller, &question);
             }
@@ -130,17 +130,14 @@ pub(super) unsafe fn handle_ask_sync(main_hwnd: Hwnd) {
         }
     }
     let dlg = *ASK_HWND.lock().unwrap();
-    let pending = shared().ask_queue.ordered_pending();
-    if pending.is_empty() {
-        if dlg != 0 {
-            DestroyWindow(dlg);
-        }
+    if dlg == 0 {
         return;
     }
-    if dlg != 0 {
+    let pending = shared().ask_queue.ordered_pending();
+    if pending.is_empty() {
+        DestroyWindow(dlg);
+    } else {
         sync_ask_dialog(dlg, None);
-    } else if newly_arrived {
-        open_ask_dialog(main_hwnd, None);
     }
 }
 
