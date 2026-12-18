@@ -47,9 +47,13 @@ unsafe fn close_callout_pair(hwnd: Hwnd) {
 
 /// 吹き出し窓の大きさ (テキストは折り返し)
 /// 吹き出しサイズは文字数から自動決定 (短文は小さく)
-fn callout_size(text: &str) -> (i32, i32) {
+fn callout_size(label: &str, text: &str) -> (i32, i32) {
     let n = text.chars().count() as i32;
-    let w = (px(160) + n * px(8)).clamp(px(200), px(400));
+    let ln = label.chars().count() as i32;
+    let text_w = px(160) + n * px(8);
+    // ラベル行は左余白 10px + 右の × ボタン領域 28px を除いた幅に収める
+    let label_w = px(48) + ln * px(13);
+    let w = text_w.max(label_w).clamp(px(200), px(400));
     let lines = ((n * px(13)) / (w - px(20))).max(1) + 1;
     let h = px(44) + lines * px(20);
     (w, h.clamp(px(80), px(180)))
@@ -91,7 +95,7 @@ pub(in crate::picker) unsafe fn show_ask_callout(caller: &str, question: &str) {
         h: 0,
         text: touchcursor_mcp::ask::format_ask_callout_text(question),
         duration_ms: 0,
-        label: caller.to_string(),
+        label: touchcursor_mcp::ask::format_ask_callout_label(caller),
         anchor_hwnd: None,
     };
     show_callout_inner(req, Some(caller.to_string()));
@@ -142,7 +146,7 @@ unsafe fn show_callout_inner(req: CalloutRequest, ask_caller: Option<String>) {
         if old_f != 0 { DestroyWindow(old_f); }
     }
     // 吹き出しは対象の右下、画面端では左/上へ寄せる簡易配置
-    let (cw, ch) = callout_size(&req.text);
+    let (cw, ch) = callout_size(&display_label, &req.text);
     // 仮想画面 (マルチモニタ・負座標対応)
     let vx = GetSystemMetrics(76); // SM_XVIRTUALSCREEN
     let vy = GetSystemMetrics(77);
@@ -316,12 +320,13 @@ pub(in crate::picker) unsafe extern "system" fn callout_proc(hwnd: Hwnd, msg: u3
             let font = *FONT.lock().unwrap();
             let old_font = if font != 0 { SelectObject(hdc, font) } else { 0 };
             SetBkMode(hdc, 1);
-            // 呼び出し元の名前ラベル (なりすまし防止。空なら myu)
+            // 呼び出し元の名前ラベル (なりすまし防止。空なら agent)
             SetTextColor(hdc, *shared().callout_color.lock().unwrap());
             let mut lr = win32::Rect { left: px(10), top: px(6), right: rc.right - px(28), bottom: px(24) };
             let (lbl, _, _) = CALLOUT_DATA.lock().unwrap().get(&hwnd).cloned().unwrap_or_default();
             let label = wide(if lbl.is_empty() { "agent" } else { &lbl });
-            DrawTextW(hdc, label.as_ptr(), -1, &mut lr, 0);
+            // DT_SINGLELINE | DT_END_ELLIPSIS
+            DrawTextW(hdc, label.as_ptr(), -1, &mut lr, 0x0020 | 0x8000);
             SetTextColor(hdc, *shared().callout_text.lock().unwrap());
             let text = CALLOUT_DATA.lock().unwrap().get(&hwnd).map(|d| d.1.clone()).unwrap_or_default();
             let mut tr = win32::Rect { left: px(10), top: px(26), right: rc.right - px(10), bottom: rc.bottom - px(8) };

@@ -289,13 +289,18 @@ pub fn truncate_preview(s: &str, max_chars: usize) -> String {
     }
 }
 
-/// 右下 callout 風表示の本文 (120 文字以内) を組み立てる。
+/// 右下 callout 風表示の名前ラベル (`<caller>（クリックして返信）`) を組み立てる。
+pub fn format_ask_callout_label(caller: &str) -> String {
+    format!("{}（クリックして返信）", normalize_caller_label(caller))
+}
+
+/// 右下 callout 風表示の本文 (質問プレビュー、空なら案内文) を組み立てる。
 pub fn format_ask_callout_text(question: &str) -> String {
-    let preview = truncate_preview(question, 90);
+    let preview = truncate_preview(question, 110);
     if preview.is_empty() {
-        "入力を待っています（クリックして返信）".to_string()
+        "入力を待っています".to_string()
     } else {
-        format!("{}（クリックして返信）", preview)
+        preview
     }
 }
 
@@ -472,5 +477,23 @@ mod tests {
         let empty_xml = build_toast_xml("", "");
         assert!(empty_xml.contains("agent からの問いかけ"));
         assert!(empty_xml.contains("入力を待っています"));
+    }
+
+    #[test]
+    fn ask_callout_label_places_reply_hint_after_caller_and_keeps_body_clean() {
+        assert_eq!(format_ask_callout_label(""), "agent（クリックして返信）");
+        assert_eq!(format_ask_callout_label("  "), "agent（クリックして返信）");
+        assert_eq!(
+            format_ask_callout_label("worker-1"),
+            "worker-1（クリックして返信）"
+        );
+
+        assert_eq!(format_ask_callout_text(""), "入力を待っています");
+        assert_eq!(format_ask_callout_text("確認してもよい？"), "確認してもよい？");
+        assert!(!format_ask_callout_text("確認してもよい？").contains("クリックして返信"));
+        let long_q = "あ".repeat(130);
+        let preview = format_ask_callout_text(&long_q);
+        assert_eq!(preview.chars().count(), 110);
+        assert!(preview.ends_with('…'));
     }
 }
