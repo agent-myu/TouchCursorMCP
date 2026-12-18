@@ -225,3 +225,87 @@ pub(super) unsafe fn apply_icon_font(ctrl: Hwnd, size_px: i32) {
     );
     SendMessageW(ctrl, WM_SETFONT, f as usize, 1);
 }
+
+pub(super) const CB_GETLBTEXT: u32 = 0x0148;
+pub(super) const CB_GETLBTEXTLEN: u32 = 0x0149;
+pub(super) const CB_SETITEMHEIGHT: u32 = 0x0153;
+pub(super) const CBS_OWNERDRAWFIXED: u32 = 0x0010;
+pub(super) const CBS_HASSTRINGS: u32 = 0x0200;
+
+pub(super) const LB_GETTEXT: u32 = 0x0189;
+pub(super) const LB_GETTEXTLEN: u32 = 0x018A;
+pub(super) const LB_SETITEMHEIGHT: u32 = 0x01A0;
+pub(super) const LBS_OWNERDRAWFIXED: u32 = 0x0010;
+pub(super) const LBS_HASSTRINGS: u32 = 0x0040;
+
+/// ダークテーマでの選択中項目「白地に白文字」と白帯を防ぐため、
+/// ComboBox / ListBox の項目をオーナードローで描く共通ヘルパー (#35)。
+unsafe fn draw_ownerdraw_list_item(dis: &DrawItemStruct, msg_get_len: u32, msg_get_text: u32) {
+    if dis.item_id == u32::MAX {
+        return;
+    }
+    let dark = system_dark_mode();
+    let (theme_bg, theme_text) = *THEME_COLORS.lock().unwrap();
+    let selected = (dis.item_state & 0x0001) != 0; // ODS_SELECTED
+    let disabled = (dis.item_state & 0x0004) != 0; // ODS_DISABLED
+    let bg = if dark {
+        if selected { 0x0058_5858 } else { theme_bg }
+    } else if selected {
+        0x00D7_7800 // #0078D7 (BGR)
+    } else {
+        theme_bg
+    };
+    let fg = if disabled {
+        if dark { 0x0088_8888 } else { 0x0080_8080 }
+    } else if !dark && selected {
+        0x00FF_FFFF
+    } else {
+        theme_text
+    };
+    let brush = CreateSolidBrush(bg);
+    FillRect(dis.hdc, &dis.rc_item, brush);
+    DeleteObject(brush);
+
+    let len = SendMessageW(dis.hwnd_item, msg_get_len, dis.item_id as usize, 0);
+    if len > 0 && len < 1024 {
+        let mut buf = vec![0u16; len as usize + 1];
+        let got = SendMessageW(
+            dis.hwnd_item,
+            msg_get_text,
+            dis.item_id as usize,
+            buf.as_mut_ptr() as isize,
+        );
+        if got > 0 {
+            use windows::Win32::Foundation::RECT;
+            use windows::Win32::Graphics::Gdi::{
+                DrawTextW, SetBkMode, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, HDC,
+                TRANSPARENT,
+            };
+            let hdc = HDC(dis.hdc as *mut std::ffi::c_void);
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(dis.hdc, fg);
+            let mut rc = RECT {
+                left: dis.rc_item.left + px(6),
+                top: dis.rc_item.top,
+                right: dis.rc_item.right - px(4),
+                bottom: dis.rc_item.bottom,
+            };
+            DrawTextW(
+                hdc,
+                &mut buf[..got as usize],
+                &mut rc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+        }
+    }
+}
+
+/// オーナードロー ComboBox (`CBS_OWNERDRAWFIXED | CBS_HASSTRINGS`) の項目を描画する。
+pub(super) unsafe fn draw_combobox_item(dis: &DrawItemStruct) {
+    draw_ownerdraw_list_item(dis, CB_GETLBTEXTLEN, CB_GETLBTEXT);
+}
+
+/// オーナードロー ListBox (`LBS_OWNERDRAWFIXED | LBS_HASSTRINGS`) の項目を描画する。
+pub(super) unsafe fn draw_listbox_item(dis: &DrawItemStruct) {
+    draw_ownerdraw_list_item(dis, LB_GETTEXTLEN, LB_GETTEXT);
+}

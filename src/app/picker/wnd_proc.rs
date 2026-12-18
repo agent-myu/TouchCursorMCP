@@ -380,12 +380,23 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
             0
         }
         WM_DRAWITEM => {
-            // 枠色スウォッチ (オーナードロー) の描画
-            let dis = &*(l as *const DrawItemStruct);
-            let idx = dis.ctl_id as i32 - ID_SWATCH_BASE;
-            if idx >= 0 {
-                if let Some(&color) = FRAME_PRESETS.get(idx as usize) {
-                    draw_swatch(dis, color);
+            if l != 0 {
+                let dis = &*(l as *const DrawItemStruct);
+                let id = dis.ctl_id as i32;
+                if matches!(id, ID_LIST | ID_MONITOR_LIST | ID_KEY_LIST | ID_NAMED_LIST) {
+                    draw_listbox_item(dis);
+                    return 1;
+                }
+                if id == ID_AUTH_BIND_EDIT {
+                    draw_combobox_item(dis);
+                    return 1;
+                }
+                // 枠色スウォッチ (オーナードロー) の描画
+                let idx = id - ID_SWATCH_BASE;
+                if idx >= 0 {
+                    if let Some(&color) = FRAME_PRESETS.get(idx as usize) {
+                        draw_swatch(dis, color);
+                    }
                 }
             }
             1

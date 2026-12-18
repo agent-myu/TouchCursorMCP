@@ -209,9 +209,12 @@ pub(super) unsafe fn build_share_tab(hwnd: Hwnd, shared: &Arc<Shared>) {
     child(hwnd, "BUTTON", "範囲選択", 0x00000009, 204, 108, 96, 22, ID_RADIO_REGION);
     child(hwnd, "BUTTON", "モニタ", 0x00000009, 304, 108, 80, 22, ID_RADIO_MONITOR);
     // 一覧は高さ 100 (約5行)。空いた分に吹き出し設定を置く
-    child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 134, 368, 100, ID_LIST);
+    let lb_style = 0x0001 | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | 0x00800000 | 0x00200000;
+    let win_list = child(hwnd, "LISTBOX", "", lb_style, 16, 134, 368, 100, ID_LIST);
+    SendMessageW(win_list, LB_SETITEMHEIGHT, 0, px(20) as isize);
     // モニタリストは窓リストと同じ場所に重ね、モードで出し分ける
-    child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 134, 368, 100, ID_MONITOR_LIST);
+    let mon_list = child(hwnd, "LISTBOX", "", lb_style, 16, 134, 368, 100, ID_MONITOR_LIST);
+    SendMessageW(mon_list, LB_SETITEMHEIGHT, 0, px(20) as isize);
     child(hwnd, "STATIC", "範囲: 未選択", 0, 16, 242, 140, 20, ID_REGION_LABEL);
     child(hwnd, "BUTTON", "範囲選択", 0, 164, 238, 104, 28, ID_REGION_SELECT);
     child(hwnd, "BUTTON", "ピンを追加", 0, 276, 238, 108, 28, ID_PIN_ADD_SHARE);
@@ -272,14 +275,16 @@ pub(super) unsafe fn build_auth_tab(hwnd: Hwnd) {
     // IP は編集可能なプルダウン (CBS_DROPDOWN)。候補は
     // 0.0.0.0 / 127.0.0.1 / この PC の実 IP。高さは
     // ドロップダウンを開いたときの分
-    child(hwnd, "COMBOBOX", "", 0x00000002 | 0x00000040 | 0x00200000, 216, 110, 110, 132, ID_AUTH_BIND_EDIT);
+    let bind_combo = child(hwnd, "COMBOBOX", "", 0x00000002 | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | 0x00000040 | 0x00200000, 216, 110, 110, 132, ID_AUTH_BIND_EDIT);
+    SendMessageW(bind_combo, CB_SETITEMHEIGHT, 0, px(20) as isize);
     child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 332, 110, 52, 22, ID_AUTH_PORT_EDIT);
     child(hwnd, "BUTTON", "ペアリングを受け付ける", 0, 60, 140, 200, 28, ID_PAIR);
     child(hwnd, "BUTTON", "再起動して反映", 0, 268, 140, 116, 28, ID_AUTH_RESTART);
     // 登録鍵の管理 (失効): 一覧はフィンガープリント表示で、
     // 選んだ鍵をその場で削除できる
     child(hwnd, "STATIC", "登録済み鍵", 0, 16, 184, 200, 20, ID_KEY_LABEL);
-    child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 208, 260, 86, ID_KEY_LIST);
+    let key_list = child(hwnd, "LISTBOX", "", 0x0001 | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | 0x00800000 | 0x00200000, 16, 208, 260, 86, ID_KEY_LIST);
+    SendMessageW(key_list, LB_SETITEMHEIGHT, 0, px(20) as isize);
     child(hwnd, "BUTTON", "選択した鍵を\n削除", 0x00002000, 284, 208, 100, 41, ID_KEY_DELETE); // BS_MULTILINE
     // 手動登録 (C6): tailnet 外クライアント向け。OpenSSH 行
     // でも生 base64 でも可、名前は任意 (コメントが初期値)
@@ -309,7 +314,8 @@ pub(super) unsafe fn build_public_tab(hwnd: Hwnd) {
     child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 88, 166, 64, 22, ID_PUB_PORT_EDIT); // ES_NUMBER | WS_BORDER
     child(hwnd, "BUTTON", "再起動して反映", 0, 254, 166, 130, 28, ID_PUB_RESTART);
     child(hwnd, "STATIC", "名前付きトークン", 0, 16, 206, 200, 20, ID_NAMED_LABEL);
-    child(hwnd, "LISTBOX", "", 0x0001 | 0x00800000 | 0x00200000, 16, 228, 260, 158, ID_NAMED_LIST);
+    let named_list = child(hwnd, "LISTBOX", "", 0x0001 | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | 0x00800000 | 0x00200000, 16, 228, 260, 158, ID_NAMED_LIST);
+    SendMessageW(named_list, LB_SETITEMHEIGHT, 0, px(20) as isize);
     child(hwnd, "BUTTON", "選択を削除", 0, 284, 228, 100, 28, ID_NAMED_DELETE);
     let named_name_edit = child(hwnd, "EDIT", "", 0x00000080 | 0x00800000, 16, 404, 240, 22, ID_NAMED_NAME);
     // EM_SETCUEBANNER: 認証タブの名前欄と同じ薄文字 (こちらは必須)

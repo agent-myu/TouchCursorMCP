@@ -139,12 +139,9 @@ const CB_ADDSTRING: u32 = 0x0143;
 const CB_RESETCONTENT: u32 = 0x014B;
 const CB_GETCURSEL: u32 = 0x0147;
 const CB_SETCURSEL: u32 = 0x014E;
-const CB_GETLBTEXT: u32 = 0x0148;
-const CB_GETLBTEXTLEN: u32 = 0x0149;
-const CB_SETITEMHEIGHT: u32 = 0x0153;
 const CBN_SELCHANGE: u16 = 1;
 // CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL (#35)
-const SHELL_COMBO_STYLE: u32 = 0x0003 | 0x0010 | 0x0200 | 0x00200000;
+const SHELL_COMBO_STYLE: u32 = 0x0003 | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | 0x00200000;
 
 const LVM_SETEXTENDEDLISTVIEWSTYLE: u32 = 0x1036;
 const LVM_SETITEMSTATE: u32 = 0x102B;
@@ -228,67 +225,6 @@ unsafe fn lv_select_row(lv: Hwnd, idx: usize) {
 }
 
 
-/// ダークテーマでの選択中項目「白地に白文字」と白帯を防ぐため、
-/// コマンド設定窓の 3 つのコンボボックスをオーナードローで描く (#35)。
-unsafe fn draw_shell_combobox_item(dis: &DrawItemStruct) {
-    if dis.item_id == u32::MAX {
-        return;
-    }
-    let dark = system_dark_mode();
-    let (theme_bg, theme_text) = *THEME_COLORS.lock().unwrap();
-    let selected = (dis.item_state & 0x0001) != 0; // ODS_SELECTED
-    let disabled = (dis.item_state & 0x0004) != 0; // ODS_DISABLED
-    let bg = if dark {
-        if selected { 0x0058_5858 } else { theme_bg }
-    } else if selected {
-        0x00D7_7800 // #0078D7 (BGR)
-    } else {
-        theme_bg
-    };
-    let fg = if disabled {
-        if dark { 0x0088_8888 } else { 0x0080_8080 }
-    } else if !dark && selected {
-        0x00FF_FFFF
-    } else {
-        theme_text
-    };
-    let brush = CreateSolidBrush(bg);
-    FillRect(dis.hdc, &dis.rc_item, brush);
-    DeleteObject(brush);
-
-    let len = SendMessageW(dis.hwnd_item, CB_GETLBTEXTLEN, dis.item_id as usize, 0);
-    if len > 0 && len < 1024 {
-        let mut buf = vec![0u16; len as usize + 1];
-        let got = SendMessageW(
-            dis.hwnd_item,
-            CB_GETLBTEXT,
-            dis.item_id as usize,
-            buf.as_mut_ptr() as isize,
-        );
-        if got > 0 {
-            use windows::Win32::Foundation::RECT;
-            use windows::Win32::Graphics::Gdi::{
-                DrawTextW, SetBkMode, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, HDC,
-                TRANSPARENT,
-            };
-            let hdc = HDC(dis.hdc as *mut std::ffi::c_void);
-            SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(dis.hdc, fg);
-            let mut rc = RECT {
-                left: dis.rc_item.left + px(6),
-                top: dis.rc_item.top,
-                right: dis.rc_item.right - px(4),
-                bottom: dis.rc_item.bottom,
-            };
-            DrawTextW(
-                hdc,
-                &mut buf[..got as usize],
-                &mut rc,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
-        }
-    }
-}
 
 pub(super) fn get_edit_text(hwnd: Hwnd, id: i32) -> String {
     unsafe {
@@ -924,7 +860,7 @@ pub(super) unsafe extern "system" fn shell_dialog_proc(
                     id,
                     ID_SH_LOCAL_SHELL_COMBO | ID_SH_REMOTE_SHELL_COMBO | ID_SH_BIND_COMBO
                 ) {
-                    draw_shell_combobox_item(dis);
+                    draw_combobox_item(dis);
                     return 1;
                 }
             }
