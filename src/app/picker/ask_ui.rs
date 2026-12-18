@@ -4,7 +4,7 @@
 //! - 相手名と質問文を上部に大きく表示し、待機中の複数相手はコンボボックスで切替
 //!   （既定選択は一番長く待っている相手）。
 //! - 複数行回答欄は `Enter` で改行、`Ctrl+Enter` で送信、`Esc` で断る。
-//! - `WDA_EXCLUDEFROMCAPTURE` を常時適用してスクリーンショットから除外。
+//! - 既定では `WDA_EXCLUDEFROMCAPTURE` でキャプチャから除外し、`ask_in_capture` 設定で `WDA_NONE` と動的切替可能。
 //! - `allowed_own_hwnds()` に含めないため、F15 オン時も自窓ガードで常時拒否される。
 
 use super::*;
@@ -283,7 +283,6 @@ pub(super) unsafe fn reapply_ask_dialog_theme(dlg: Hwnd) {
     }
 }
 
-/// 入力窓が開いていれば閉じる (共有停止・終了時)
 /// `ask_in_capture` の変更を、表示中の問いかけ入力ダイアログへ即時反映する。
 pub(super) unsafe fn apply_ask_capture_affinity(in_capture: bool) {
     let dlg = *ASK_HWND.lock().unwrap();
@@ -292,6 +291,7 @@ pub(super) unsafe fn apply_ask_capture_affinity(in_capture: bool) {
     }
 }
 
+/// 入力窓が開いていれば閉じる (共有停止・終了時)
 pub(super) unsafe fn close_ask_dialog() {
     let dlg = *ASK_HWND.lock().unwrap();
     if dlg != 0 {
