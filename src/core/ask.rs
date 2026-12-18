@@ -661,39 +661,6 @@ impl AskQueue {
         Some(outcome)
     }
 
-    /// 待機中の全件を断り、各相手に 60 秒のクールダウンを開始する。
-    pub fn decline_all(&self, now: Instant, now_unix: i64) -> Vec<AskActionOutcome> {
-        let mut g = self.inner.lock().unwrap();
-        Self::expire_due_inner(&mut g, now, now_unix);
-
-        let drained: Vec<(String, String)> = g.pending_by_owner.drain().collect();
-        let until = now + Duration::from_secs(DECLINE_COOLDOWN_SECS);
-        let mut outcomes = Vec::with_capacity(drained.len());
-        for (owner_id, jid) in drained {
-            g.cooldowns.insert(owner_id, until);
-            if let Some(rec) = g.jobs.get_mut(&jid) {
-                if rec.status == AskStatus::Pending {
-                    let waited_ms = now.saturating_duration_since(rec.created_at).as_millis() as u64;
-                    rec.status = AskStatus::Declined;
-                    rec.acted_at_instant = Some(now);
-                    rec.acted_at_unix = Some(now_unix);
-                    rec.waited_ms = Some(waited_ms);
-                    outcomes.push(AskActionOutcome {
-                        job_id: jid,
-                        caller: rec.caller.clone(),
-                        status: AskStatus::Declined,
-                        waited_ms,
-                        acted_at_unix: now_unix,
-                        answer_chars: 0,
-                    });
-                }
-            }
-        }
-        let cap = g.max_retained;
-        Self::evict_terminal_to_cap(&mut g, cap);
-        outcomes
-    }
-
     /// 共有停止またはアプリ終了時に全待機を `Cancelled` へ遷移する（クールダウンは付けない）。
     pub fn cancel_all_on_stop(&self, now: Instant, now_unix: i64) -> Vec<AskActionOutcome> {
         let mut g = self.inner.lock().unwrap();

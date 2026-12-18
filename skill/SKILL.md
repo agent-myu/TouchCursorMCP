@@ -205,9 +205,11 @@ ISO 8601 with local TZ offset on all terminal states, null while
 pending). Completed results are retained for 30 minutes (up to 64
 jobs) and are scoped to the caller that created them. One pending ask
 per caller; calling `ask` again replaces the previous pending ask
-(marking the old job `"cancelled"`). Declining enforces a 60-second
-cooldown for the same caller; stopping sharing cancels pending asks
-immediately. Arrival shows a bottom-right callout and a Windows toast
+(marking the old job `"cancelled"`). Closing the dialog with × leaves all pending asks intact (reopenable
+from the callout or toast; unsent draft text is discarded). Esc or
+the Decline button declines only the selected ask and enforces a
+60-second cooldown for the same caller; stopping sharing cancels
+pending asks immediately. Arrival shows a bottom-right callout and a Windows toast
 notification; clicking either opens the reply dialog (or shows an
 expired/finished notice if no longer pending). The dialog is excluded
 from screenshots by default (configurable via the Sharing tab

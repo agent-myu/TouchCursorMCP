@@ -178,7 +178,6 @@ pub(super) const ID_ASK_REPLY_LABEL: i32 = 344;
 pub(super) const ID_ASK_REPLY_EDIT: i32 = 345;
 pub(super) const ID_ASK_SEND: i32 = 346;
 pub(super) const ID_ASK_DECLINE: i32 = 347;
-pub(super) const ID_ASK_DECLINE_ALL: i32 = 348;
 /// 共有タブ「問いかけ入力欄をキャプチャに含める」チェック
 pub(super) const ID_ASK_CAPTURE: i32 = 349;
 /// 設定タブ「×で閉じたらトレイに常駐する」チェック

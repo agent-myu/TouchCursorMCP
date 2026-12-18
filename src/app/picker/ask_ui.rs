@@ -3,7 +3,7 @@
 //! - 独立した小さい最前面窓 (`TouchCursorMCPAskDlg`)。
 //! - 相手名と質問文を上部に大きく表示し、待機中の複数相手はコンボボックスで切替
 //!   （既定選択は一番長く待っている相手）。
-//! - 複数行回答欄は `Enter` で改行、`Ctrl+Enter` で送信、`Esc` で断る。
+//! - 複数行回答欄は `Enter` で改行、`Ctrl+Enter` で送信、`Esc` で選択中の 1 件を断る、`×` で窓を閉じるだけ（待機中は全件 `pending` のまま）。
 //! - 期限切れ時は、入力途中が空なら自動終了または次の待機中へ切替し、
 //!   入力途中がある場合は送信不可の読み取り専用状態に切り替えて文面を保護する。
 //! - 既定では `WDA_EXCLUDEFROMCAPTURE` でキャプチャから除外し、`ask_in_capture` 設定で `WDA_NONE` と動的切替可能。
@@ -89,7 +89,7 @@ unsafe fn is_reply_draft_nonempty(dlg: Hwnd) -> bool {
 /// 複数行回答欄のサブクラスプロシージャ:
 /// - `Ctrl+Enter`: 送信 (`ID_ASK_SEND`、読み取り専用期限切れ状態では無視)
 /// - `Enter`: 通常の改行 (EDIT へそのまま通す)
-/// - `Esc`: 断る／閉じる (`ID_ASK_DECLINE_ALL`)
+/// - `Esc`: 選択中の 1 件を断る／閉じる (`ID_ASK_DECLINE`)
 unsafe extern "system" fn ask_reply_edit_proc(
     hwnd: Hwnd,
     msg: u32,
@@ -112,7 +112,7 @@ unsafe extern "system" fn ask_reply_edit_proc(
             if vk == VK_ESCAPE {
                 let dlg = *ASK_HWND.lock().unwrap();
                 if dlg != 0 {
-                    PostMessageW(dlg, WM_COMMAND, ID_ASK_DECLINE_ALL as usize, 0);
+                    PostMessageW(dlg, WM_COMMAND, ID_ASK_DECLINE as usize, 0);
                 }
                 return 0;
             }
@@ -687,25 +687,6 @@ unsafe fn decline_selected_ask(dlg: Hwnd) {
     sync_ask_dialog(dlg, None, false);
 }
 
-/// 待機中の全件を断って窓を閉じる (× / Esc)。読み取り専用期限切れ状態では断らず単に閉じる。
-unsafe fn decline_all_asks_and_close(dlg: Hwnd) {
-    if *ASK_EXPIRED_READONLY.lock().unwrap() {
-        DestroyWindow(dlg);
-        return;
-    }
-    let (now, now_unix) = now_pair();
-    let outcomes = shared().ask_queue.decline_all(now, now_unix);
-    for outcome in outcomes {
-        let acted_at = format_acted_at_local(outcome.acted_at_unix);
-        log_line(&format!(
-            "ask: declined {} (job_id={}, waited {} ms, acted_at={})",
-            outcome.caller, outcome.job_id, outcome.waited_ms, acted_at
-        ));
-        close_ask_callout_for_job(&outcome.job_id);
-    }
-    DestroyWindow(dlg);
-}
-
 pub(super) unsafe extern "system" fn ask_dialog_proc(
     hwnd: Hwnd,
     msg: u32,
@@ -772,20 +753,20 @@ pub(super) unsafe extern "system" fn ask_dialog_proc(
                 }
                 ID_ASK_SEND if code == BN_CLICKED as u32 => submit_ask_reply(hwnd),
                 ID_ASK_DECLINE if code == BN_CLICKED as u32 => decline_selected_ask(hwnd),
-                ID_ASK_DECLINE_ALL if code == BN_CLICKED as u32 => decline_all_asks_and_close(hwnd),
                 _ => {}
             }
             0
         }
         WM_KEYDOWN => {
             if w as i32 == VK_ESCAPE {
-                decline_all_asks_and_close(hwnd);
+                decline_selected_ask(hwnd);
                 return 0;
             }
             DefWindowProcW(hwnd, msg, w, l)
         }
         WM_CLOSE => {
-            decline_all_asks_and_close(hwnd);
+            // × は窓を閉じるだけ（待機中の ask は全件 pending のまま残し、callout / トーストから開き直せる。下書きは破棄）
+            DestroyWindow(hwnd);
             0
         }
         WM_DESTROY => {
