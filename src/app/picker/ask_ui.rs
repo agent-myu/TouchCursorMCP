@@ -1,8 +1,8 @@
 //! F18: 非同期持ち主入力 (`ask` / `ask_result`) 用 入力ウィンドウと通知・期限切れ連携。
 //!
 //! - 独立した小さい最前面窓 (`TouchCursorMCPAskDlg`)。
-//! - 相手名と質問文を上部に大きく表示し、待機中の複数相手はコンボボックスで切替
-//!   （既定選択は一番長く待っている相手）。
+//! - プルダウンの下に選択中ジョブのポーリング状態（`相手は待機中` / `最終確認 HH:MM:SS` / `まだ確認なし`）を 1 行表示し、
+//!   待機中の複数相手はコンボボックスで切替（既定選択は一番長く待っている相手）。
 //! - 複数行回答欄は `Enter` で改行、`Ctrl+Enter` で送信、`Esc` で選択中の 1 件を断る、`×` で窓を閉じるだけ（待機中は全件 `pending` のまま）。
 //! - 期限切れ時は、入力途中が空なら自動終了または次の待機中へ切替し、
 //!   入力途中がある場合は送信不可の読み取り専用状態に切り替えて文面を保護する。
@@ -193,7 +193,8 @@ unsafe fn enter_terminal_readonly(
     } else {
         EXPIRED_READONLY_LABEL
     };
-    if let Some(sid) = ASK_SELECTED_JOB_ID.lock().unwrap().clone() {
+    let sid = ASK_SELECTED_JOB_ID.lock().unwrap().clone();
+    if let Some(sid) = sid {
         update_poll_status_label(dlg, &sid);
     }
     SetWindowTextW(GetDlgItem(dlg, ID_ASK_REPLY_LABEL), wide(label).as_ptr());
@@ -237,14 +238,18 @@ pub(super) unsafe fn handle_ask_sync() {
     }
     let (now, now_unix) = now_pair();
     let pending = shared().ask_queue.ordered_pending(now, now_unix);
-    if *ASK_EXPIRED_READONLY.lock().unwrap() {
-        // 読み取り専用状態で入力途中を保護している間は自動切替せず、コンボ一覧だけ最新化する
+    let selected_id = ASK_SELECTED_JOB_ID.lock().unwrap().clone();
+    let readonly = *ASK_EXPIRED_READONLY.lock().unwrap();
+    if readonly {
+        // 読み取り専用状態で入力途中を保護している間は自動切替せず、コンボ一覧とポーリング状態だけ最新化する
         populate_combo_items(dlg, &pending, None, now_unix);
+        if let Some(sid) = selected_id {
+            update_poll_status_label(dlg, &sid);
+        }
         return;
     }
     // 選択中ジョブが期限切れ／キャンセル（再 ask 置き換えや共有停止）で消えていた場合、
     // 入力途中があれば読み取り専用ロックへ移行し、別ジョブへの誤送信や文面消失を防ぐ
-    let selected_id = ASK_SELECTED_JOB_ID.lock().unwrap().clone();
     if let Some(sid) = selected_id {
         if !pending.iter().any(|p| p.job_id == sid) {
             if let AskJobState::Terminal {
@@ -276,7 +281,8 @@ pub(super) unsafe fn poll_ask_expirations(_owner: Hwnd) {
     let dlg = *ASK_HWND.lock().unwrap();
     if expired.is_empty() {
         if dlg != 0 {
-            if let Some(sid) = ASK_SELECTED_JOB_ID.lock().unwrap().clone() {
+            let sid = ASK_SELECTED_JOB_ID.lock().unwrap().clone();
+            if let Some(sid) = sid {
                 update_poll_status_label(dlg, &sid);
             }
         }
@@ -300,6 +306,7 @@ pub(super) unsafe fn poll_ask_expirations(_owner: Hwnd) {
         .as_deref()
         .and_then(|sid| expired.iter().find(|e| e.job_id == sid));
     let pending = shared().ask_queue.ordered_pending(now, now_unix);
+    let readonly = *ASK_EXPIRED_READONLY.lock().unwrap();
 
     if selected_expired.is_some() {
         if is_reply_draft_nonempty(dlg) {
@@ -309,7 +316,7 @@ pub(super) unsafe fn poll_ask_expirations(_owner: Hwnd) {
         } else {
             sync_ask_dialog(dlg, None, true);
         }
-    } else if *ASK_EXPIRED_READONLY.lock().unwrap() {
+    } else if readonly {
         populate_combo_items(dlg, &pending, None, now_unix);
         if let Some(sid) = selected_job {
             update_poll_status_label(dlg, &sid);
