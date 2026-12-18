@@ -710,6 +710,7 @@ pub(super) unsafe fn apply_tab(hwnd: Hwnd) {
         ID_CLIP_READ,
         ID_CLIP_WRITE,
         ID_CALLOUT_CAPTURE,
+        ID_ASK_CAPTURE,
         ID_COLOR_SETTINGS,
         ID_FRAME_LABEL,
         ID_FRAME_CUSTOM,

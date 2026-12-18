@@ -158,6 +158,7 @@ fn main() {
         scope_epoch: std::sync::atomic::AtomicU64::new(0),
         update_include_rc: Mutex::new(loaded.update_include_rc),
         callout_in_capture: Mutex::new(loaded.callout_in_capture),
+        ask_in_capture: Mutex::new(loaded.ask_in_capture),
         tray_show_stop: Mutex::new(loaded.tray_show_stop),
         tray_show_pin: Mutex::new(loaded.tray_show_pin),
         start_hotkey: Mutex::new(loaded.start_hotkey),

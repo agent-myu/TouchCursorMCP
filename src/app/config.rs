@@ -76,6 +76,8 @@ pub struct Config {
     /// (既定オフ)。オフの間は releases/latest (正式版のみ)
     pub update_include_rc: bool,
     pub callout_in_capture: bool,
+    /// ask 入力ダイアログをキャプチャに含めるか (既定 false = WDA_EXCLUDEFROMCAPTURE で除外)
+    pub ask_in_capture: bool,
     /// トレイメニューに「共有を止める」を出すか (既定オン、
     /// 操作タブで切り替え)
     pub tray_show_stop: bool,
@@ -213,6 +215,8 @@ pin_hotkey=shift+f2
 update_include_rc=0
 # callout_in_capture=1 makes callouts visible in screenshots
 callout_in_capture=0
+# ask_in_capture=1 makes the ask reply dialog visible in screenshots (and OS capture tools)
+ask_in_capture=0
 # tray_show_stop / tray_show_pin (default 1) control whether
 # the tray menu shows the stop / pin entries. Toggled from
 # the Operation tab; the open-settings/exit entries always show.
@@ -292,6 +296,7 @@ pub fn load_config() -> Config {
         pin_hotkey: hotkey::DEFAULT_PIN_HOTKEY.to_string(),
         update_include_rc: false,
         callout_in_capture: false,
+        ask_in_capture: false,
         tray_show_stop: true,
         tray_show_pin: true,
         start_hotkey: String::new(),
@@ -383,6 +388,7 @@ pub fn load_config() -> Config {
             "pin_hotkey" => cfg.pin_hotkey = v.trim().to_string(),
             "update_include_rc" => cfg.update_include_rc = uia::parse_uia_flag(v),
             "callout_in_capture" => cfg.callout_in_capture = uia::parse_uia_flag(v),
+            "ask_in_capture" => cfg.ask_in_capture = uia::parse_uia_flag(v),
             // 既定オン: 明示的な 0 のときだけオフ (旧 ini 互換)
             "tray_show_stop" => cfg.tray_show_stop = v.trim() != "0",
             "tray_show_pin" => cfg.tray_show_pin = v.trim() != "0",

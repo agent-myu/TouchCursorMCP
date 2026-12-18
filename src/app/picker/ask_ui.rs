@@ -200,8 +200,9 @@ pub(super) unsafe fn open_ask_dialog(_owner: Hwnd, focus_caller: Option<&str>) {
     }
     *ASK_HWND.lock().unwrap() = dlg;
 
-    // 入力欄はスクリーンショットから常時除外する
-    SetWindowDisplayAffinity(dlg, 0x0000_0011); // WDA_EXCLUDEFROMCAPTURE
+    // 既定はキャプチャ除外 (WDA_EXCLUDEFROMCAPTURE)。ask_in_capture=1 のときのみ含める (WDA_NONE)
+    let in_capture = *shared().ask_in_capture.lock().unwrap();
+    SetWindowDisplayAffinity(dlg, touchcursor_mcp::ask::ask_display_affinity(in_capture));
 
     child(dlg, "STATIC", "宛先（待機中）:", 0, 16, 12, 96, 20, ID_ASK_TARGET_LABEL);
     child(
@@ -283,6 +284,14 @@ pub(super) unsafe fn reapply_ask_dialog_theme(dlg: Hwnd) {
 }
 
 /// 入力窓が開いていれば閉じる (共有停止・終了時)
+/// `ask_in_capture` の変更を、表示中の問いかけ入力ダイアログへ即時反映する。
+pub(super) unsafe fn apply_ask_capture_affinity(in_capture: bool) {
+    let dlg = *ASK_HWND.lock().unwrap();
+    if dlg != 0 {
+        SetWindowDisplayAffinity(dlg, touchcursor_mcp::ask::ask_display_affinity(in_capture));
+    }
+}
+
 pub(super) unsafe fn close_ask_dialog() {
     let dlg = *ASK_HWND.lock().unwrap();
     if dlg != 0 {

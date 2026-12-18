@@ -170,6 +170,8 @@ pub struct Shared {
     /// チェックで切り替え、ini に保存される。既定オフ)
     pub update_include_rc: Mutex<bool>,
     pub callout_in_capture: Mutex<bool>,
+    /// ask 入力ダイアログをキャプチャに含めるか (既定 false = 除外)
+    pub ask_in_capture: Mutex<bool>,
     /// トレイメニューの表示可否 (操作タブ、ini 保存、
     /// 既定オン)。設定を開く／終了は常に出す
     pub tray_show_stop: Mutex<bool>,

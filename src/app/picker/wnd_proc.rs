@@ -711,6 +711,10 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w: usize, l:
                     let on = SendMessageW(GetDlgItem(hwnd, ID_CALLOUT_CAPTURE), BM_GETCHECK as u32, 0, 0) == 1;
                     set_capture_included(hwnd, on);
                 }
+                ID_ASK_CAPTURE => {
+                    let on = SendMessageW(GetDlgItem(hwnd, ID_ASK_CAPTURE), BM_GETCHECK as u32, 0, 0) == 1;
+                    set_ask_capture_included(hwnd, on);
+                }
                 ID_COLOR_SETTINGS => open_color_dialog(hwnd),
                 // 操作盤の実行ボタン
                 ID_HK_EXEC_START => start_sharing_last(hwnd),

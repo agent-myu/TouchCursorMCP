@@ -698,6 +698,14 @@ pub(super) unsafe fn toggle_capture_included(hwnd: Hwnd) {
     set_status(hwnd, if on { "吹き出しをキャプチャに含めます" } else { "吹き出しをキャプチャに含めません" });
 }
 
+pub(super) unsafe fn set_ask_capture_included(hwnd: Hwnd, on: bool) {
+    *shared().ask_in_capture.lock().unwrap() = on;
+    persist_bool_flag("ask_in_capture", on);
+    set_check(hwnd, ID_ASK_CAPTURE, on);
+    apply_ask_capture_affinity(on);
+    log_line(&format!("ask dialog in capture: {}", if on { "yes" } else { "no" }));
+}
+
 pub(super) unsafe fn set_public_enabled_setting(hwnd: Hwnd, on: bool) {
     *shared().public_enabled_setting.lock().unwrap() = on;
     set_check(hwnd, ID_PUB_ENABLE, on);

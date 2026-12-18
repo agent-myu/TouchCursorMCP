@@ -22,6 +22,10 @@ pub const MAX_ANSWER_CHARS: usize = 10_000;
 pub const DECLINE_COOLDOWN_SECS: u64 = 60;
 /// Windows トースト通知用の AppUserModelID
 pub const TOAST_AUMID: &str = "TouchCursorMCP.App";
+/// `SetWindowDisplayAffinity` 用: キャプチャ制限なし (キャプチャに含める)
+pub const WDA_NONE: u32 = 0x0000_0000;
+/// `SetWindowDisplayAffinity` 用: キャプチャから除外する (既定)
+pub const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
 
 /// 待機中の `ask` が終了する理由
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -304,6 +308,15 @@ pub fn format_ask_callout_text(question: &str) -> String {
     }
 }
 
+/// `ask_in_capture` 設定値から `SetWindowDisplayAffinity` のフラグ値を返す。
+pub fn ask_display_affinity(in_capture: bool) -> u32 {
+    if in_capture {
+        WDA_NONE
+    } else {
+        WDA_EXCLUDEFROMCAPTURE
+    }
+}
+
 /// Windows トースト通知用の XML テンプレート (`ToastGeneric`) を組み立てる。
 pub fn build_toast_xml(caller: &str, question: &str) -> String {
     let title = format!("{} からの問いかけ", normalize_caller_label(caller));
@@ -495,5 +508,11 @@ mod tests {
         let preview = format_ask_callout_text(&long_q);
         assert_eq!(preview.chars().count(), 110);
         assert!(preview.ends_with('…'));
+    }
+
+    #[test]
+    fn ask_display_affinity_switches_between_exclude_and_none() {
+        assert_eq!(ask_display_affinity(false), WDA_EXCLUDEFROMCAPTURE);
+        assert_eq!(ask_display_affinity(true), WDA_NONE);
     }
 }

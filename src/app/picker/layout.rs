@@ -229,25 +229,26 @@ pub(super) unsafe fn build_share_tab(hwnd: Hwnd, shared: &Arc<Shared>) {
     // 付きの別ウィンドウで変える。A10)
     child(hwnd, "BUTTON", "吹き出しをキャプチャに含める", 0x00000003, 16, 356, 236, 22, ID_CALLOUT_CAPTURE); // BS_AUTOCHECKBOX
     child(hwnd, "BUTTON", "色の設定", 0, 264, 352, 120, 28, ID_COLOR_SETTINGS);
+    child(hwnd, "BUTTON", "問いかけ入力欄をキャプチャに含める", 0x00000003, 16, 384, 368, 22, ID_ASK_CAPTURE); // BS_AUTOCHECKBOX
     // --- 枠 (プレビュー/共有中) の色と太さ。両枠で共通の
     // 設定で、変更はプレビューへ即反映され ini にも残る。
     // 共有中でも変えられるよう、set_sharing_ui の無効化
     // 対象には入れない
-    child(hwnd, "STATIC", "枠の色", 0, 16, 394, 44, 20, ID_FRAME_LABEL);
+    child(hwnd, "STATIC", "枠の色", 0, 16, 420, 44, 20, ID_FRAME_LABEL);
     for i in 0..FRAME_PRESETS.len() {
         // BS_OWNERDRAW: 中身は draw_swatch が描く
-        child(hwnd, "BUTTON", "", 0x0000000B, 62 + i as i32 * 24, 390, 20, 20, ID_SWATCH_BASE + i as i32);
+        child(hwnd, "BUTTON", "", 0x0000000B, 62 + i as i32 * 24, 416, 20, 20, ID_SWATCH_BASE + i as i32);
     }
-    child(hwnd, "BUTTON", "カスタム", 0, 232, 388, 62, 24, ID_FRAME_CUSTOM);
-    child(hwnd, "STATIC", "太さ", 0, 300, 394, 26, 20, ID_WIDTH_LABEL);
-    let width_edit = child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 328, 390, 40, 22, ID_WIDTH_EDIT); // ES_NUMBER | WS_BORDER
+    child(hwnd, "BUTTON", "カスタム", 0, 232, 414, 62, 24, ID_FRAME_CUSTOM);
+    child(hwnd, "STATIC", "太さ", 0, 300, 420, 26, 20, ID_WIDTH_LABEL);
+    let width_edit = child(hwnd, "EDIT", "", 0x00002000 | 0x00800000, 328, 416, 40, 22, ID_WIDTH_EDIT); // ES_NUMBER | WS_BORDER
     let spin = child(
         hwnd,
         "msctls_updown32",
         "",
         0x0002 | 0x0004 | 0x0020 | 0x0080, // UDS_SETBUDDYINT | ALIGNRIGHT | ARROWKEYS | NOTHOUSANDS
         328,
-        390,
+        416,
         16,
         22,
         ID_WIDTH_SPIN,
@@ -642,6 +643,9 @@ pub(super) unsafe fn init_picker_controls(hwnd: Hwnd, shared: &Arc<Shared>) {
     }
     if *shared.callout_in_capture.lock().unwrap() {
         SendMessageW(GetDlgItem(hwnd, ID_CALLOUT_CAPTURE), BM_SETCHECK as u32, 1, 0);
+    }
+    if *shared.ask_in_capture.lock().unwrap() {
+        SendMessageW(GetDlgItem(hwnd, ID_ASK_CAPTURE), BM_SETCHECK as u32, 1, 0);
     }
     if *shared.close_to_tray.lock().unwrap() {
         SendMessageW(GetDlgItem(hwnd, ID_CLOSE_TO_TRAY), BM_SETCHECK as u32, 1, 0);
