@@ -184,8 +184,9 @@ pins after fetching. Read-only, no operation permission needed.
 In window scope pins also carry
 hwnd/rel_x/rel_y (relative to the shared window's top-left,
 ready for click {hwnd, x: rel_x, y: rel_y}) and follow the
-window when it moves. Pins vanish when sharing stops or the
-scope changes, or when the owner clicks the pin badge;
+window when it moves. Pins vanish when sharing stops, or when
+the owner clicks the pin badge (they remain across live scope
+changes while sharing continues);
 dragging the badge moves the pin and re-captures it),
 `ask {"question": "...", "timeout_ms": 55000}` (long-poll for owner
 text input — exposed in tools/list and callable only while sharing.
@@ -197,9 +198,12 @@ timeout_ms and re-poll when `status` is `"timeout"`. Returns
 — timeout is a normal response, not an error. One pending ask per
 caller; re-calling replaces the previous wait. Declining enforces a
 60-second cooldown for the same caller; stopping sharing interrupts
-pending asks immediately. The input window is excluded from
-screenshots and always blocked by the self-window guard even with F15
-on; the action log records only character counts, never content),
+pending asks immediately. Arrival shows a bottom-right callout and a
+Windows toast notification; clicking either opens the reply dialog
+(excluded from screenshots by default, configurable via the Sharing
+tab checkbox / `ask_in_capture`, and always blocked by the
+self-window guard even with F15 on). The action log records only
+character counts, never content),
 `ui_text {"name": "..."}` (read one element's text via Text/Value
 pattern; password fields refused; read permission only)
 and `ui_invoke {"name": "...", "action": "invoke"}` (UI Automation —

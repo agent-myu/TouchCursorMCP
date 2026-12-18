@@ -45,8 +45,10 @@ highlight frame) on the owner's screen, and the owner drops **pins**
 (point or rectangle) that the agent fetches with `get_pins`. Both
 follow their anchor window when it moves. The agent can also call **`ask`**
 (long-polling tool, exposed only while sharing) to prompt the owner
-for free-form text input via a dedicated screenshot-excluded dialog,
-paired with a Windows toast notification and a bottom-right callout. UI Automation and
+for free-form text input: arrival shows a bottom-right callout and a
+Windows toast notification, and clicking either opens a dedicated
+reply dialog (excluded from screenshots by default, configurable in
+the Sharing tab). UI Automation and
 clipboard access sit behind separate owner checkboxes, off by
 default.
 

@@ -104,7 +104,8 @@ trust level. Pairing is never accepted on 8378.
   their screen (Shift+F2 / tray / settings) and you fetch it —
   absolute coordinates, a cropped PNG per pin, and in window scope
   `hwnd`/`rel_x`/`rel_y` ready to hand back to `click`. Pins vanish
-  when sharing stops or the scope changes. Check for pins when the
+  when sharing stops (they remain across live scope changes while
+  sharing continues). Check for pins when the
   owner says "here" or "this one".
 
 ## Permission-gated tools

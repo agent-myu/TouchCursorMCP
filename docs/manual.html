@@ -345,7 +345,7 @@
       <h3>吹き出し：エージェントから持ち主へ</h3>
       <p>吹き出しは、エージェントが入力を注入せずに、画面上の位置と説明を持ち主へ示す機能です。</p>
       <p>吹き出しには呼び出し元の名前が表示されます。持ち主は × で閉じたり、ドラッグで移動したりできます。強調枠はクリック透過のため、枠の下にある対象もクリックできます。</p>
-      <p>既定では、吹き出しとピンはエージェントのキャプチャに写りません。共有タブの「吹き出しをキャプチャに含める」をオンにすると、表示中の吹き出しとピンも写ります。</p>
+      <p>既定では、吹き出しとピンはエージェントのキャプチャに写りません。共有タブの「吹き出しをキャプチャに含める」をオンにすると、表示中の吹き出しとピンも写ります。同様に、問いかけ（<code>ask</code>）の入力欄も既定ではキャプチャから除外されますが、共有タブの「問いかけ入力欄をキャプチャに含める」で切り替えられます（除外中は OS の保護機能により Snipping Tool などのスクリーンショットにも写りません）。</p>
       <p>吹き出しとピンの色、強調枠の太さは「色の設定」で変更できます。</p>
       <figure class="narrow">
         <img src="manual/color-settings.webp" alt="TouchCursorMCP の吹き出しの色設定。強調枠、吹き出し、ピンの見本と、枠色、地色、文字色、太さの設定が並んでいる">
@@ -409,7 +409,7 @@
             <tr><td>打つ</td><td><code>type_text</code>、<code>key</code>、<code>ime_status</code></td><td>文字入力、キー入力、IME状態の読み取り</td></tr>
             <tr><td>要素</td><td><code>ui_list</code>、<code>ui_detail</code>、<code>ui_text</code>、<code>ui_invoke</code></td><td>UI Automation による要素の読み取りと直接操作。許可が必要</td></tr>
             <tr><td>指し示す</td><td><code>callout</code>、<code>get_pins</code></td><td>吹き出し表示と、持ち主が置いたピンの取得</td></tr>
-            <tr><td>尋ねる</td><td><code>ask</code></td><td>持ち主へ質問または入力待ち（ロングポーリング）。共有中のみ利用可、トースト通知＋右下吹き出し＋専用入力窓（Enter 改行 / Ctrl+Enter 送信 / Esc で断る）</td></tr>
+            <tr><td>尋ねる</td><td><code>ask</code></td><td>持ち主へ質問または入力待ち（ロングポーリング）。共有中のみ利用可、到着時はトースト通知＋右下吹き出しを表示し、クリックで専用入力窓を開く（Enter 改行 / Ctrl+Enter 送信 / Esc で断る）</td></tr>
             <tr><td>受け渡す</td><td><code>clipboard_read</code>、<code>clipboard_write</code></td><td>クリップボードの読み書き。許可が必要</td></tr>
             <tr><td>実行する</td><td><code>exec</code>、<code>exec_result</code>、<code>exec_cancel</code></td><td>非対話コマンド実行（ローカル／リモート SSH）。公開口の割り当て済みトークンのみ</td></tr>
             <tr><td>まとめる</td><td><code>batch</code></td><td>入力系ツールだけを順に実行。失敗したらそこで停止</td></tr>
