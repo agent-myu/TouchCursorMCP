@@ -74,7 +74,7 @@ pub(super) fn tool_ask(
         "ask: registered {} (job_id={}, {} chars, timeout {} ms, expires_at={})",
         caller_label, reg.job_id, q_chars, reg.timeout_ms, expires_at
     ));
-    request_ask_arrived(reg.job_id.clone(), caller_label, question);
+    request_ask_arrived(owner_id, reg.job_id.clone(), caller_label, question);
 
     tool_text(
         serde_json::json!({

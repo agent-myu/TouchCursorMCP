@@ -10,7 +10,7 @@ so the agent detects the boundary change), sees every action in the log,
 and can stop sharing at any moment.
 
 Two entrances lead to the same core (same sharing gate, same scope
-checks, same 23 tools):
+checks, same 25 tools):
 
 - **Standard port (8377)** — SSH-style Ed25519 public-key
   authentication for operators who hold a registered key. Pairing

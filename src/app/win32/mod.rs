@@ -138,15 +138,19 @@ pub fn local_utc_offset_minutes() -> i32 {
     use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
     const TIME_ZONE_ID_STANDARD: u32 = 1;
     const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
+    const TIME_ZONE_ID_INVALID: u32 = u32::MAX;
     unsafe {
         let mut tzi = TIME_ZONE_INFORMATION::default();
         let id = GetTimeZoneInformation(&mut tzi);
+        if id == TIME_ZONE_ID_INVALID {
+            return 0;
+        }
         let active_bias = match id {
             TIME_ZONE_ID_STANDARD => tzi.StandardBias,
             TIME_ZONE_ID_DAYLIGHT => tzi.DaylightBias,
             _ => 0,
         };
-        -(tzi.Bias.saturating_add(active_bias))
+        tzi.Bias.saturating_add(active_bias).saturating_neg()
     }
 }
 

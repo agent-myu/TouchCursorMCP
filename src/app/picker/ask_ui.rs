@@ -17,7 +17,6 @@ use touchcursor_mcp::ask::{AskJobState, AskStatus, PendingAskSummary};
 
 pub(super) static ASK_HWND: Mutex<Hwnd> = Mutex::new(0);
 static ASK_SELECTED_JOB_ID: Mutex<Option<String>> = Mutex::new(None);
-static ASK_SELECTED_CALLER: Mutex<String> = Mutex::new(String::new());
 static ASK_COMBO_JOB_IDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static ASK_EXPIRED_READONLY: Mutex<bool> = Mutex::new(false);
 static ASK_CALLER_FONT: Mutex<isize> = Mutex::new(0);
@@ -34,6 +33,7 @@ const EM_SETREADONLY: u32 = 0x00CF;
 const NORMAL_REPLY_LABEL: &str = "返信（Enter で改行 / Ctrl+Enter で送信 / Esc で断る）";
 const PREV_EXPIRED_REPLY_LABEL: &str = "前の問いかけは期限切れになりました（次の待機中へ切替）";
 const EXPIRED_READONLY_LABEL: &str = "期限切れのため送信できません（入力途中の文面は送信されません）";
+const CANCELLED_READONLY_LABEL: &str = "中断されたため送信できません（入力途中の文面は送信されません）";
 
 fn now_pair() -> (Instant, i64) {
     (Instant::now(), crate::state::now_unix_secs())
@@ -169,19 +169,25 @@ unsafe fn populate_combo_items(dlg: Hwnd, pending: &[PendingAskSummary], selecte
     *ASK_COMBO_JOB_IDS.lock().unwrap() = ids;
 }
 
-/// ダイアログを「期限切れ（読み取り専用）」状態へ切り替える (入力途中の文面は保持する)
-unsafe fn enter_expired_readonly(dlg: Hwnd, caller: &str, remaining_pending: &[PendingAskSummary]) {
+/// ダイアログを「期限切れ／中断（読み取り専用）」状態へ切り替える (入力途中の文面は保持する)
+unsafe fn enter_terminal_readonly(
+    dlg: Hwnd,
+    caller: &str,
+    status: AskStatus,
+    remaining_pending: &[PendingAskSummary],
+) {
     *ASK_EXPIRED_READONLY.lock().unwrap() = true;
     populate_combo_items(dlg, remaining_pending, None);
     EnableWindow(GetDlgItem(dlg, ID_ASK_SEND), 0);
     SendMessageW(GetDlgItem(dlg, ID_ASK_REPLY_EDIT), EM_SETREADONLY, 1, 0);
     SetWindowTextW(GetDlgItem(dlg, ID_ASK_DECLINE), wide("閉じる (Esc)").as_ptr());
-    let title = format!("{}（期限切れ）", caller);
+    let (title, label) = if status == AskStatus::Cancelled {
+        (format!("{}（中断）", caller), CANCELLED_READONLY_LABEL)
+    } else {
+        (format!("{}（期限切れ）", caller), EXPIRED_READONLY_LABEL)
+    };
     SetWindowTextW(GetDlgItem(dlg, ID_ASK_CALLER_TITLE), wide(&title).as_ptr());
-    SetWindowTextW(
-        GetDlgItem(dlg, ID_ASK_REPLY_LABEL),
-        wide(EXPIRED_READONLY_LABEL).as_ptr(),
-    );
+    SetWindowTextW(GetDlgItem(dlg, ID_ASK_REPLY_LABEL), wide(label).as_ptr());
 }
 
 /// 読み取り専用状態から通常の入力可能状態へ戻す
@@ -206,11 +212,12 @@ pub(super) unsafe fn handle_ask_sync() {
     for ev in events {
         match ev {
             AskUiEvent::Arrived {
+                owner_id,
                 job_id,
                 caller,
                 question,
             } => {
-                show_ask_callout(&job_id, &caller, &question);
+                show_ask_callout(&owner_id, &job_id, &caller, &question);
                 win32::show_ask_toast(&job_id, &caller, &question);
             }
         }
@@ -224,7 +231,26 @@ pub(super) unsafe fn handle_ask_sync() {
     if *ASK_EXPIRED_READONLY.lock().unwrap() {
         // 読み取り専用状態で入力途中を保護している間は自動切替せず、コンボ一覧だけ最新化する
         populate_combo_items(dlg, &pending, None);
-    } else if pending.is_empty() {
+        return;
+    }
+    // 選択中ジョブが期限切れ／キャンセル（再 ask 置き換えや共有停止）で消えていた場合、
+    // 入力途中があれば読み取り専用ロックへ移行し、別ジョブへの誤送信や文面消失を防ぐ
+    if let Some(sid) = ASK_SELECTED_JOB_ID.lock().unwrap().clone() {
+        if !pending.iter().any(|p| p.job_id == sid) {
+            if let AskJobState::Terminal {
+                caller,
+                status: status @ (AskStatus::Expired | AskStatus::Cancelled),
+            } = shared().ask_queue.inspect_job(&sid, now, now_unix)
+            {
+                close_ask_callout_for_job(&sid);
+                if is_reply_draft_nonempty(dlg) {
+                    enter_terminal_readonly(dlg, &caller, status, &pending);
+                    return;
+                }
+            }
+        }
+    }
+    if pending.is_empty() {
         DestroyWindow(dlg);
     } else {
         sync_ask_dialog(dlg, None, false);
@@ -245,7 +271,7 @@ pub(super) unsafe fn poll_ask_expirations(_owner: Hwnd) {
             "ask: expired {} (job_id={}, waited {} ms, acted_at={})",
             exp.caller, exp.job_id, exp.waited_ms, acted_at
         ));
-        close_ask_callout_for_job(&exp.job_id, &exp.caller);
+        close_ask_callout_for_job(&exp.job_id);
     }
 
     let dlg = *ASK_HWND.lock().unwrap();
@@ -261,7 +287,7 @@ pub(super) unsafe fn poll_ask_expirations(_owner: Hwnd) {
 
     if let Some(exp) = selected_expired {
         if is_reply_draft_nonempty(dlg) {
-            enter_expired_readonly(dlg, &exp.caller, &pending);
+            enter_terminal_readonly(dlg, &exp.caller, AskStatus::Expired, &pending);
         } else if pending.is_empty() {
             DestroyWindow(dlg);
         } else {
@@ -284,15 +310,10 @@ pub(super) unsafe fn handle_ask_open(owner: Hwnd) {
     }
 }
 
-/// トースト通知や右下 callout のクリックで `job_id` に対応する入力欄を開く／期限切れ等を案内する
-pub(super) unsafe fn open_ask_dialog_for_job(owner: Hwnd, job_id: &str) {
-    let (now, now_unix) = now_pair();
-    match shared().ask_queue.inspect_job(job_id, now, now_unix) {
-        AskJobState::Pending(_) => {
-            open_ask_dialog(owner, Some(job_id));
-        }
-        AskJobState::Terminal { caller, status } => {
-            close_ask_callout_for_job(job_id, &caller);
+unsafe fn show_terminal_job_info(owner: Hwnd, job_id: &str, state: AskJobState) {
+    match state {
+        AskJobState::Terminal { status, .. } => {
+            close_ask_callout_for_job(job_id);
             let msg = match status {
                 AskStatus::Expired => "この問いかけは期限切れです。返信できません。",
                 AskStatus::Cancelled => "この問いかけはキャンセルされました。返信できません。",
@@ -303,21 +324,43 @@ pub(super) unsafe fn open_ask_dialog_for_job(owner: Hwnd, job_id: &str) {
             win32::info_box(owner, msg, "TouchCursorMCP");
         }
         AskJobState::NotFound => {
+            close_ask_callout_for_job(job_id);
             win32::info_box(
                 owner,
                 "この問いかけはすでに期限切れまたは終了しています。返信できません。",
                 "TouchCursorMCP",
             );
         }
+        AskJobState::Pending(_) => {}
     }
 }
 
-/// 入力欄を開く／前面化する (`focus_job_id` があればその待機を選択)
-unsafe fn open_ask_dialog(_owner: Hwnd, focus_job_id: Option<&str>) {
+/// トースト通知や右下 callout のクリックで `job_id` に対応する入力欄を開く／期限切れ等を案内する
+pub(super) unsafe fn open_ask_dialog_for_job(owner: Hwnd, job_id: &str) {
+    let (now, now_unix) = now_pair();
+    match shared().ask_queue.inspect_job(job_id, now, now_unix) {
+        AskJobState::Pending(_) => {
+            if !open_ask_dialog(owner, Some(job_id)) {
+                let (now2, now_unix2) = now_pair();
+                let state = shared().ask_queue.inspect_job(job_id, now2, now_unix2);
+                show_terminal_job_info(owner, job_id, state);
+            }
+        }
+        state => show_terminal_job_info(owner, job_id, state),
+    }
+}
+
+/// 入力欄を開く／前面化する (`focus_job_id` があればその待機を選択; 対象が既に無ければ `false`)
+unsafe fn open_ask_dialog(_owner: Hwnd, focus_job_id: Option<&str>) -> bool {
     let (now, now_unix) = now_pair();
     let pending = shared().ask_queue.ordered_pending(now, now_unix);
     if pending.is_empty() {
-        return;
+        return false;
+    }
+    if let Some(target_id) = focus_job_id {
+        if !pending.iter().any(|p| p.job_id == target_id) {
+            return false;
+        }
     }
     let existing = *ASK_HWND.lock().unwrap();
     if existing != 0 {
@@ -332,7 +375,7 @@ unsafe fn open_ask_dialog(_owner: Hwnd, focus_job_id: Option<&str>) {
         if edit != 0 {
             SetFocus(edit);
         }
-        return;
+        return true;
     }
 
     let mut want = win32::Rect {
@@ -373,7 +416,7 @@ unsafe fn open_ask_dialog(_owner: Hwnd, focus_job_id: Option<&str>) {
         std::ptr::null_mut(),
     );
     if dlg == 0 {
-        return;
+        return false;
     }
     *ASK_HWND.lock().unwrap() = dlg;
     *ASK_EXPIRED_READONLY.lock().unwrap() = false;
@@ -450,6 +493,7 @@ unsafe fn open_ask_dialog(_owner: Hwnd, focus_job_id: Option<&str>) {
     UpdateWindow(dlg);
     SetForegroundWindow(dlg);
     SetFocus(reply_edit);
+    true
 }
 
 /// OS テーマ切替時に ask 入力窓へテーマを再適用し、相手名太字フォントを維持する
@@ -487,6 +531,10 @@ unsafe fn sync_ask_dialog(dlg: Hwnd, focus_job_id: Option<&str>, note_prev_expir
     }
 
     let prev_selected = ASK_SELECTED_JOB_ID.lock().unwrap().clone();
+    let prev_gone = prev_selected
+        .as_deref()
+        .map(|pid| !pending.iter().any(|p| p.job_id == pid))
+        .unwrap_or(false);
     let chosen_idx = if let Some(target_id) = focus_job_id {
         pending.iter().position(|p| p.job_id == target_id).unwrap_or(0)
     } else if let Some(ref prev_id) = prev_selected {
@@ -496,12 +544,18 @@ unsafe fn sync_ask_dialog(dlg: Hwnd, focus_job_id: Option<&str>, note_prev_expir
         0
     };
 
+    if prev_gone {
+        let edit = GetDlgItem(dlg, ID_ASK_REPLY_EDIT);
+        if edit != 0 {
+            SetWindowTextW(edit, wide("").as_ptr());
+        }
+    }
+
     populate_combo_items(dlg, &pending, Some(chosen_idx));
     leave_expired_readonly(dlg, note_prev_expired);
 
     let selected = &pending[chosen_idx];
     *ASK_SELECTED_JOB_ID.lock().unwrap() = Some(selected.job_id.clone());
-    *ASK_SELECTED_CALLER.lock().unwrap() = selected.caller.clone();
     render_selected_ask(dlg, &selected.caller, &selected.question, pending.len());
 }
 
@@ -542,7 +596,7 @@ unsafe fn submit_ask_reply(dlg: Hwnd) {
             "ask: answered {} (job_id={}, {} chars, waited {} ms, acted_at={})",
             outcome.caller, outcome.job_id, outcome.answer_chars, outcome.waited_ms, acted_at
         ));
-        close_ask_callout_for_job(&outcome.job_id, &outcome.caller);
+        close_ask_callout_for_job(&outcome.job_id);
         SetWindowTextW(edit, wide("").as_ptr());
         sync_ask_dialog(dlg, None, false);
         if *ASK_HWND.lock().unwrap() != 0 {
@@ -556,18 +610,19 @@ unsafe fn submit_ask_reply(dlg: Hwnd) {
     match shared().ask_queue.inspect_job(&selected_job_id, now, now_unix) {
         AskJobState::Terminal {
             caller,
-            status: AskStatus::Expired,
+            status: status @ (AskStatus::Expired | AskStatus::Cancelled),
         } => {
-            close_ask_callout_for_job(&selected_job_id, &caller);
+            close_ask_callout_for_job(&selected_job_id);
             if !text.trim().is_empty() {
-                enter_expired_readonly(dlg, &caller, &pending);
+                enter_terminal_readonly(dlg, &caller, status, &pending);
             } else if pending.is_empty() {
                 DestroyWindow(dlg);
             } else {
-                sync_ask_dialog(dlg, None, true);
+                sync_ask_dialog(dlg, None, status == AskStatus::Expired);
             }
         }
         _ => {
+            SetWindowTextW(edit, wide("").as_ptr());
             sync_ask_dialog(dlg, None, false);
         }
     }
@@ -593,7 +648,7 @@ unsafe fn decline_selected_ask(dlg: Hwnd) {
             "ask: declined {} (job_id={}, waited {} ms, acted_at={})",
             outcome.caller, outcome.job_id, outcome.waited_ms, acted_at
         ));
-        close_ask_callout_for_job(&outcome.job_id, &outcome.caller);
+        close_ask_callout_for_job(&outcome.job_id);
     }
     sync_ask_dialog(dlg, None, false);
 }
@@ -612,7 +667,7 @@ unsafe fn decline_all_asks_and_close(dlg: Hwnd) {
             "ask: declined {} (job_id={}, waited {} ms, acted_at={})",
             outcome.caller, outcome.job_id, outcome.waited_ms, acted_at
         ));
-        close_ask_callout_for_job(&outcome.job_id, &outcome.caller);
+        close_ask_callout_for_job(&outcome.job_id);
     }
     DestroyWindow(dlg);
 }
@@ -664,7 +719,6 @@ pub(super) unsafe extern "system" fn ask_dialog_proc(
                                     leave_expired_readonly(hwnd, false);
                                 }
                                 *ASK_SELECTED_JOB_ID.lock().unwrap() = Some(item.job_id.clone());
-                                *ASK_SELECTED_CALLER.lock().unwrap() = item.caller.clone();
                                 render_selected_ask(hwnd, &item.caller, &item.question, pending.len());
                             } else {
                                 sync_ask_dialog(hwnd, None, false);
@@ -693,7 +747,6 @@ pub(super) unsafe extern "system" fn ask_dialog_proc(
         WM_DESTROY => {
             *ASK_HWND.lock().unwrap() = 0;
             *ASK_SELECTED_JOB_ID.lock().unwrap() = None;
-            ASK_SELECTED_CALLER.lock().unwrap().clear();
             ASK_COMBO_JOB_IDS.lock().unwrap().clear();
             *ASK_EXPIRED_READONLY.lock().unwrap() = false;
             // ASK_EDIT_ORIG_PROC は子 EDIT の WM_NCDESTROY 側で解放する

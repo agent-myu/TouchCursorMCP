@@ -471,7 +471,7 @@ pub fn now_unix_secs() -> i64 {
 
 #[derive(Clone)]
 pub enum AskUiEvent {
-    Arrived { job_id: String, caller: String, question: String },
+    Arrived { owner_id: String, job_id: String, caller: String, question: String },
 }
 
 static ASK_UI_EVENTS: Mutex<Vec<AskUiEvent>> = Mutex::new(Vec::new());
@@ -484,11 +484,11 @@ fn post_ask_sync() {
     }
 }
 
-pub fn request_ask_arrived(job_id: String, caller: String, question: String) {
+pub fn request_ask_arrived(owner_id: String, job_id: String, caller: String, question: String) {
     ASK_UI_EVENTS
         .lock()
         .unwrap()
-        .push(AskUiEvent::Arrived { job_id, caller, question });
+        .push(AskUiEvent::Arrived { owner_id, job_id, caller, question });
     post_ask_sync();
 }
 

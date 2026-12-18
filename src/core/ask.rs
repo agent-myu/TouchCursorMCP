@@ -199,9 +199,9 @@ struct AskQueueInner {
     jobs: HashMap<String, AskJobRecord>,
     /// 挿入順 (最古の終端ジョブから退避するための順序キュー)
     order: VecDeque<String>,
-    /// 呼び出し元ラベル (`caller`) -> 待機中 `job_id` (1 相手につき最大 1 件)
-    pending_by_caller: HashMap<String, String>,
-    /// 断られた相手のクールダウン期限
+    /// 呼び出し元プリンシパル (`owner_id`) -> 待機中 `job_id` (1 プリンシパルにつき最大 1 件)
+    pending_by_owner: HashMap<String, String>,
+    /// 断られたプリンシパル (`owner_id`) のクールダウン期限
     cooldowns: HashMap<String, Instant>,
     /// 遅延期限切れで遷移済みだが、まだ `expire_due` で回収されていない件
     unnotified_expired: Vec<ExpiredAsk>,
@@ -234,7 +234,7 @@ impl AskQueue {
             inner: Mutex::new(AskQueueInner {
                 jobs: HashMap::new(),
                 order: VecDeque::new(),
-                pending_by_caller: HashMap::new(),
+                pending_by_owner: HashMap::new(),
                 cooldowns: HashMap::new(),
                 unnotified_expired: Vec::new(),
                 max_retained: max_retained.max(1),
@@ -246,21 +246,21 @@ impl AskQueue {
 
     /// 期限超過した `Pending` ジョブを `Expired` へ遷移し、TTL 超過・上限超過の終端ジョブを整理する。
     fn expire_due_inner(g: &mut AskQueueInner, now: Instant, now_unix: i64) {
-        let due_callers: Vec<(String, String)> = g
-            .pending_by_caller
+        let due_owners: Vec<(String, String)> = g
+            .pending_by_owner
             .iter()
-            .filter_map(|(caller, jid)| {
+            .filter_map(|(owner_id, jid)| {
                 let rec = g.jobs.get(jid)?;
                 if rec.status == AskStatus::Pending && now >= rec.deadline {
-                    Some((caller.clone(), jid.clone()))
+                    Some((owner_id.clone(), jid.clone()))
                 } else {
                     None
                 }
             })
             .collect();
 
-        for (caller, jid) in due_callers {
-            g.pending_by_caller.remove(&caller);
+        for (owner_id, jid) in due_owners {
+            g.pending_by_owner.remove(&owner_id);
             if let Some(rec) = g.jobs.get_mut(&jid) {
                 if rec.status == AskStatus::Pending {
                     let waited_ms = now.saturating_duration_since(rec.created_at).as_millis() as u64;
@@ -338,7 +338,7 @@ impl AskQueue {
     /// 新しい非同期 `ask` を登録し、`job_id` と期限情報を返す。
     ///
     /// - クールダウン中なら `Err(残り秒数)` を返す。
-    /// - 同じ `caller` に既存の `Pending` ジョブがあれば `Cancelled` に遷移させて置き換える。
+    /// - 同じ `owner_id` に既存の `Pending` ジョブがあれば `Cancelled` に遷移させて置き換える。
     pub fn register(
         &self,
         owner_id: &str,
@@ -351,15 +351,15 @@ impl AskQueue {
         let mut g = self.inner.lock().unwrap();
         Self::expire_due_inner(&mut g, now, now_unix);
 
-        if let Some(&until) = g.cooldowns.get(caller) {
+        if let Some(&until) = g.cooldowns.get(owner_id) {
             if now < until {
                 let rem = until.duration_since(now).as_secs().saturating_add(1);
                 return Err(rem);
             }
-            g.cooldowns.remove(caller);
+            g.cooldowns.remove(owner_id);
         }
 
-        let replaced_job_id = if let Some(old_id) = g.pending_by_caller.remove(caller) {
+        let replaced_job_id = if let Some(old_id) = g.pending_by_owner.remove(owner_id) {
             if let Some(old) = g.jobs.get_mut(&old_id) {
                 if old.status == AskStatus::Pending {
                     let waited_ms = now.saturating_duration_since(old.created_at).as_millis() as u64;
@@ -412,7 +412,7 @@ impl AskQueue {
             },
         );
         g.order.push_back(job_id.clone());
-        g.pending_by_caller.insert(caller.to_string(), job_id.clone());
+        g.pending_by_owner.insert(owner_id.to_string(), job_id.clone());
 
         Ok(RegisteredAsk {
             job_id,
@@ -476,7 +476,7 @@ impl AskQueue {
         let mut g = self.inner.lock().unwrap();
         Self::expire_due_inner(&mut g, now, now_unix);
         let mut list: Vec<(u64, PendingAskSummary)> = g
-            .pending_by_caller
+            .pending_by_owner
             .values()
             .filter_map(|jid| {
                 let rec = g.jobs.get(jid)?;
@@ -517,15 +517,15 @@ impl AskQueue {
         let mut g = self.inner.lock().unwrap();
         Self::expire_due_inner(&mut g, now, now_unix);
 
-        let caller = {
+        let (owner_id, caller) = {
             let rec = g.jobs.get(job_id)?;
             if rec.status != AskStatus::Pending {
                 return None;
             }
-            rec.caller.clone()
+            (rec.owner_id.clone(), rec.caller.clone())
         };
-        if g.pending_by_caller.get(&caller).map(String::as_str) == Some(job_id) {
-            g.pending_by_caller.remove(&caller);
+        if g.pending_by_owner.get(&owner_id).map(String::as_str) == Some(job_id) {
+            g.pending_by_owner.remove(&owner_id);
         }
         let rec = g.jobs.get_mut(job_id)?;
         let waited_ms = now.saturating_duration_since(rec.created_at).as_millis() as u64;
@@ -558,18 +558,18 @@ impl AskQueue {
         let mut g = self.inner.lock().unwrap();
         Self::expire_due_inner(&mut g, now, now_unix);
 
-        let caller = {
+        let (owner_id, caller) = {
             let rec = g.jobs.get(job_id)?;
             if rec.status != AskStatus::Pending {
                 return None;
             }
-            rec.caller.clone()
+            (rec.owner_id.clone(), rec.caller.clone())
         };
-        if g.pending_by_caller.get(&caller).map(String::as_str) == Some(job_id) {
-            g.pending_by_caller.remove(&caller);
+        if g.pending_by_owner.get(&owner_id).map(String::as_str) == Some(job_id) {
+            g.pending_by_owner.remove(&owner_id);
         }
         g.cooldowns
-            .insert(caller.clone(), now + Duration::from_secs(DECLINE_COOLDOWN_SECS));
+            .insert(owner_id, now + Duration::from_secs(DECLINE_COOLDOWN_SECS));
 
         let rec = g.jobs.get_mut(job_id)?;
         let waited_ms = now.saturating_duration_since(rec.created_at).as_millis() as u64;
@@ -596,11 +596,11 @@ impl AskQueue {
         let mut g = self.inner.lock().unwrap();
         Self::expire_due_inner(&mut g, now, now_unix);
 
-        let drained: Vec<(String, String)> = g.pending_by_caller.drain().collect();
+        let drained: Vec<(String, String)> = g.pending_by_owner.drain().collect();
         let until = now + Duration::from_secs(DECLINE_COOLDOWN_SECS);
         let mut outcomes = Vec::with_capacity(drained.len());
-        for (caller, jid) in drained {
-            g.cooldowns.insert(caller.clone(), until);
+        for (owner_id, jid) in drained {
+            g.cooldowns.insert(owner_id, until);
             if let Some(rec) = g.jobs.get_mut(&jid) {
                 if rec.status == AskStatus::Pending {
                     let waited_ms = now.saturating_duration_since(rec.created_at).as_millis() as u64;
@@ -610,7 +610,7 @@ impl AskQueue {
                     rec.waited_ms = Some(waited_ms);
                     outcomes.push(AskActionOutcome {
                         job_id: jid,
-                        caller,
+                        caller: rec.caller.clone(),
                         status: AskStatus::Declined,
                         waited_ms,
                         acted_at_unix: now_unix,
@@ -629,9 +629,9 @@ impl AskQueue {
         let mut g = self.inner.lock().unwrap();
         Self::expire_due_inner(&mut g, now, now_unix);
 
-        let drained: Vec<(String, String)> = g.pending_by_caller.drain().collect();
+        let drained: Vec<(String, String)> = g.pending_by_owner.drain().collect();
         let mut outcomes = Vec::with_capacity(drained.len());
-        for (caller, jid) in drained {
+        for (_owner_id, jid) in drained {
             if let Some(rec) = g.jobs.get_mut(&jid) {
                 if rec.status == AskStatus::Pending {
                     let waited_ms = now.saturating_duration_since(rec.created_at).as_millis() as u64;
@@ -641,7 +641,7 @@ impl AskQueue {
                     rec.waited_ms = Some(waited_ms);
                     outcomes.push(AskActionOutcome {
                         job_id: jid,
-                        caller,
+                        caller: rec.caller.clone(),
                         status: AskStatus::Cancelled,
                         waited_ms,
                         acted_at_unix: now_unix,
@@ -1113,6 +1113,64 @@ mod tests {
         assert!(q.get_result("key:owner-2", &reg.job_id, t0, BASE_UNIX).is_none());
         assert!(q.get_result("bearer:owner-1", &reg.job_id, t0, BASE_UNIX).is_none());
         assert!(q.get_result("key:owner-1", "nonexistent", t0, BASE_UNIX).is_none());
+    }
+
+    #[test]
+    fn distinct_owners_with_same_caller_label_do_not_replace_or_share_cooldown() {
+        let q = AskQueue::new();
+        let t0 = Instant::now();
+        let r1 = q
+            .register("key:owner-1", "agent", "from key 1".into(), 60_000, t0, BASE_UNIX)
+            .unwrap();
+        let r2 = q
+            .register(
+                "bearer:owner-2",
+                "agent",
+                "from bearer 2".into(),
+                60_000,
+                t0 + Duration::from_secs(1),
+                BASE_UNIX + 1,
+            )
+            .unwrap();
+        // 表示名が同じでも owner_id が異なれば置き換えない
+        assert!(r2.replaced_job_id.is_none());
+        let pending = q.ordered_pending(t0 + Duration::from_secs(2), BASE_UNIX + 2);
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[0].job_id, r1.job_id);
+        assert_eq!(pending[1].job_id, r2.job_id);
+
+        // owner-1 を断っても、同じ表示名を持つ owner-2 や owner-3 はクールダウンを受けない
+        q.decline(&r1.job_id, t0 + Duration::from_secs(3), BASE_UNIX + 3)
+            .unwrap();
+        assert!(q
+            .register(
+                "key:owner-1",
+                "agent",
+                "retry 1".into(),
+                60_000,
+                t0 + Duration::from_secs(5),
+                BASE_UNIX + 5,
+            )
+            .is_err());
+        // owner-2 の待機はそのまま生きている
+        assert_eq!(
+            q.get_result("bearer:owner-2", &r2.job_id, t0 + Duration::from_secs(5), BASE_UNIX + 5)
+                .unwrap()
+                .status,
+            AskStatus::Pending
+        );
+        // owner-3 も同じ表示名で即座に登録できる
+        let r3 = q
+            .register(
+                "key:owner-3",
+                "agent",
+                "from key 3".into(),
+                60_000,
+                t0 + Duration::from_secs(5),
+                BASE_UNIX + 5,
+            )
+            .unwrap();
+        assert!(r3.replaced_job_id.is_none());
     }
 
     #[test]
