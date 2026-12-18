@@ -30,6 +30,7 @@ const SS_NOPREFIX: u32 = 0x0000_0080;
 const SS_ENDELLIPSIS: u32 = 0x0000_4000;
 const WM_NCDESTROY: u32 = 0x0082;
 const EM_SETREADONLY: u32 = 0x00CF;
+const CB_GETDROPPEDSTATE: u32 = 0x0157;
 
 const NORMAL_REPLY_LABEL: &str = "返信（Enter で改行 / Ctrl+Enter で送信 / Esc で断る）";
 const PREV_EXPIRED_REPLY_LABEL: &str = "前の問いかけは期限切れになりました（次の待機中へ切替）";
@@ -536,6 +537,28 @@ pub(super) unsafe fn apply_ask_capture_affinity(in_capture: bool) {
     }
 }
 
+/// メッセージループで ask 入力窓およびその子コントロール宛の `Esc` を捕捉し、
+/// 選択中の 1 件を断る (`ID_ASK_DECLINE`)。コンボボックスのドロップダウンが開いている間は
+/// ドロップダウンを閉じる操作を優先するため素通しする。
+pub(super) unsafe fn try_handle_ask_escape(msg: &Msg) -> bool {
+    if msg.message != WM_KEYDOWN || msg.wparam != VK_ESCAPE as usize {
+        return false;
+    }
+    let dlg = *ASK_HWND.lock().unwrap();
+    if dlg == 0 {
+        return false;
+    }
+    if msg.hwnd != dlg && IsChild(dlg, msg.hwnd) == 0 {
+        return false;
+    }
+    let combo = GetDlgItem(dlg, ID_ASK_TARGET_COMBO);
+    if combo != 0 && SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0) != 0 {
+        return false;
+    }
+    PostMessageW(dlg, WM_COMMAND, ID_ASK_DECLINE as usize, 0);
+    true
+}
+
 /// 入力窓が開いていれば閉じる (共有停止・終了時)
 pub(super) unsafe fn close_ask_dialog() {
     let dlg = *ASK_HWND.lock().unwrap();
@@ -685,6 +708,12 @@ unsafe fn decline_selected_ask(dlg: Hwnd) {
         close_ask_callout_for_job(&outcome.job_id);
     }
     sync_ask_dialog(dlg, None, false);
+    if *ASK_HWND.lock().unwrap() != 0 {
+        let edit = GetDlgItem(dlg, ID_ASK_REPLY_EDIT);
+        if edit != 0 {
+            SetFocus(edit);
+        }
+    }
 }
 
 pub(super) unsafe extern "system" fn ask_dialog_proc(

@@ -462,6 +462,7 @@ extern "system" {
     pub(super) fn GetMessageW(msg: *mut Msg, hwnd: Hwnd, min: u32, max: u32) -> i32;
     pub(super) fn TranslateMessage(msg: *const Msg) -> i32;
     pub(super) fn DispatchMessageW(msg: *const Msg) -> isize;
+    pub(super) fn IsChild(parent: Hwnd, hwnd: Hwnd) -> i32;
     pub(super) fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
     pub(super) fn UpdateWindow(hwnd: Hwnd) -> i32;
     pub(super) fn SendMessageW(hwnd: Hwnd, msg: u32, w: usize, l: isize) -> isize;

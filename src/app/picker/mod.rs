@@ -275,6 +275,9 @@ pub fn run(shared: Arc<Shared>) {
             if r <= 0 {
                 break;
             }
+            if try_handle_ask_escape(&msg) {
+                continue;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
