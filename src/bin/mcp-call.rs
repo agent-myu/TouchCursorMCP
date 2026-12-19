@@ -76,9 +76,9 @@ fn http_raw(url: &str, method: &str, headers: &[(&str, String)], body: &[u8]) ->
     let (host, port, path) = parse_url(url);
     let mut stream = std::net::TcpStream::connect((host.as_str(), port))
         .map_err(|e| format!("connect failed: {}", e))?;
-    // 応答が返らない相手に無期限にぶら下がらない。type_text
-    // 上限 (4000 文字 ≈ 12 秒) より十分長く取る
-    let timeout = Some(std::time::Duration::from_secs(120));
+    // 応答が返らない相手に無期限にぶら下がらない。ask_result の
+    // ロングポーリング上限 (120 秒) より長く取る
+    let timeout = Some(std::time::Duration::from_secs(180));
     let _ = stream.set_read_timeout(timeout);
     let _ = stream.set_write_timeout(timeout);
     let mut req = format!("{} {} HTTP/1.1\r\nHost: {}:{}\r\nContent-Length: {}\r\nConnection: close\r\n", method, path, host, port, body.len());

@@ -231,7 +231,7 @@ def _rpc_body(method: str, params: dict) -> bytes:
     ).encode("utf-8")
 
 
-def signed_rpc(url: str, method: str, params: dict, seed: bytes) -> dict:
+def signed_rpc(url: str, method: str, params: dict, seed: bytes, timeout: float = 30) -> dict:
     body = _rpc_body(method, params)
     pub = ed25519_public_key(seed)
     ts = int(time.time())
@@ -242,7 +242,7 @@ def signed_rpc(url: str, method: str, params: dict, seed: bytes) -> dict:
     req.add_header("X-Key-Id", base64.b64encode(pub).decode())
     req.add_header("X-Signature", base64.b64encode(sig).decode())
     req.add_header("X-Timestamp", str(ts))
-    _status, data = _open(req, timeout=30)
+    _status, data = _open(req, timeout=timeout)
     return json.loads(data.decode("utf-8"))
 
 
@@ -255,7 +255,16 @@ def unsigned_rpc(url: str, method: str, params: dict) -> dict:
 
 
 def call(url: str, tool: str, args: dict, seed: bytes) -> dict:
-    return signed_rpc(url, "tools/call", {"name": tool, "arguments": args}, seed)
+    timeout = 30
+    if tool == "ask_result":
+        # ロングポーリング (wait_ms 既定 120 秒) より長く待つ
+        try:
+            wait_ms = float(args.get("wait_ms", 120000))
+        except (TypeError, ValueError):
+            wait_ms = 120000
+        wait_ms = min(max(wait_ms, 0), 120000)
+        timeout = wait_ms / 1000 + 30
+    return signed_rpc(url, "tools/call", {"name": tool, "arguments": args}, seed, timeout=timeout)
 
 
 def pairing_code(pub: bytes, client_nonce: bytes, server_nonce: bytes) -> str:
