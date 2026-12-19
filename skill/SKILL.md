@@ -205,7 +205,9 @@ milliseconds (default `120000` = 120s, clamped to `0..=120000`; pass
 immediately on any terminal state. If `"pending"` is returned after
 waiting, call `ask_result` again in a loop; if the connection drops,
 the job remains on the server and you can simply call `ask_result`
-again. Returns
+again. If your environment supports background tasks or subagents,
+run the `ask_result` wait there so the main conversation is not
+blocked while the owner thinks. Returns
 `{"job_id", "status": "pending" | "answered" | "declined" | "expired" | "cancelled", "text", "acted_at", "waited_ms"}`
 (`text` is present only on `"answered"`, null otherwise; `acted_at` is
 ISO 8601 with local TZ offset on all terminal states, null while
